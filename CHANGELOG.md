@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### mDNS core seam (D19–D26)
+- Features `mdns-core` (no_std, no heap; `mdns` now enables it) and `mdns-embassy` (embedded: `mdns::embassy_seam`, with `EmbassyUdp`, `join_group`, `EmbassyClock`, `EmbassyError`; new optional dependencies `embassy-net` 0.9 and `embassy-time` 0.5).
+- `datagram::Datagram`, the UDP seam (always built); `clock::Clock`, the shared clock trait (always built), re-exported as `zenoh_lite::Clock`.
+- `MdnsSocket<S, N>` and `MdnsAnnouncer<S, C, N>` are generic over the seams (`MdnsSocket::new` with `SocketParams`, `MdnsAnnouncer::new` with `AnnouncerParams`; buffers `mdns::STD_BUF` = 9001, `mdns::MCU_BUF` = 1500); the bare names, the builders and `local_addr` are the tokio instantiation (`mdns::host::{TokioUdp, TokioClock}`) and unchanged.
+- `MdnsError<E = io::Error>` with `Io(E)`; the text, `source()` and `From<io::Error>` are unchanged for the default.
+- Behaviour: the announcer now skips a datagram of 9001 bytes or more (it used to read the first 9000 bytes of one); every other datagram is handled as before.
+
 ### Coverage builds the wasm payloads uninstrumented
 - Fix, CI: the `Coverage (cargo-llvm-cov)` job failed in `payload-sim`'s tests with `error[E0463]: can't find crate for profiler_builtins`. cargo-llvm-cov sets no `RUSTFLAGS`: it points `RUSTC_WRAPPER` at itself and names the flags and the crates to instrument in `__CARGO_LLVM_COV_RUSTC_WRAPPER_RUSTFLAGS` and `..._CRATE_NAMES`. `middleware` is one of those crates and `payloads/sdk` depends on it by path, so the nested `cargo build` those tests run in `payloads/` rebuilt it for `wasm32-unknown-unknown` with `-C instrument-coverage`, a target with no profiler runtime. The `env_remove` list the tests carried covered only the `RUSTFLAGS` family, which cargo-llvm-cov no longer uses.
 - New, `tools/payload-sim/tests/common/mod.rs`: `payload_build` is the one place that spawns a build in `payloads/`, with the rustc wrapper, the `__CARGO_LLVM_COV_*` variables, `LLVM_PROFILE_FILE`, the `RUSTFLAGS` family (per-target `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` included), the target and target directory, and the byte-page script's `MEMORY_BYTES` and `STACK_BYTES` all removed. `abi8`, `bench`, `heap`, `ov2640`, `periph_demo` and `r14` use it in place of six copies of the list. A spawned *host* binary of ours is unchanged: it keeps `LLVM_PROFILE_FILE` so its profile joins the run.
