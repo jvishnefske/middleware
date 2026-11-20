@@ -8,6 +8,11 @@
 - `MdnsSocket<S, N>` and `MdnsAnnouncer<S, C, N>` are generic over the seams (`MdnsSocket::new` with `SocketParams`, `MdnsAnnouncer::new` with `AnnouncerParams`; buffers `mdns::STD_BUF` = 9001, `mdns::MCU_BUF` = 1500); the bare names, the builders and `local_addr` are the tokio instantiation (`mdns::host::{TokioUdp, TokioClock}`) and unchanged.
 - `MdnsError<E = io::Error>` with `Io(E)`; the text, `source()` and `From<io::Error>` are unchanged for the default.
 - Behaviour: the announcer now skips a datagram of 9001 bytes or more (it used to read the first 9000 bytes of one); every other datagram is handled as before.
+- `MdnsAnnouncer::set_on_link` and `on_link` replace the accepted subnets after the announcer is made (a board learns its subnet from DHCP, and may be renumbered); `mdns::embassy_seam::subnet` turns an embassy-net `Ipv4Cidr` into the `Subnet` for `OnLink::with` (`None` below /8).
+- `EmbassyClock::sleep_until_ms` rounds the deadline up to the next tick (it rounded down, so at a tick rate that is not a multiple of 1000 a timer fired up to a tick early).
+
+### The shared `mw/node` mDNS record (D41)
+- `mdns::node` (feature `mdns-core`): the record every node announces itself with, `KIND` (`mw/node`, `_mw-node._tcp`), `NO_PORT`, `TTL_S`, `TXT_VERSION`, `NodeTxt { id, chip, board, fw, sender, zenoh }` with `encode` and `parse` (`NodeTxtError`), `label(prefix, id)`, `host(label)` and `service(label, endpoint, txt, id)`, so the boards' responder and posix-node (W1b) write the same thing and mwctl reads one format.
 
 ### Coverage builds the wasm payloads uninstrumented
 - Fix, CI: the `Coverage (cargo-llvm-cov)` job failed in `payload-sim`'s tests with `error[E0463]: can't find crate for profiler_builtins`. cargo-llvm-cov sets no `RUSTFLAGS`: it points `RUSTC_WRAPPER` at itself and names the flags and the crates to instrument in `__CARGO_LLVM_COV_RUSTC_WRAPPER_RUSTFLAGS` and `..._CRATE_NAMES`. `middleware` is one of those crates and `payloads/sdk` depends on it by path, so the nested `cargo build` those tests run in `payloads/` rebuilt it for `wasm32-unknown-unknown` with `-C instrument-coverage`, a target with no profiler runtime. The `env_remove` list the tests carried covered only the `RUSTFLAGS` family, which cargo-llvm-cov no longer uses.
