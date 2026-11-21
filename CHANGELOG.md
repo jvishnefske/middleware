@@ -11,6 +11,9 @@
 - `MdnsAnnouncer::set_on_link` and `on_link` replace the accepted subnets after the announcer is made (a board learns its subnet from DHCP, and may be renumbered); `mdns::embassy_seam::subnet` turns an embassy-net `Ipv4Cidr` into the `Subnet` for `OnLink::with` (`None` below /8).
 - `EmbassyClock::sleep_until_ms` rounds the deadline up to the next tick (it rounded down, so at a tick rate that is not a multiple of 1000 a timer fired up to a tick early).
 
+### A board responder's pure decisions (D46)
+- `mdns::responder` (feature `mdns-core`): the decisions every board responder makes, so each board announces the D41 record from one core: `Board`, `Identity::new(prefix, id)`, `Locator` (`write_to`, `Display`, `MAX_LOCATOR`), `Desired`, `Action`, `plan`, `txt(board, ..)` and `service`.
+
 ### The shared `mw/node` mDNS record (D41)
 - `mdns::node` (feature `mdns-core`): the record every node announces itself with, `KIND` (`mw/node`, `_mw-node._tcp`), `NO_PORT`, `TTL_S`, `TXT_VERSION`, `NodeTxt { id, chip, board, fw, sender, zenoh }` with `encode` and `parse` (`NodeTxtError`), `label(prefix, id)`, `host(label)` and `service(label, endpoint, txt, id)`, so the boards' responder and posix-node (W1b) write the same thing and mwctl reads one format.
 
