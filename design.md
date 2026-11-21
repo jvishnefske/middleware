@@ -936,6 +936,30 @@ names default to it; `mdns-embassy` adds `mdns::embassy_seam`
   and ignores unknown keys; a record over the table's 192 TXT bytes is
   an encoding error, the RT1050's worst case fits —
   `mdns::node::tests::d41_*`, `scripts/check-features.sh`.
+- [x] D44 The seam's follow-ups: `EmbassyClock` rounds a deadline up to the
+  next tick (never early at a tick rate that is not a multiple of 1000;
+  past `u64` ticks it never comes); the race consumes exactly its winner
+  (a tie the first, the second never polled; a dropped race nothing) and
+  a datagram queued as the timer falls due is answered once;
+  `MdnsAnnouncer::set_on_link` moves the accepted subnet (the old one is
+  refused), and `embassy_seam::subnet` turns a lease's CIDR into it
+  (`None` below /8) —
+  `mdns::embassy_seam::tests::deadlines_round_up_to_the_next_tick`,
+  `mdns::embassy_seam::tests::subnets_come_from_the_interface_cidr`,
+  `mdns::race::tests::*`,
+  `mdns::announce::tests::fake_seam_a_datagram_queued_when_the_timer_is_due_is_handled_once`,
+  `mdns::announce::tests::fake_seam_set_on_link_moves_the_accepted_subnet`.
+- [x] D46 The responder's pure decisions are shared by every board,
+  `mdns::responder` (feature `mdns-core`, `no_std`, no heap): a `Board`
+  (instance prefix, TXT `chip` and `board`), an `Identity` (the node id,
+  `<prefix>-<id>`, `<that>.local`; `None` when `node::label` or
+  `node::host` refuses, so a prefix over 41 bytes), a `Locator`
+  (`tcp/A.B.C.D:P`, at most 25 bytes), `Desired`, `plan` (announce on a
+  new address, prefix or endpoint, withdraw when the address is gone,
+  nothing otherwise), `txt` and `service`. A board firmware drives it
+  through the `mdns-embassy` seam (the RT1050 and the RP boards still to
+  come) — `mdns::responder::tests::d46_*`,
+  `scripts/check-features.sh`.
 
 ### Transport contract 0.5 (K…)
 
