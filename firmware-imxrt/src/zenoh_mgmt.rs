@@ -81,8 +81,14 @@ pub use esp_base::ota::{Admission, Facts};
 pub const UNCLAIMED_KEYS: [Key<'static>; 2] = [keys::INFO, keys::TRUST_INFO];
 
 /// The read-only requests a claimed board answers over Zenoh.
-pub const READ_ONLY_KEYS: [Key<'static>; 6] =
-    [keys::INFO, keys::TRUST_INFO, keys::BOARD, keys::MANIFEST, keys::BINDING, fw_keys::INFO];
+pub const READ_ONLY_KEYS: [Key<'static>; 6] = [
+    keys::INFO,
+    keys::TRUST_INFO,
+    keys::BOARD,
+    keys::MANIFEST,
+    keys::BINDING,
+    fw_keys::INFO,
+];
 
 /// The payload transfer requests a claimed board accepts over Zenoh
 /// (staged; the commit signed).
@@ -182,7 +188,9 @@ impl Refusal {
             }
             Refusal::UnsignedCommit => "payload commit over Zenoh must be signed; transfer ended",
             Refusal::NotOwner => "another requester owns the transfer",
-            Refusal::UnsignedBinding => "a payload binding over Zenoh must be signed by the pinned key",
+            Refusal::UnsignedBinding => {
+                "a payload binding over Zenoh must be signed by the pinned key"
+            }
         }
     }
 }
@@ -514,16 +522,24 @@ mod tests {
     /// A `sys/payload/bind` body for [`image`] at `version`, signed by
     /// key `seed` (unsigned without one), and the record alone.
     fn bind_body(seed: Option<u8>, version: u32) -> (StdVec<u8>, StdVec<u8>) {
-        use middleware::loader::binding::{BINDING_MAX, Binding, SignedBinding, Target, binding_message};
+        use middleware::loader::binding::{
+            BINDING_MAX, Binding, SignedBinding, Target, binding_message,
+        };
         let sha = ImageHash::digest(&image());
         let mut b = Binding::new(sha, Version(version));
-        b.bind("cmd", Target::Key(Key::from_static("app/cmd"))).unwrap();
+        b.bind("cmd", Target::Key(Key::from_static("app/cmd")))
+            .unwrap();
         let mut out = [0u8; BINDING_MAX];
         let n = b.encode(&mut out).unwrap();
         let record = out[..n].to_vec();
         let mut body = record.clone();
         if let Some(seed) = seed {
-            let m = binding_message(FACTS.node, &sha, Version(version), &ImageHash::digest(&record));
+            let m = binding_message(
+                FACTS.node,
+                &sha,
+                Version(version),
+                &ImageHash::digest(&record),
+            );
             let auth = SignedBinding {
                 version: Version(version),
                 signature: Signature(signer(seed).sign(&m).to_bytes()),
@@ -537,19 +553,31 @@ mod tests {
     fn bd2_over_zenoh_a_binding_must_be_signed_and_survives_a_reboot() {
         let mut s = claimed_running();
         let (unsigned, _) = bind_body(None, 1);
-        assert_eq!(zenoh(&mut s, keys::BIND, &unsigned), Err(HandlerError::Denied));
+        assert_eq!(
+            zenoh(&mut s, keys::BIND, &unsigned),
+            Err(HandlerError::Denied)
+        );
         assert_eq!(
             admit(&facts(s.state(), MAC), None, keys::BIND, &unsigned),
             Err(Refusal::UnsignedBinding)
         );
         let (mallory, _) = bind_body(Some(2), 1);
-        assert_eq!(zenoh(&mut s, keys::BIND, &mallory), Err(HandlerError::Denied));
-        assert_eq!(zenoh(&mut s, keys::BINDING, &[]), Err(HandlerError::NotFound));
+        assert_eq!(
+            zenoh(&mut s, keys::BIND, &mallory),
+            Err(HandlerError::Denied)
+        );
+        assert_eq!(
+            zenoh(&mut s, keys::BINDING, &[]),
+            Err(HandlerError::NotFound)
+        );
         let (signed, record) = bind_body(Some(1), 1);
         assert_eq!(zenoh(&mut s, keys::BIND, &signed), Ok(StdVec::new()));
         assert_eq!(zenoh(&mut s, keys::BINDING, &[]), Ok(record.clone()));
         // A replay, then a newer version.
-        assert_eq!(zenoh(&mut s, keys::BIND, &signed), Err(HandlerError::Denied));
+        assert_eq!(
+            zenoh(&mut s, keys::BIND, &signed),
+            Err(HandlerError::Denied)
+        );
         let (v2, record2) = bind_body(Some(1), 2);
         assert_eq!(zenoh(&mut s, keys::BIND, &v2), Ok(StdVec::new()));
         let mut r = reboot(&mut s);
@@ -564,7 +592,10 @@ mod tests {
         assert_eq!(&out[..n], &record3[..]);
         // An unclaimed board takes nothing over Zenoh.
         let mut u = open();
-        assert_eq!(zenoh(&mut u, keys::BIND, &signed), Err(HandlerError::Denied));
+        assert_eq!(
+            zenoh(&mut u, keys::BIND, &signed),
+            Err(HandlerError::Denied)
+        );
     }
 
     /// PR1: forwarding is for the serial links; over Zenoh a request on
@@ -1086,8 +1117,10 @@ mod tests {
             &NODE,
             &ImageHash::digest(img),
         );
-        let signature = Some(Signature(signer(seed).sign(&m).to_bytes()));
-        crate::service::tests::fw_body(&Command::Commit { signature })
+        let auth = Some(middleware::fw_ota::wire::FwAuth::Signed(Signature(
+            signer(seed).sign(&m).to_bytes(),
+        )));
+        crate::service::tests::fw_body(&Command::Commit { auth })
     }
 
     fn fw_transfer(s: &mut Svc, img: &[u8], over_zenoh: bool) -> Answer {
@@ -1144,7 +1177,7 @@ mod tests {
         // Unsigned, other key, wrong slot: Denied, nothing committed.
         for bad in [
             crate::service::tests::fw_body(&middleware::fw_ota::wire::Command::Commit {
-                signature: None,
+                auth: None,
             }),
             fw_signed_commit(2, &v2, V1_1, Slot::B),
             fw_signed_commit(1, &v2, V1_1, Slot::A),
@@ -1254,8 +1287,12 @@ mod tests {
 
     #[test]
     fn gap_payload_subscriptions_become_zenoh_declarations() {
-        let set =
-            subscription_set(["app/cmd", "sys/info", "app/cmd", "bad//key", "ch/audio", "app/led"].into_iter());
+        let set = subscription_set(
+            [
+                "app/cmd", "sys/info", "app/cmd", "bad//key", "ch/audio", "app/led",
+            ]
+            .into_iter(),
+        );
         let keys: std::vec::Vec<&str> = set.iter().map(|k| k.as_str()).collect();
         assert_eq!(keys, ["app/cmd", "app/led"], "valid non-sys keys, once");
         let next = subscription_set(["app/led", "app/new"].into_iter());

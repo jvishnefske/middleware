@@ -395,6 +395,120 @@ export class SerialClient extends RequestClient {
     return this.write(this.proto.encodePublish(key, payload));
   }
 
+  /** Requests and decodes `sys/info`. */
+  async info(opts?: RequestOptions): Promise<DeviceInfo> {
+    const body = await this.request(this.proto.constants.keys.info, new Uint8Array(), opts);
+    const info = this.proto.decodeDeviceInfo(body);
+    if (!info) throw new Error("malformed sys/info response");
+    return info;
+  }
+
+  /** Reads `sys/board`; null when the firmware predates 0.6 and answers
+   * NotFound. */
+  async board(opts?: RequestOptions): Promise<BoardInfo | null> {
+    let body: Uint8Array;
+    try {
+      body = await this.request(this.proto.constants.keys.board, new Uint8Array(), opts);
+    } catch (e) {
+      if (e instanceof RequestError && e.statusCode === NOT_FOUND_CODE) return null;
+      throw e;
+    }
+    const board = this.proto.decodeBoardInfo(body);
+    if (!board) throw new Error("malformed sys/board response");
+    return board;
+  }
+
+  /** Reads `sys/manifest` (MF4); null when the firmware has none and
+   * answers NotFound. */
+  async manifest(opts?: RequestOptions): Promise<Manifest | null> {
+    const body = await this.manifestBody(opts);
+    if (!body) return null;
+    const m = this.proto.decodeManifest(body);
+    if (!m) throw new Error("malformed sys/manifest response");
+    return m;
+  }
+
+  /** The raw `sys/manifest` body (what `checkBinding` takes); null for
+   * NotFound. */
+  async manifestBody(opts?: RequestOptions): Promise<Uint8Array | null> {
+    try {
+      return await this.request(this.proto.constants.keys.manifest, new Uint8Array(), opts);
+    } catch (e) {
+      if (e instanceof RequestError && e.statusCode === NOT_FOUND_CODE) return null;
+      throw e;
+    }
+  }
+
+  /** The node ids the board has heard (`sys/peers`, PR2); empty from
+   * firmware that does not forward (NotFound). */
+  async peers(opts?: RequestOptions): Promise<string[]> {
+    try {
+      const body = await this.request(this.proto.constants.keys.peers, new Uint8Array(), opts);
+      const ids = this.proto.decodePeers(body);
+      if (!ids) throw new Error("malformed sys/peers response");
+      return ids;
+    } catch (e) {
+      if (e instanceof RequestError && e.statusCode === NOT_FOUND_CODE) return [];
+      throw e;
+    }
+  }
+
+  /** `node`'s raw `sys/manifest`, asked through the board (PR1,
+   * `sys/peer/<node>/manifest`); null when it has none. */
+  async peerManifestBody(node: string, opts?: RequestOptions): Promise<Uint8Array | null> {
+    try {
+      return await this.request(this.proto.peerKey(node, "manifest"), new Uint8Array(), opts);
+    } catch (e) {
+      if (e instanceof RequestError && e.statusCode === NOT_FOUND_CODE) return null;
+      throw e;
+    }
+  }
+
+  /** Installs a channel binding (`sys/payload/bind`, ABI 8): `body` is
+   * `encodeBindBody(record, signature?)`. It applies at the payload's
+   * next start. */
+  async bind(body: Uint8Array, opts?: RequestOptions): Promise<void> {
+    await this.request(this.proto.constants.keys.bind, body, opts);
+  }
+
+  /** Reads the stored binding record; null without one (NotFound). */
+  async binding(opts?: RequestOptions): Promise<Uint8Array | null> {
+    try {
+      return await this.request(this.proto.constants.keys.binding, new Uint8Array(), opts);
+    } catch (e) {
+      if (e instanceof RequestError && e.statusCode === NOT_FOUND_CODE) return null;
+      throw e;
+    }
+  }
+
+  /** Reads `sys/trust/info`; null when the firmware predates trust and
+   * answers NotFound (it accepts unsigned payloads only). */
+  async trustInfo(opts?: RequestOptions): Promise<TrustInfo | null> {
+    try {
+      return parseTrustInfo(await this.request(TRUST_KEYS.info, new Uint8Array(), opts));
+    } catch (e) {
+      if (e instanceof RequestError && e.statusCode === NOT_FOUND_CODE) return null;
+      throw e;
+    }
+  }
+
+  /** `sys/trust/claim`: pins `publicKey` (raw 32 bytes). Rejects with
+   * `DeniedError` unless the device is unclaimed or its re-key window is
+   * open. */
+  async trustClaim(publicKey: Uint8Array, opts?: RequestOptions): Promise<void> {
+    await this.request(TRUST_KEYS.claim, claimBody(publicKey), opts);
+  }
+
+  /** `sys/payload/start`. */
+  async startPayload(opts?: RequestOptions): Promise<void> {
+    await this.request(this.proto.constants.keys.start, new Uint8Array(), opts);
+  }
+
+  /** `sys/payload/stop`. */
+  async stopPayload(opts?: RequestOptions): Promise<void> {
+    await this.request(this.proto.constants.keys.stop, new Uint8Array(), opts);
+  }
+
   /** Stops reading, fails pending requests and releases both stream locks,
    * leaving the streams usable by the next owner (or the port closable). */
   async close(): Promise<void> {

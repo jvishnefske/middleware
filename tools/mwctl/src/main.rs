@@ -1,7 +1,7 @@
 //! `mwctl` binary: the imperative shell around the `mwctl` library.
 //!
 //! Parses arguments, opens the one serial port named by `--port`
-//! ([`port::SerialTransport`]) or the UDP socket named by `--udp`
+//! ([`mwctl::port::SerialTransport`]) or the UDP socket named by `--udp`
 //! ([`UdpLink`]), runs the command through
 //! [`mwctl::device::Device`] over the serial [`Link`] or, with `--espnow`,
 //! over [`AirLink`] through the USB↔ESP-NOW bridge on that port (printing
@@ -31,9 +31,8 @@
 //!
 //! Exit status: 0 success, 1 device or port failure, 2 usage error.
 
-mod port;
-
 use middleware::fw_ota::StateCode;
+#[cfg(not(target_family = "wasm"))]
 use middleware::loader::trust::KeyKind;
 use middleware::loader::trust::{ControlCounter, ControlOp, SignedControl, Version};
 use mwctl::air::{AirLink, AirTiming};
@@ -43,21 +42,32 @@ use mwctl::device::{Device, Progress, UploadOptions};
 use mwctl::error::Error;
 use mwctl::fw::{UpdateOptions as FwOptions, format_version, load_image};
 use mwctl::link::{Endpoint, Event, Link, Timeouts};
+#[cfg(not(target_family = "wasm"))]
 use mwctl::pkcs11::{self, Location, Pkcs11Signer};
+#[cfg(not(target_family = "wasm"))]
+use mwctl::port::{RESET_PULSE, SerialTransport};
+use mwctl::reflash;
 use mwctl::report::{
     format_binding, format_board, format_event, format_fw_info, format_info, format_manifest,
     format_net, format_trust,
 };
 use mwctl::sign::{SEED_LEN, Seed, Signer, counter_at, hex, sign_commit, sign_control, version_at};
 use mwctl::udp::UdpLink;
-use port::SerialTransport;
 use std::io::Read as _;
 use std::io::Write as _;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::SystemTime;
 use std::time::{Duration, Instant};
+#[cfg(target_family = "wasm")]
+use webport::{RESET_PULSE, SerialTransport};
+
+// The browser build's serial port: the page's Web Serial port behind host
+// imports. The only `unsafe` in mwctl is that module's import block.
+#[cfg(target_family = "wasm")]
+mod webport;
 
 /// How long `fw update` keeps trying to reopen the port and find the
 /// device on trial after the reboot.
@@ -71,6 +81,11 @@ const START_FAILURE_LOG_SECONDS: u64 = 2;
 
 fn print_events(events: &[Event]) {
     for e in events {
+        // Sample streams stay out of the default output (`monitor --samples`
+        // shows them decoded).
+        if mwctl::report::is_sample_stream(e) {
+            continue;
+        }
         println!("{}", format_event(e));
     }
 }
@@ -109,6 +124,7 @@ fn read_seed(path: &Path) -> Result<Seed, Error> {
 fn open_signer(spec: &KeySpec) -> Result<Box<dyn Signer>, Error> {
     match spec {
         KeySpec::File(path) => Ok(Box::new(read_seed(path)?)),
+        #[cfg(not(target_family = "wasm"))]
         KeySpec::Pkcs11(label) => {
             let at = Location::from_settings();
             let pin = pkcs11::pin(pkcs11::ENV_PIN)?;
@@ -116,12 +132,28 @@ fn open_signer(spec: &KeySpec) -> Result<Box<dyn Signer>, Error> {
             eprintln!("signing with {signer:?} via {}", at.module.display());
             Ok(Box::new(signer))
         }
+        #[cfg(target_family = "wasm")]
+        KeySpec::Pkcs11(_) => Err(no_token()),
     }
+}
+
+/// A browser cannot load a PKCS#11 module.
+#[cfg(target_family = "wasm")]
+fn no_token() -> Error {
+    Error::Sign(mwctl::sign::SignError::Token(
+        "a browser cannot reach a PKCS#11 token; sign with mwctl on a computer".into(),
+    ))
 }
 
 /// `key new` / `key pub` / `key init-token`.
 fn key(cmd: KeyCmd) -> Result<(), Error> {
     match cmd {
+        #[cfg(target_family = "wasm")]
+        KeyCmd::New {
+            key: KeySpec::Pkcs11(_),
+        }
+        | KeyCmd::InitToken { .. } => return Err(no_token()),
+        #[cfg(not(target_family = "wasm"))]
         KeyCmd::New {
             key: KeySpec::Pkcs11(label),
         } => {
@@ -140,6 +172,7 @@ fn key(cmd: KeyCmd) -> Result<(), Error> {
             let signer = open_signer(&KeySpec::Pkcs11(label))?;
             println!("{}", hex(signer.public_key().as_bytes()));
         }
+        #[cfg(not(target_family = "wasm"))]
         KeyCmd::InitToken { token } => {
             let at = Location::from_settings();
             let so = pkcs11::pin(pkcs11::ENV_SO_PIN)?;
@@ -155,12 +188,11 @@ fn key(cmd: KeyCmd) -> Result<(), Error> {
                 .and_then(|mut r| r.read_exact(&mut seed))
                 .map_err(|e| io_context(Path::new("/dev/urandom"), e))?;
             let seed = Seed::new(seed);
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&file)
-                .map_err(|e| io_context(&file, e))?;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            options.mode(0o600);
+            let mut f = options.open(&file).map_err(|e| io_context(&file, e))?;
             f.write_all(seed.bytes())
                 .and_then(|()| f.sync_all())
                 .map_err(|e| io_context(&file, e))?;
@@ -177,12 +209,12 @@ fn key(cmd: KeyCmd) -> Result<(), Error> {
     Ok(())
 }
 
-/// Linear memory of the Colorlight 5A-75B gateware's WASM core.
-const ECP5_MEMORY: u64 = 16 * 1024;
-
 fn run(cli: cli::Cli) -> Result<(), Error> {
     if let Some(z) = &cli.zenoh {
         return run_zenoh(&cli, z);
+    }
+    if let Cmd::Reflash { file, version } = &cli.cmd {
+        return reflash_command(&cli.port, cli.baud, file, *version);
     }
     let timeouts = Timeouts {
         request: cli.timeout,
@@ -204,20 +236,25 @@ fn run(cli: cli::Cli) -> Result<(), Error> {
         let socket = std::net::UdpSocket::bind(local)?;
         socket.connect(peer).map_err(ctx)?;
         let mut dev = Device::new(UdpLink::new(socket, timeouts));
-        // Over UDP (the Colorlight 5A-75B) a module whose memory cannot fit
-        // is refused here, with the reason, before anything is sent.
+        // Over UDP, the Colorlight 5A-75B (chip `ecp5`) takes the module
+        // compiled on the host (design.md CL6): a module it cannot run is
+        // refused here, with the reason, before anything is sent. A file
+        // that is not a module is uploaded as it is (an image already).
+        let mut compiled = None;
         if let Cmd::Upload { file, .. } = &cli.cmd {
-            let image = std::fs::read(file).map_err(|e| io_context(file, e))?;
-            if mwctl::plan::initial_memory_bytes(&image).is_some_and(|m| m > ECP5_MEMORY) {
-                let info = dev.info()?;
-                if info.chip == "ecp5"
-                    && let Some(why) = mwctl::plan::memory_misfit(&image, ECP5_MEMORY)
-                {
-                    return Err(Error::Payload(format!("{}: {why}", file.display())));
-                }
+            let wasm = std::fs::read(file).map_err(|e| io_context(file, e))?;
+            if mwctl::ecp5::is_wasm(&wasm) && dev.info()?.chip == mwctl::ecp5::CHIP {
+                let image = mwctl::ecp5::image_for_ecp5(&wasm)
+                    .map_err(|why| Error::Payload(format!("{}: {why}", file.display())))?;
+                eprintln!(
+                    "compiled {} for the 5A-75B: {} byte image",
+                    file.display(),
+                    image.len()
+                );
+                compiled = Some(image);
             }
         }
-        let result = command(&mut dev, cli.cmd, None);
+        let result = command_with(&mut dev, cli.cmd, None, compiled);
         print_events(&dev.take_events());
         return result;
     }
@@ -227,8 +264,14 @@ fn run(cli: cli::Cli) -> Result<(), Error> {
         println!(
             "reset {}: RTS pulsed {} ms with DTR deasserted",
             cli.port,
-            port::RESET_PULSE.as_millis()
+            RESET_PULSE.as_millis()
         );
+        return Ok(());
+    }
+    if let Cmd::Probe { usb } = cli.cmd {
+        for line in mwctl::ready::probe(transport, usb, cli.timeout)?.lines() {
+            println!("{line}");
+        }
         return Ok(());
     }
     let Some(target) = cli.espnow else {
@@ -278,6 +321,25 @@ fn run(cli: cli::Cli) -> Result<(), Error> {
     result
 }
 
+/// `reflash`: the application image through the nRF52 bootloader's MWFW
+/// protocol on the port. The header is checked before the port is opened.
+/// The port is opened without a reset: the board must already be in reflash
+/// mode.
+fn reflash_command(port: &str, baud: u32, file: &Path, version: u32) -> Result<(), Error> {
+    let image = std::fs::read(file).map_err(|e| io_context(file, e))?;
+    reflash::header(&image, version).map_err(Error::Fw)?;
+    let mut transport = SerialTransport::open(port, baud)?;
+    let len = image.len();
+    reflash::reflash(&mut transport, &image, version, |sent| {
+        eprint!("\rreflash: {sent}/{len} bytes");
+        let _ = std::io::stderr().flush();
+    })
+    .map_err(Error::Fw)?;
+    eprintln!();
+    println!("reflashed {len} bytes, verified");
+    Ok(())
+}
+
 fn is_fw(cmd: &Cmd) -> bool {
     matches!(
         cmd,
@@ -322,6 +384,7 @@ fn fw_command(transport: SerialTransport, cli: &cli::Cli, timeouts: Timeouts) ->
             let r = dev.fw_update(
                 &image,
                 FwOptions {
+                    release: None,
                     key: signer.as_deref(),
                     reboot: *reboot,
                     control: None,
@@ -426,6 +489,9 @@ fn op_name(op: ControlOp) -> &'static str {
         ControlOp::FwReboot => "fw reboot",
         ControlOp::FwConfirm => "fw confirm",
         ControlOp::FwAbort => "fw abort",
+        ControlOp::OsReboot => "os reboot",
+        ControlOp::OsConfirm => "os confirm",
+        ControlOp::OsAbort => "os abort",
     }
 }
 
@@ -509,10 +575,17 @@ fn run_zenoh(cli: &cli::Cli, z: &cli::ZenohTarget) -> Result<(), Error> {
         Cmd::FwUpdate { key, .. }
         | Cmd::FwReboot { key }
         | Cmd::FwConfirm { key }
-        | Cmd::FwAbort { key } => key.clone(),
+        | Cmd::FwAbort { key }
+        | Cmd::OsReboot { key }
+        | Cmd::OsConfirm { key }
+        | Cmd::OsAbort { key } => key.clone(),
         _ => None,
     };
-    let Some(spec) = key.filter(|_| is_fw(&cli.cmd)) else {
+    let is_os_control = matches!(
+        cli.cmd,
+        Cmd::OsReboot { .. } | Cmd::OsConfirm { .. } | Cmd::OsAbort { .. }
+    );
+    let Some(spec) = key.filter(|_| is_fw(&cli.cmd) || is_os_control) else {
         if is_fw(&cli.cmd) {
             // fw info.
             return dev.fw_info().map(|i| print!("{}", format_fw_info(&i)));
@@ -546,6 +619,13 @@ fn run_zenoh(cli: &cli::Cli, z: &cli::ZenohTarget) -> Result<(), Error> {
             .fw_confirm_signed(attempts, || std::thread::sleep(RETRY_PAUSE), control)
             .map(|()| println!("confirmed: the new firmware is permanent")),
         Cmd::FwAbort { .. } => dev.fw_abort_signed(control).map(|()| println!("aborted")),
+        Cmd::OsReboot { .. } => dev
+            .os_reboot(control)
+            .map(|()| println!("rebooting into the committed root on trial")),
+        Cmd::OsConfirm { .. } => dev
+            .os_confirm(attempts, || std::thread::sleep(RETRY_PAUSE), control)
+            .map(|()| println!("confirmed: the root is permanent")),
+        Cmd::OsAbort { .. } => dev.os_abort(control).map(|()| println!("aborted")),
         Cmd::FwUpdate {
             file,
             version,
@@ -564,6 +644,7 @@ fn run_zenoh(cli: &cli::Cli, z: &cli::ZenohTarget) -> Result<(), Error> {
             let done = dev.fw_update(
                 &image,
                 FwOptions {
+                    release: None,
                     key: Some(&*signer),
                     reboot: *reboot,
                     control,
@@ -617,7 +698,21 @@ fn run_zenoh(cli: &cli::Cli, z: &cli::ZenohTarget) -> Result<(), Error> {
 
 /// Runs one device command over any endpoint; `target` is the device's
 /// MAC over ESP-NOW (signed control requests name it).
+/// `os confirm` waits this long for the trial to become the running slot.
+const OS_CONFIRM_ATTEMPTS: u32 = 120;
+
 fn command<L: Endpoint>(dev: &mut Device<L>, cmd: Cmd, target: Option<Mac>) -> Result<(), Error> {
+    command_with(dev, cmd, target, None)
+}
+
+/// [`command`], with `upload` sending `image` (the 5A-75B's compiled
+/// image) in place of the file's bytes when it is given.
+fn command_with<L: Endpoint>(
+    dev: &mut Device<L>,
+    cmd: Cmd,
+    target: Option<Mac>,
+    image: Option<Vec<u8>>,
+) -> Result<(), Error> {
     match cmd {
         Cmd::Info => dev.info().map(|i| print!("{}", format_info(&i))),
         Cmd::Board => dev.board().map(|b| print!("{}", format_board(&b.info()))),
@@ -683,6 +778,60 @@ fn command<L: Endpoint>(dev: &mut Device<L>, cmd: Cmd, target: Option<Mac>) -> R
                 )
             })
         }
+        Cmd::OsInfo => dev
+            .os_info()
+            .map(|i| print!("{}", mwctl::os::format_os_info(&i))),
+        Cmd::OsUpdate {
+            file,
+            cert,
+            version,
+        } => {
+            let image = std::fs::read(&file).map_err(Error::File)?;
+            let cert_bytes = match &cert {
+                Some(p) => Some(std::fs::read(p).map_err(Error::File)?),
+                None => None,
+            };
+            let signed = match &cert_bytes {
+                Some(b) => Some(
+                    middleware::loader::release::SignedCert::decode(b).ok_or_else(|| {
+                        Error::Fw(format!(
+                            "{}: not a [cert][sig] release",
+                            cert.as_ref()
+                                .map_or(String::new(), |p| p.display().to_string())
+                        ))
+                    })?,
+                ),
+                None => None,
+            };
+            let began = Instant::now();
+            let slot = dev.os_update(&image, Version(version), signed, |p| {
+                eprint!(
+                    "\r  step {}/{}  {} of {} bytes",
+                    p.step + 1,
+                    p.steps,
+                    p.done,
+                    p.total
+                );
+            })?;
+            eprintln!();
+            println!(
+                "root written to slot {slot} in {:.1} s; then `os reboot`, then `os confirm`",
+                began.elapsed().as_secs_f64()
+            );
+            Ok(())
+        }
+        // Over the serial port the board is in reach: no signature.
+        Cmd::OsReboot { .. } => dev
+            .os_reboot(None)
+            .map(|()| println!("rebooting into the committed root on trial")),
+        Cmd::OsConfirm { .. } => dev
+            .os_confirm(
+                OS_CONFIRM_ATTEMPTS,
+                || std::thread::sleep(mwctl::os::CONFIRM_PAUSE),
+                None,
+            )
+            .map(|()| println!("confirmed: the root is permanent")),
+        Cmd::OsAbort { .. } => dev.os_abort(None).map(|()| println!("aborted")),
         Cmd::Request { key, body } => {
             let key = middleware::Key::new(&key).map_err(|_| {
                 Error::Io(std::io::Error::new(
@@ -692,7 +841,15 @@ fn command<L: Endpoint>(dev: &mut Device<L>, cmd: Cmd, target: Option<Mac>) -> R
             })?;
             dev.request(key, body.as_bytes())
                 .map(|reply| match std::str::from_utf8(&reply) {
-                    Ok(t) if !t.chars().any(char::is_control) => println!("{t}"),
+                    // Text may span lines (a PEM certificate request); only other
+                    // control characters make a reply binary, printed as hex.
+                    Ok(t)
+                        if !t
+                            .chars()
+                            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) =>
+                    {
+                        println!("{}", t.trim_end_matches(['\r', '\n']))
+                    }
                     _ => println!(
                         "{}",
                         reply
@@ -740,7 +897,10 @@ fn command<L: Endpoint>(dev: &mut Device<L>, cmd: Cmd, target: Option<Mac>) -> R
             key,
             version,
         } => {
-            let image = std::fs::read(&file).map_err(|e| io_context(&file, e))?;
+            let image = match image {
+                Some(i) => i,
+                None => std::fs::read(&file).map_err(|e| io_context(&file, e))?,
+            };
             if let Some(i) = corrupt_chunk {
                 eprintln!("test hook: corrupting chunk {i}; the device must reject the commit");
             }
@@ -802,8 +962,11 @@ fn command<L: Endpoint>(dev: &mut Device<L>, cmd: Cmd, target: Option<Mac>) -> R
             })
         }
         Cmd::Monitor { seconds, samples } => monitor(dev, seconds, samples),
-        // Serial only, handled by `fw_command` (the CLI refuses --espnow).
+        // Serial only, handled by `fw_command` or `reflash_command` before
+        // any device is opened (the CLI refuses --espnow).
         Cmd::Reset
+        | Cmd::Reflash { .. }
+        | Cmd::Probe { .. }
         | Cmd::FwInfo
         | Cmd::FwUpdate { .. }
         | Cmd::FwReboot { .. }
@@ -833,10 +996,13 @@ fn monitor<L: Endpoint>(
         let deadline = end.map_or(slice, |e| e.min(slice));
         if let Some(e) = dev.next_event(deadline)? {
             let line = match samples.then(|| mwctl::report::format_samples(&e)).flatten() {
-                Some(line) => line,
-                None => format_event(&e),
+                Some(line) => Some(line),
+                None if mwctl::report::is_sample_stream(&e) => None,
+                None => Some(format_event(&e)),
             };
-            println!("{line}");
+            if let Some(line) = line {
+                println!("{line}");
+            }
             let _ = std::io::stdout().flush();
         }
         if end.is_some_and(|e| Instant::now() >= e) {
@@ -867,6 +1033,112 @@ fn scout(_seconds: u64) -> Result<(), Error> {
     )))
 }
 
+/// `auth login|token|logout|status` ([`mwctl::auth`]). Only `token` writes a
+/// token, to stdout; everything else goes to stderr.
+#[cfg(feature = "auth")]
+fn auth(cmd: cli::AuthCmd) -> Result<(), String> {
+    use mwctl::auth;
+    let cfg = auth::Config::from_env(|k| std::env::var(k).ok())?;
+    match cmd {
+        cli::AuthCmd::Login => {
+            let t = auth::login(&cfg, &mut |line| eprintln!("{line}"))?;
+            let renew = if t.refresh.is_some() {
+                ", renewable"
+            } else {
+                ""
+            };
+            eprintln!(
+                "signed in to {} as client {}{renew}",
+                cfg.issuer, cfg.client_id
+            );
+        }
+        cli::AuthCmd::Token => println!("{}", auth::access_token(&cfg)?),
+        cli::AuthCmd::Logout => eprintln!("{}", auth::logout(&cfg)?),
+        cli::AuthCmd::Status => eprintln!("{}", auth::status(&cfg)?),
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "auth"))]
+fn auth(_cmd: cli::AuthCmd) -> Result<(), String> {
+    Err("this mwctl was built without auth: cargo build -p mwctl --features auth".into())
+}
+
+/// `wire`: reads the wiring, prints its issues, writes what was asked for
+/// (`--emit` on stdout, `-o`), and with `--port` checks it against the
+/// board's chip, uploads it and starts it.
+fn wire(w: cli::WireCli) -> Result<(), Error> {
+    use mwctl::wire::{Emit, for_chip, issue_lines, report, resolve};
+    let json = match &w.request.json {
+        None => None,
+        Some(path) if path.as_os_str() == "-" => {
+            let mut text = String::new();
+            std::io::stdin().read_to_string(&mut text)?;
+            Some(text)
+        }
+        Some(path) => Some(std::fs::read_to_string(path).map_err(|e| io_context(path, e))?),
+    };
+    let mut built = resolve(&w.request, json.as_deref()).map_err(Error::Payload)?;
+    let mut dev = None;
+    if let Some(port) = &w.port {
+        let timeouts = Timeouts {
+            request: w.timeout,
+            ..Timeouts::default()
+        };
+        let mut d = Device::new(Link::new(SerialTransport::open(port, w.baud)?, timeouts));
+        let info = d.info()?;
+        eprintln!("board: {} running {}", info.chip, info.firmware);
+        if !info.runs_payloads() && w.start {
+            return Err(Error::Payload(format!(
+                "{} has no payload runtime: a wiring cannot run on it (--no-start only stores it)",
+                info.firmware
+            )));
+        }
+        built = for_chip(built, &info.chip);
+        dev = Some(d);
+    }
+    // A report carries the issues itself; otherwise they go to stderr.
+    if w.request.emit != Some(Emit::Report) {
+        for line in issue_lines(&built.issues) {
+            eprintln!("{line}");
+        }
+    }
+    match w.request.emit {
+        Some(Emit::Report) => println!("{}", report(&built)),
+        Some(Emit::Json) => println!("{}", built.graph.to_json()),
+        Some(Emit::Statements) => {
+            for s in wire_core::text::format(&built.graph) {
+                println!("{s}");
+            }
+        }
+        None => {}
+    }
+    let Some(image) = built.wasm else {
+        // The page asked for a report and has it; anything else failed.
+        return match (w.request.emit, &w.port, &w.request.out) {
+            (Some(Emit::Report), None, None) => Ok(()),
+            _ => Err(Error::Payload(
+                "the wiring has errors; nothing was written".into(),
+            )),
+        };
+    };
+    if let Some(path) = &w.request.out {
+        std::fs::write(path, &image).map_err(|e| io_context(path, e))?;
+        eprintln!("wrote {} ({} bytes)", path.display(), image.len());
+    }
+    let Some(mut dev) = dev else { return Ok(()) };
+    let upload = Cmd::Upload {
+        file: PathBuf::from(format!("wiring {}", built.graph.name)),
+        start: w.start,
+        corrupt_chunk: None,
+        key: w.key,
+        version: w.version,
+    };
+    let result = command_with(&mut dev, upload, None, Some(image));
+    print_events(&dev.take_events());
+    result
+}
+
 fn main() -> ExitCode {
     let parsed = cli::parse(std::env::args().skip(1));
     match parsed {
@@ -879,6 +1151,20 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
         Ok(Parsed::Key(k)) => match key(k) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("mwctl: {e}");
+                ExitCode::from(1)
+            }
+        },
+        Ok(Parsed::Auth(a)) => match auth(a) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("mwctl: {e}");
+                ExitCode::from(1)
+            }
+        },
+        Ok(Parsed::Wire(w)) => match wire(w) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("mwctl: {e}");

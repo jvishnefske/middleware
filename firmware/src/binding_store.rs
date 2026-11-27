@@ -89,7 +89,11 @@ impl BindingStore {
                 newest = Some((sector, seq, len));
             }
         }
-        let mut store = BindingStore { base, current: newest, mark: None };
+        let mut store = BindingStore {
+            base,
+            current: newest,
+            mark: None,
+        };
         store.mark = store.read_mark(flash, &mut buf);
         Ok(store)
     }
@@ -107,7 +111,11 @@ impl BindingStore {
     /// Copies the current binding record into `out` (at least
     /// [`BINDING_MAX`] bytes, plus padding to a word); returns its length,
     /// `None` without one.
-    pub fn load<F: NorFlash>(&self, flash: &mut F, out: &mut [u8]) -> Result<Option<usize>, StoreError> {
+    pub fn load<F: NorFlash>(
+        &self,
+        flash: &mut F,
+        out: &mut [u8],
+    ) -> Result<Option<usize>, StoreError> {
         let Some((sector, _, len)) = self.current else {
             return Ok(None);
         };
@@ -133,7 +141,11 @@ impl BindingStore {
         let mark = if record.is_empty() {
             None
         } else {
-            Some(Binding::decode(record).map_err(|_| StoreError::TooLarge)?.mark())
+            Some(
+                Binding::decode(record)
+                    .map_err(|_| StoreError::TooLarge)?
+                    .mark(),
+            )
         };
         let (sector, seq) = match self.current {
             Some((s, seq, _)) => (1 - s, seq.wrapping_add(1)),
@@ -150,9 +162,15 @@ impl BindingStore {
         buf[16..20].copy_from_slice(&sum.to_le_bytes());
         let total = padded(HEADER_LEN + len);
         let at = self.base + sector * SECTOR;
-        flash.erase(at, at + SECTOR).map_err(|_| StoreError::Flash)?;
-        flash.write(at + WORD, &buf[WORD as usize..total]).map_err(|_| StoreError::Flash)?;
-        flash.write(at, &buf[..WORD as usize]).map_err(|_| StoreError::Flash)?;
+        flash
+            .erase(at, at + SECTOR)
+            .map_err(|_| StoreError::Flash)?;
+        flash
+            .write(at + WORD, &buf[WORD as usize..total])
+            .map_err(|_| StoreError::Flash)?;
+        flash
+            .write(at, &buf[..WORD as usize])
+            .map_err(|_| StoreError::Flash)?;
         self.current = Some((sector, seq, len));
         self.mark = mark;
         Ok(())
@@ -233,7 +251,9 @@ fn read_record<F: NorFlash>(flash: &mut F, at: u32, buf: &mut [u8]) -> Option<(u
         return None;
     }
     let total = padded(HEADER_LEN + len);
-    flash.read(at + HEADER_LEN as u32, buf.get_mut(HEADER_LEN..total)?).ok()?;
+    flash
+        .read(at + HEADER_LEN as u32, buf.get_mut(HEADER_LEN..total)?)
+        .ok()?;
     (crc(&buf[4..16], &buf[HEADER_LEN..HEADER_LEN + len]) == sum).then_some((seq, len))
 }
 
@@ -278,8 +298,14 @@ mod tests {
         let r = BindingStore::open(&mut f, BASE, REGION_LEN).unwrap();
         assert_eq!((r.mark(), loaded(&r, &mut f)), (None, None));
         assert_eq!(s.save(&mut f, &[1, 2, 3]), Err(StoreError::TooLarge));
-        assert_eq!(BindingStore::open(&mut f, BASE + 1, REGION_LEN), Err(StoreError::Flash));
-        assert_eq!(BindingStore::open(&mut f, BASE, SECTOR), Err(StoreError::TooLarge));
+        assert_eq!(
+            BindingStore::open(&mut f, BASE + 1, REGION_LEN),
+            Err(StoreError::Flash)
+        );
+        assert_eq!(
+            BindingStore::open(&mut f, BASE, SECTOR),
+            Err(StoreError::TooLarge)
+        );
     }
 
     #[test]
@@ -305,6 +331,7 @@ mod tests {
             firmware: "0",
             capacity: 0,
             profile: None,
+            board: None,
             runtime: true,
             rekey_window: false,
             staging: false,
@@ -318,18 +345,27 @@ mod tests {
         let s = State::boot(true);
         let o = handle_request(s, &ctx, &Request::new(keys::BIND, &rec), &mut out);
         let (next, reply) = perform(Some(&mut store), &mut f, &o, &mut out).unwrap();
-        assert_eq!((reply, next.binding().map(|m| m.version)), (Ok(0), Some(Version(4))));
+        assert_eq!(
+            (reply, next.binding().map(|m| m.version)),
+            (Ok(0), Some(Version(4)))
+        );
         let o = handle_request(next, &ctx, &Request::new(keys::BINDING, &[]), &mut out);
         let (_, reply) = perform(Some(&mut store), &mut f, &o, &mut out).unwrap();
         assert_eq!(&out[..reply.unwrap()], &rec[..]);
         // No region: Unavailable; another action: not ours.
-        assert_eq!(perform(None, &mut f, &o, &mut out).map(|(_, r)| r), Some(Err(HandlerError::Unavailable)));
+        assert_eq!(
+            perform(None, &mut f, &o, &mut out).map(|(_, r)| r),
+            Some(Err(HandlerError::Unavailable))
+        );
         let info = handle_request(s, &ctx, &Request::new(keys::INFO, &[]), &mut out);
         assert!(perform(Some(&mut store), &mut f, &info, &mut out).is_none());
         // Nothing stored yet: NotFound.
         let mut g = Flash::new();
         let mut empty = BindingStore::open(&mut g, BASE, REGION_LEN).unwrap();
-        assert_eq!(perform(Some(&mut empty), &mut g, &o, &mut out).map(|(_, r)| r), Some(Err(HandlerError::NotFound)));
+        assert_eq!(
+            perform(Some(&mut empty), &mut g, &o, &mut out).map(|(_, r)| r),
+            Some(Err(HandlerError::NotFound))
+        );
     }
 
     #[test]

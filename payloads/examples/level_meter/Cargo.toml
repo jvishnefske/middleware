@@ -1,6 +1,6 @@
 [package]
 name = "level_meter"
-description = "Example middleware payload: microphone level meter on bound channels (ABI 7)"
+description = "Example middleware payload: microphone level meter on bound channels (ABI 8)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

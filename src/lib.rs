@@ -50,7 +50,9 @@
 //!   ABI 4 DMA routes.
 //! * [`rpc`] — request/response over a datagram radio (always built, pure):
 //!   the ESP-NOW request and response frames, the requester's retry rule
-//!   and the responder's duplicate suppression; `espnow::rpc` runs them
+//!   and the responder's duplicate suppression, bound to a SHA-256 digest
+//!   of each request (`loader::sha256`, always built over `sha2`'s block
+//!   function); `espnow::rpc` runs them
 //!   over an ESP-NOW radio.
 //! * [`radio_bridge`] — the serial framing of the USB↔ESP-NOW bridge (always
 //!   built, pure, `no_std`, no heap): shared by `mwctl` and the ESP-NOW
@@ -59,7 +61,8 @@
 //!   payloads and reserved key expressions (always built, pure, `no_std`):
 //!   shared by the host backend (as `zenoh::wire`) and the board client
 //!   `zenoh_lite`, so both write the same bytes.
-//! * [`crc`] — CRC-16 for frames, CRC-32 for payload images.
+//! * [`crc`] — CRC-16 for frames, CRC-32 for payload images, CRC-8 for the
+//!   SMBus Packet Error Code.
 //! * [`clock`] — the [`clock::Clock`] seam (milliseconds and waiting) and
 //!   [`datagram`] — the [`datagram::Datagram`] UDP seam (always built,
 //!   `no_std`): the board Zenoh client and the mDNS shells take time and
@@ -75,7 +78,9 @@
 //! | `ble`      | `ble`       | `no_std`, no heap | a radio binding (traits)  |
 //! | `serial`   | `serial::link` | `no_std`, no heap | `embedded-io-async`    |
 //! | `espnow`   | `espnow`, `espnow::bridge` | `no_std`, no heap | a radio binding (trait); the USB bridge over `embedded-io-async` |
-//! | `trust`    | `loader::sha256`, `loader::trust` checks, `fw_ota::service` | `no_std`, no heap | sha2, ed25519-dalek (verify only) |
+//! | `smbus`    | `smbus`     | `no_std`, no heap | `embedded-hal(-async)` 1.0 master, an `I2cTarget` adapter, a `Clock` |
+//! | `trust`    | `loader::trust` checks, image hashing, `fw_ota::service` | `no_std`, no heap | ed25519-dalek (verify only), p256 |
+//! | `secure-chip` | `secure_chip::SecureChip`, the key custody trait | `no_std`, no heap | none |
 //! | `fw-sim`   | `fw_ota::sim` | `std`         | `trust`; the in-memory RP2350 bootrom and flash model for tests |
 //! | `cam-fixtures` | `stream::frames::fixtures` | `no_std`, no heap | 53 KB of baked JPEG frames (`fixtures/cam`) |
 //! | `zenoh`    | `zenoh`     | `std`             | tokio, zenoh              |
@@ -118,8 +123,10 @@ pub mod key;
 pub mod kv;
 pub mod loader;
 pub mod mdns;
+pub mod os_ab;
 pub mod radio_bridge;
 pub mod rpc;
+pub mod secure_chip;
 pub mod serial;
 pub mod stream;
 pub mod transport;
@@ -134,6 +141,8 @@ pub mod ble;
 pub mod espnow;
 #[cfg(feature = "grpc")]
 pub mod grpc;
+#[cfg(feature = "smbus")]
+pub mod smbus;
 #[cfg(feature = "zenoh")]
 pub mod zenoh;
 #[cfg(feature = "zenoh-lite")]

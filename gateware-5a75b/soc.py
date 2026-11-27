@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""The 5A-75B design (CL8): two Ethernet links, each with LiteEth's
-hardware MAC/ARP/ICMP/IP/UDP stack, UDP port 7448 into the middleware
-node (frame core, system requests, bridge engine). No CPU.
+"""The 5A-75B design (CL8): two Ethernet links, each a LiteEth RGMII PHY
+with the minimal UDP/ARP/ICMP endpoint of `mw5a75b/net.py` (or, with
+`--net liteeth`, LiteEth's MAC/ARP/ICMP/IP/UDP stack), UDP port 7448 into
+the middleware node (frame core, system requests, upload and flash store,
+WASM payload runtime, bridge engine). No CPU.
 
     python soc.py                    # build build/mw5a75b/mw5a75b.bit
     python soc.py --ip0 192.168.1.50 --ip1 192.168.2.50
     python soc.py --only-port 0      # one PHY, for per-port bring-up
+    python soc.py --net liteeth      # LiteEth's stacks (does not fit with the node)
+    python soc.py --no-icmp          # no ping replies
 
 Load to SRAM with `openFPGALoader -c ft4232 --ftdi-serial FT4YW8B7 -m build/mw5a75b/mw5a75b.bit`.
 
@@ -19,6 +23,13 @@ transmit side runs from it (LiteEth's ECP5 RGMII PHY), with `--tx-delay`
 (0..2 ns, per port: the v7.0 port 2 may need tuning) applied in the
 output delay elements.
 
+Each link's IP and MAC come from the node (`System.net`): the command
+line gives the defaults, a `sys/net/addr` setting kept in flash replaces
+them at boot. The payload slots and settings live in the configuration
+flash past 1 MiB (`mw5a75b/flash.py`); its clock leaves through
+`USRMCLK`. The user LED is the payload's GPIO 0 once it claims it, a
+1 Hz heartbeat otherwise; the button is GPIO 1.
+
 The B50612D PHYs need no MDIO set-up for 1000BASE-T autonegotiation, so
 the shared MDIO bus (`eth_mdio`) is left idle for now: MDC low, MDIO
 released. The PHY reset (P5) is not driven.
@@ -26,14 +37,15 @@ released. The PHY reset (P5) is not driven.
 
 import argparse
 
-from migen import ClockDomain, ClockDomainsRenamer, Module, Signal, TSTriple
+from migen import ClockDomain, ClockDomainsRenamer, Instance, Module, Mux, Signal, TSTriple
 from litex.soc.cores.clock import ECP5PLL
 from liteeth.core import LiteEthUDPIPCore
 from liteeth.phy.ecp5rgmii import LiteEthPHYRGMII
 
+from mw5a75b.net import UdpCore
 from mw5a75b.node import PORT, Node
 from mw5a75b.platform import Platform
-from mw5a75b import rgmii
+from mw5a75b import rgmii, wasm
 
 rgmii.install()
 
@@ -49,15 +61,12 @@ class CRG(Module):
         pll.create_clkout(self.cd_sys, SYS_CLK)
 
 
-def _ip(s):
-    a = [int(x) for x in s.split(".")]
-    return a[0] << 24 | a[1] << 16 | a[2] << 8 | a[3]
-
-
 class Top(Module):
-    def __init__(self, platform, ips, macs, tx_delay, ports=(0, 1)):
+    def __init__(self, platform, ips, macs, tx_delay, ports=(0, 1), with_sha256=True,
+                 net="minimal", with_icmp=True):
         self.submodules.crg = CRG(platform)
-        self.submodules.node = node = Node(macs=macs)
+        self.submodules.node = node = Node(macs=macs, ips=ips, with_sha256=with_sha256,
+                                           ms_cycles=int(SYS_CLK // 1000))
 
         for n in ports:
             ethphy = ClockDomainsRenamer({"eth_rx": f"eth{n}_rx", "eth_tx": f"eth{n}_tx"})(
@@ -68,14 +77,36 @@ class Top(Module):
                     tx_delay=tx_delay[n],
                 ))
             setattr(self.submodules, f"ethphy{n}", ethphy)
-            ip = Signal(32, reset=_ip(ips[n]), name=f"ip{n}")
-            mac = Signal(48, reset=macs[n], name=f"mac{n}")
-            core = ClockDomainsRenamer({"eth_rx": f"eth{n}_rx", "eth_tx": f"eth{n}_tx"})(
+            ip = node.sys.net[n].ip
+            mac = node.sys.net[n].mac
+            link = node.links[n]
+            rename = ClockDomainsRenamer({"eth_rx": f"eth{n}_rx", "eth_tx": f"eth{n}_tx"})
+            if net == "minimal":
+                core = rename(UdpCore(ip, mac, port=PORT, with_icmp=with_icmp))
+                setattr(self.submodules, f"ethcore{n}", core)
+                rx, tx = ethphy.source, ethphy.sink
+                self.comb += [
+                    core.phy_rx_valid.eq(rx.valid),
+                    core.phy_rx_data.eq(rx.data),
+                    core.phy_rx_last.eq(rx.last),
+                    rx.ready.eq(1),
+                    tx.valid.eq(core.phy_tx_valid),
+                    tx.data.eq(core.phy_tx_data),
+                    tx.last.eq(core.phy_tx_last),
+                    tx.last_be.eq(core.phy_tx_last),
+                ]
+                self.comb += [getattr(link, s).eq(getattr(core, s)) for s in
+                              ("rx_valid", "rx_data", "rx_last", "rx_ip", "rx_port",
+                               "tx_ready")]
+                self.comb += [getattr(core, s).eq(getattr(link, s)) for s in
+                              ("rx_ready", "tx_valid", "tx_data", "tx_last", "tx_ip",
+                               "tx_port", "tx_len")]
+                continue
+            core = rename(
                 LiteEthUDPIPCore(ethphy, mac_address=mac, ip_address=ip, clk_freq=SYS_CLK,
-                                 with_icmp=True))
+                                 with_icmp=with_icmp))
             setattr(self.submodules, f"ethcore{n}", core)
             port = core.udp.crossbar.get_port(PORT, dw=8)
-            link = node.links[n]
             rx, tx = port.source, port.sink
             self.comb += [
                 link.rx_valid.eq(rx.valid),
@@ -105,11 +136,20 @@ class Top(Module):
         self.specials += t.get_tristate(mdio.mdio)
         self.comb += mdio.mdc.eq(0), t.oe.eq(0), t.o.eq(0)
 
-        # Heartbeat on the user LED (active low), about 1 Hz.
+        # Configuration flash: payload slots and settings.
+        flash = platform.request("spiflash")
+        s = node.sys
+        self.comb += flash.cs_n.eq(s.flash_cs_n), flash.mosi.eq(s.flash_mosi)
+        self.comb += s.flash_miso.eq(flash.miso)
+        self.specials += Instance("USRMCLK", i_USRMCLKI=s.flash_sclk, i_USRMCLKTS=0)
+
+        # User LED (active low): the payload's pin 0, else a 1 Hz heartbeat.
         led_n = platform.request("user_led_n")
-        beat = Signal(27)
+        beat = Signal(26)
         self.sync += beat.eq(beat + 1)
-        self.comb += led_n.eq(~beat[26])
+        self.comb += led_n.eq(~Mux(node.led_claimed, node.led, beat[25]))
+        btn_n = platform.request("user_btn_n")
+        self.comb += node.button.eq(~btn_n)
 
 
 def main():
@@ -125,12 +165,19 @@ def main():
     p.add_argument("--build-dir", default="build/mw5a75b")
     p.add_argument("--no-compile", action="store_true", help="write the Verilog only")
     p.add_argument("--seed", type=int, default=1, help="nextpnr placement seed")
+    p.add_argument("--net", choices=("minimal", "liteeth"), default="minimal",
+                   help="network stack per port: mw5a75b/net.py (default) or LiteEth's")
+    p.add_argument("--no-icmp", action="store_true", help="no ping replies")
+    p.add_argument("--no-sha256", action="store_true",
+                   help="leave out the SHA-256 core (the install log carries no digest)")
     a = p.parse_args()
+    wasm.ECP5_PRIMITIVES = True     # linear memory as 8 DP16KD blocks
     mac = lambda s: int(s.replace(":", ""), 16)
     platform = Platform()
     ports = (0, 1) if a.only_port is None else (a.only_port,)
     top = Top(platform, ips=(a.ip0, a.ip1), macs=(mac(a.mac0), mac(a.mac1)),
-              tx_delay=(a.tx_delay0, a.tx_delay1), ports=ports)
+              tx_delay=(a.tx_delay0, a.tx_delay1), ports=ports, with_sha256=not a.no_sha256,
+              net=a.net, with_icmp=not a.no_icmp)
     platform.build(top, build_name="mw5a75b", build_dir=a.build_dir,
                    run=not a.no_compile, seed=a.seed)
 

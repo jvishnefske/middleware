@@ -139,17 +139,19 @@ pub mod fw;
 use core::fmt;
 
 use embedded_storage::nor_flash::NorFlash;
+use esp_base::binding_store::{self, BindingStore, REGION_LEN as BINDING_LEN};
 use esp_base::dispatch::{Action, Context, Outcome, State, after_storage_failure, handle_request};
 use esp_base::image::Header;
 pub use esp_base::ota::Origin;
 use esp_base::serve::{Route, ServedKeys, route_request, served_after};
-use esp_base::binding_store::{self, BindingStore, REGION_LEN as BINDING_LEN};
 use esp_base::store::{PayloadStore, StoreError};
 use esp_base::trust_store::{PARTITION_LEN, Persisted, RECORD_LEN, TrustStore};
 use heapless::Vec;
 use middleware::fw_ota::BootInfo;
+use middleware::loader::manifest::{
+    Groups, I2cBuses, ImuSource, Limits, Link, LinkKind, Manifest, MicSource,
+};
 use middleware::loader::trust::TrustState;
-use middleware::loader::manifest::{Groups, I2cBuses, ImuSource, Limits, Link, LinkKind, Manifest, MicSource};
 use middleware::loader::{Loader, PayloadStatus, keys};
 use middleware::transport::{HandlerError, Request};
 use middleware::{Key, SenderId};
@@ -216,10 +218,30 @@ pub const MANIFEST: Manifest = {
             modes: 0b111,
             max_gain_db: middleware::wasm_abi::route::MAX_MIC_GAIN_DB,
         })
-        .with_link(Link { id: 0, kind: LinkKind::SERIAL })
-        .with_limits(Limits { routes: 2, ..Limits::ABI });
-    let m = if cfg!(feature = "usb") { m.with_link(Link { id: 1, kind: LinkKind::USB }) } else { m };
-    if cfg!(feature = "eth") { m.with_link(Link { id: 2, kind: LinkKind::ZENOH }) } else { m }
+        .with_link(Link {
+            id: 0,
+            kind: LinkKind::SERIAL,
+        })
+        .with_limits(Limits {
+            routes: 2,
+            ..Limits::ABI
+        });
+    let m = if cfg!(feature = "usb") {
+        m.with_link(Link {
+            id: 1,
+            kind: LinkKind::USB,
+        })
+    } else {
+        m
+    };
+    if cfg!(feature = "eth") {
+        m.with_link(Link {
+            id: 2,
+            kind: LinkKind::ZENOH,
+        })
+    } else {
+        m
+    }
 };
 
 /// [`MANIFEST`] for a build without the runtime.
@@ -461,13 +483,23 @@ impl<F: NorFlash> Service<F> {
             chip: facts.chip,
             firmware: facts.firmware,
             capacity: store.capacity(),
-            // No esp-base chip profile: `sys/board` is `NotFound`.
+            // No esp-base chip profile; `sys/board` comes from the EVKB pin
+            // map (crate::chip::RT1050.board_info).
             profile: None,
+            board: Some(crate::chip::RT1050.board_info(
+                middleware::wasm_abi::ABI_VERSION,
+                facts.runtime,
+                store.capacity(),
+            )),
             runtime: facts.runtime,
             rekey_window: false,
             staging: false,
             node: Some(facts.node),
-            manifest: Some(if facts.runtime { &MANIFEST } else { &MANIFEST_NO_RUNTIME }),
+            manifest: Some(if facts.runtime {
+                &MANIFEST
+            } else {
+                &MANIFEST_NO_RUNTIME
+            }),
         };
         let svc = Service {
             state,
@@ -682,7 +714,9 @@ impl<F: NorFlash> Service<F> {
             ..self.ctx
         };
         let outcome = handle_request(self.state, &ctx, &Request::new(key, body), out);
-        if let Some((next, reply)) = binding_store::perform(self.binding.as_mut(), self.store.flash(), &outcome, out) {
+        if let Some((next, reply)) =
+            binding_store::perform(self.binding.as_mut(), self.store.flash(), &outcome, out)
+        {
             self.state = next;
             return Handled::now(reply);
         }
@@ -785,6 +819,7 @@ impl<F: NorFlash> Service<F> {
     fn handle_fw_owned(&mut self, key: Key<'_>, body: &[u8], out: &mut [u8]) -> Handled {
         let ctx = FwContext {
             node: self.node(),
+            chip: self.ctx.chip,
             trust: self.trust.as_ref().map(|_| self.state.trust()),
             self_test: self.self_test(),
         };
@@ -841,7 +876,9 @@ impl<F: NorFlash> Service<F> {
                 ts.save(self.store.flash(), &Persisted { trust, control })
             }
             // Performed by `binding_store::perform` before this.
-            Action::None | Action::Start | Action::Stop | Action::Bind { .. } | Action::Binding => Ok(()),
+            Action::None | Action::Start | Action::Stop | Action::Bind { .. } | Action::Binding => {
+                Ok(())
+            }
         }
     }
 

@@ -89,7 +89,7 @@ characteristic UUID and a 16-bit advertising id.
 ### Feature isolation
 
 - [x] F1 `ble` and `postcard` build for `thumbv6m-none-eabi` without `std` —
-  `scripts/check-features.sh` (builds `ble`, `ble,postcard`, `postcard`, `serial`, `espnow`, `espnow,postcard` for `thumbv6m-none-eabi`, asserts `std` off).
+  `scripts/check-features.sh` (builds `ble`, `ble,postcard`, `postcard`, `serial`, `espnow`, `espnow,postcard`, `smbus`, `smbus,postcard` for `thumbv6m-none-eabi`, asserts `std` off; see SB16).
 - [x] F2 `zenoh`, `grpc` and `istio` build on the host without pulling in the
   `ble` module —
   `scripts/check-features.sh` (builds `zenoh`, `grpc`, `grpc,istio`, `zenoh,grpc,istio,prost`, asserts `ble` off).
@@ -446,6 +446,191 @@ test first connects a correct client to the same router.
   also be a SAN of the router's certificate. Each refusal test was seen
   failing against a broken fixture (router mTLS off for ZT3/ZT4, the
   rogue client or router certificate signed by the real CA for ZT4/ZT5).
+
+The 0.6 router (Z19–Z22) lifts Z17/Z18 from "self-asserted" to
+"authenticated connection, authorised key space" for sessions behind one
+zenohd. `mw-service`'s `zenoh_router` renders the router from the
+services' specs: a user/password credential per principal (the service's
+Kubernetes name, `robot-<name>` for robots), `access_control` rules with
+default deny, the router's Kubernetes manifests and a TLS route for robots
+through the ingress gateway. The middleware's Zenoh backend itself still
+configures no authentication. Unit tests are in `zenoh_router::{acl,
+credentials, k8s}::tests` and `zenoh_router::tests`; the router itself
+runs in process (zenoh 1.10, router mode, the rendered config on a
+127.0.0.1 port) in `service/tests/zenoh_router.rs` *(mw-service)*.
+
+- [x] Z19 Each principal's ACL is derived from its spec: it may `put` and
+  `delete` on its `publishes` filters, declare subscribers on and receive
+  publications from its `subscribes` filters, declare queryables and reply
+  on its `serves` kinds (and their per-node keys `@mw/node/*/<kind>`),
+  query its `calls` kinds, announce its `serves` kinds on
+  `@mw/svc/<kind>/*`, and browse `@mw/svc/**`; nothing else (`sys/**`,
+  the admin space `@/**`, other kinds' announcements) under default deny.
+  The model evaluates rules as zenoh does (a rule key expression must
+  include the message's), principals are sorted and unique, grants must be
+  key filters. Against the in-process router: a declared put reaches the
+  subscriber; undeclared puts (`app/other`, `sys/reboot`, a subscriber's
+  forged put) are dropped at ingress; a subscription outside the grant gets
+  nothing (egress); only a caller of `demo/echo` gets replies, and only
+  from its server, never from a squatting queryable; a forged
+  announcement of another principal's kind is refused, so browsers see
+  the genuine record with no `ConflictingRecords` (Z18's forger) —
+  `acl::tests::z19_a_service_publishes_its_declared_keys_only`,
+  `z19_a_service_subscribes_within_its_declared_filters_only`,
+  `z19_nobody_touches_sys_or_the_admin_space`,
+  `z19_every_principal_can_browse_discovery`,
+  `z19_only_the_server_of_a_kind_announces_and_answers_it`,
+  `z19_model_is_sorted_and_refuses_bad_input`,
+  `zenoh_router::tests::z19_principals_are_zenoh_services_and_robots`,
+  `z19_principals_refuse_inconsistent_options`,
+  `z19_config_is_deterministic_json5_zenoh_accepts`,
+  `service/tests/zenoh_router.rs`:
+  `z19_declared_puts_arrive_and_undeclared_puts_are_dropped`,
+  `z19_only_callers_query_and_only_the_server_answers`,
+  `z19_discovery_works_for_all_and_only_the_server_announces`
+  *(mw-service)*.
+- [x] Z20 Credentials: the file `MW_ZENOH_CREDENTIALS` names is one line
+  `<user>:<password>` (the runner's format, MS10; the password 16–256
+  bytes of visible ASCII), parsed strictly, rendered back identically and
+  read by the runner's parser to the same user and password; passwords never appear in
+  `Debug` or errors; the router's `usrpwd` dictionary is one
+  `user:password` line per principal, sorted, without duplicates; one
+  credential per principal is required (missing or unknown users are
+  errors); Secrets are rendered separately from the committable output
+  (`zenohd-auth` key `dictionary`, `zenoh-<user>` key `credentials`,
+  none for robots). The in-process router refuses a wrong password, an
+  unknown user and a client with no credentials, and admits the right
+  ones —
+  `credentials::tests::z20_credentials_file_round_trips_and_is_strict`,
+  `z20_passwords_never_print`, `z20_dictionary_is_sorted_and_refuses_duplicates`,
+  `z20_from_file_reads_and_reports_io`,
+  `zenoh_router::tests::z20_render_router_needs_exactly_one_credential_per_principal`,
+  `k8s::tests::z20_secrets_hold_the_dictionary_and_service_credentials_only`,
+  `service/tests/zenoh_router.rs`:
+  `z20_wrong_unknown_or_missing_credentials_are_refused` (clients use the
+  runner's `run::zenoh::client_config`) *(mw-service)*.
+- [x] Z21 The router's manifests in namespace `apps`: ServiceAccount
+  `zenohd`; ConfigMap `zenohd-config` with the config; Deployment (one
+  replica, `Recreate`, image `localhost/mw/zenohd` with
+  `imagePullPolicy: Never`, `-c /etc/zenoh/config.json5`, the dictionary
+  Secret mounted read-only, non-root, read-only root filesystem, no
+  capabilities, seccomp `RuntimeDefault`, TCP probes on `zenoh`, a config
+  hash annotation that rolls the pod); Service port `zenoh` 7447
+  `appProtocol: tcp`; an ALLOW AuthorizationPolicy on port 7447 admitting
+  exactly the principals of the services that use Zenoh, the ingress
+  gateway (robots) and `infra.local/robot/*` —
+  `k8s::tests::z21_authorization_policy_admits_exactly_the_zenoh_principals`,
+  `z21_deployment_service_and_config_follow_the_contract` *(mw-service)*.
+- [x] Z22 Robots reach the router through the ingress gateway's port
+  15443 (NodePort 30443) on a separate Gateway server `apps/zenohd-robots`
+  (protocol `TLS`, `ISTIO_MUTUAL`, host `zenoh.infra.local`) with a
+  VirtualService `tcp` route to `zenohd.apps.svc.cluster.local:7447`; the
+  lab's `https-robots` server is `HTTPS`, where Istio applies only `http`
+  routes, so the robot selects this server by SNI `zenoh.infra.local`.
+  `deploy/zenoh/` (`config.json5`, `zenohd.yaml`) is the output for
+  `deploy/zenoh/router.yaml` and `deploy/zenoh/specs/`, regenerated with
+  the `zenoh_router_manifests` example or `MW_BLESS=1` —
+  `k8s::tests::z22_robot_route_is_an_sni_tls_server_with_a_tcp_route`,
+  `service/tests/zenoh_router.rs`: `z22_deploy_zenoh_is_the_rendered_output`
+  *(mw-service)*. Not yet verified on the lab: Istio merging the TLS
+  server into the HTTPS server's port with SNI precedence (phase 3).
+  Not covered by a test either: `scripts/check-zenoh-manifests.sh` runs
+  kubeconform (`-strict`) on `deploy/zenoh/zenohd.yaml` by hand. Offline
+  it checks the four kinds with a schema vendored in `deploy/schemas/`
+  (MS14: ServiceAccount, Deployment, Service, AuthorizationPolicy) and
+  skips ConfigMap, Gateway and VirtualService; `MW_SCHEMAS=online`
+  (Kubernetes 1.33 and the datreeio CRD catalog) checks all seven.
+
+#### Zenoh over WebSocket (`zenoh-ws`, WS…)
+
+Zenoh 1.10 builds the `ws/` link by default, but its client dials plain
+`ws://` to a resolved IP (`zenoh-link-ws` 1.10.1: no TLS, no path, the IP
+in the `Host` header), so a session cannot reach a `ws/` listener behind a
+TLS-terminating proxy that routes by host name (Traefik in the homelab).
+The listener side works as is. `zenoh::wsbridge::WsBridge` (feature
+`zenoh-ws`, host only, never implied by `zenoh`) closes the gap inside the
+client process.
+
+- [x] WS1 Framing: Zenoh's TCP link carries `[len u16 LE][batch]`, its WS
+  link one binary message per batch with no prefix (`is_streamed() ==
+  false`); the bridge turns each TCP batch into one binary message and back,
+  refuses a message longer than 65535 bytes, and survives split reads and a
+  clean close between frames —
+  `zenoh::wsbridge::tests::ws1_framing_survives_split_reads_max_batches_and_close`.
+- [x] WS2 The bridge listens on `tcp/127.0.0.1:<ephemeral>` (the session's
+  locator) and dials `wss://host[:port]/path` per connection with rustls
+  (webpki roots, or given roots), the host's SNI and `Host` header, and the
+  path; `ws://` works without TLS; `connect_addr` dials an address instead
+  of resolving the host (a LAN without hairpin NAT) while keeping the TLS
+  name. A wrong root fails the TLS handshake and closes the session's link
+  — `zenoh::wsbridge::tests::ws2_urls_parse`,
+  `tests/zenoh_ws.rs`: `ws2_a_wrong_root_never_connects`.
+- [x] WS3 End to end: a session listening on `ws/127.0.0.1:N` behind a
+  local TLS-terminating proxy (self-signed for `updates.test`), and a
+  client through the bridge: put (200 kB, several batches), subscribe both
+  ways and get with a reply. The bridge sends no WebSocket pings (Zenoh's
+  WS reader fails the link on any non-binary message); Zenoh's keep-alive
+  keeps the link busy —
+  `tests/zenoh_ws.rs`: `ws3_put_get_and_subscribe_through_wss_and_a_tls_proxy`.
+- [ ] WS4 `zenoh_lite` over WebSocket on the boards (the same framing rule:
+  one batch per binary message). Not built: boards talk to a LAN zenohd
+  over TCP.
+
+### Zenoh telemetry (`zenoh-otel`, OT…)
+
+Debug channel trace, logs and metrics for running middleware, exported to a
+Grafana stack over OTLP. The library records through the OpenTelemetry API
+only (`zenoh::otel`), behind the feature `zenoh-otel`, which is **off by
+default** and implied by no other feature; `tools/mw-otel` installs the
+exporters and runs `mw-otel-bridge`, the Zenoh node that exports what the
+boards (the EVKB over Ethernet, any host service) publish.
+
+- [x] OT1 With `zenoh-otel` a publication, its delivery, a request and its
+  handling are spans (`mw publish|deliver|request|handle <key>`, producer /
+  consumer / client / server) with the key, sender, sequence, stream, gap
+  and size as attributes; with `with_trace_context(true)` the delivery is
+  the publication's child and the handling the request's child across two
+  sessions, and a handler error marks both ends —
+  `tests/zenoh_otel.rs`: `ot1_spans_and_metrics_cross_two_sessions` (OT1-OT4 checks in sequence: the providers are process globals).
+- [x] OT2 The trace context crosses the wire only on request: attachment
+  kind 3 (publication) is the kind 2 attachment followed by the 25-byte
+  binary W3C trace context, written only with `with_trace_context(true)`;
+  a query carries the requesting span in K18's query trace extension (the
+  same 25 bytes; no separate traced query kind), the request span's
+  context with `with_trace_context(true)`, else `RequestOptions::trace` as
+  K18 has it, and a request span without a current span continues
+  `RequestOptions::trace`; every decoder (host and `zenoh_lite`) reads
+  sender, sequence, stream and deadline as before; an all-zero context is
+  ignored; the context type is K17's `TraceParent` (its `traceparent` text
+  round trip is K17's) —
+  `zenoh::wire::tests::traced_publications_keep_their_header_and_carry_the_context`,
+  `zenoh::wire::tests::traced_queries_carry_the_context_in_the_query_extension`,
+  `tests/zenoh_otel.rs`: `ot1_spans_and_metrics_cross_two_sessions` (the
+  untraced publication, and a plain transport's `RequestOptions::trace`
+  parenting the request and handle spans).
+- [x] OT3 Metrics `mw.zenoh.published`, `delivered`, `lost` (sequence gaps),
+  `bytes` (in / out), `request.duration` and `handle.duration`, by key
+  (and sender, outcome) — `ot1_spans_and_metrics_cross_two_sessions`.
+- [x] OT4 `mw-otel-bridge` exports the boards' `sys/log` lines as OTLP log
+  records (scope `mw.device`, sender, key, seq; control characters escaped),
+  `mw.node.up` per node from `sys/info` rounds (chip, firmware, payload
+  status), and the delivery spans and metrics of its subscriptions; by
+  default it does not subscribe to raw sample streams (`mic/pcm`,
+  `imu/raw`), which a board would then send —
+  `mw_otel::tests::*`; run 2026-11-16 against a local OpenTelemetry Collector
+  0.116.1 (file exporter) with `examples/fake_board.rs`: 61 + 12 + 6
+  delivery spans, 7 `sys/info` request spans, the six log lines with their
+  attributes, `mw.node.up` = 1 with the fake chip and firmware.
+- [x] OT5 Without `zenoh-otel` nothing of OpenTelemetry is compiled in and
+  the wire bytes are unchanged (16-byte publication attachment) —
+  `scripts/check-features.sh` (OT5: no `opentelemetry` in `zenoh` or the
+  full host set; `zenoh-otel` builds on the host and enables no embedded
+  feature).
+- [ ] OT6 The bridge's data in the shared Grafana (10.51.200.16): the
+  dashboard `tools/mw-otel/grafana/middleware-debug.json` shows the EVKB's
+  log, node and traffic panels. Open: that Grafana's service-account token
+  is rejected (401), its Prometheus accepts OTLP but its proxy refuses
+  writes from outside the cluster, and no Loki or Tempo was found there.
 
 ### gRPC (`grpc`)
 
@@ -1431,10 +1616,9 @@ cannot do without stalling its serve loop. Tests marked *(mw-service)* run
 under `cargo test -p mw-service` and `cargo test --workspace`.
 
 0.6 is built in phases: phase 1 defines the API and implements MS1–MS5;
-later phases implement the runner (MS6–MS10, with MS20–MS23), the manifests
-(MS11–MS15), the ops CLI (MS16) and the end-to-end run on the lab cluster
-(MS17), each checking its items here. Until its phase lands
-`manifest::render` returns `ServiceError::Unimplemented`, never panics.
+later phases implement the runner (MS6–MS10, with MS20–MS23), the
+manifests (MS11–MS15, with MS30–MS34), the ops CLI (MS16) and the
+end-to-end run on the lab cluster (MS17), each checking its items here.
 
 - [x] MS1 `Service::builder(name)` records `serve`, `serve_typed` (through
   `typed::TypedHandler`), `calls`, `allow_callers`, `publishes`,
@@ -1583,24 +1767,101 @@ later phases implement the runner (MS6–MS10, with MS20–MS23), the manifests
   `builder::tests::ms10_on_sample_declares_the_subscription_and_keeps_the_hook`
   *(mw-service)*. Router and ACLs: Z19–Z21.
   *Owners: phase 2A (session), phase 2D (router and ACLs, Z19–Z21).*
-- [ ] MS11 `--print-manifests` renders ServiceAccount, Deployment (sidecar
-  injection, SPIRE template, `grpc` readiness and liveness probes on the
-  service port, termination grace above the drain grace, the `Config`
-  environment, seccomp `RuntimeDefault`, non-root, read-only root),
-  Service (port `grpc`, `appProtocol: grpc`) and a headless Service.
-  *Owner: phase 2B (manifests).*
-- [ ] MS12 The manifests include an AuthorizationPolicy from
-  `allow_callers` (kubelet probes implicit, an empty list admits no
-  caller), a DestinationRule `ISTIO_MUTUAL` and a PodDisruptionBudget.
-  *Owner: phase 2B.*
-- [ ] MS13 Snapshot tests pin the rendered manifests. *Owner: phase 2B.*
-- [ ] MS14 The manifests validate offline with kubeconform against vendored
-  Kubernetes, Istio and SPIRE schemas. *Owner: phase 2B.*
-- [ ] MS15 Every `calls` kind has a `MW_SERVICE_MAP` entry in the rendered
-  environment and every `allow_callers` entry is a SPIFFE ID.
-  *Owner: phase 2B.*
+- [x] MS11 `--print-manifests` renders, from typed serde objects, a
+  ServiceAccount (no token automount), Service `<name>` and headless
+  Service `<name>-pods` (port `grpc`, `appProtocol: grpc`), and a
+  Deployment. The Deployment has the pod label
+  `sidecar.istio.io/inject: "true"` and no SPIRE annotation, because the
+  lab's istiod injects the `spire` template by default. Its `grpc` startup,
+  readiness and liveness probes are on the service port with
+  `service: ""`. Its `terminationGracePeriodSeconds` is the drain grace
+  rounded up plus 10 s. It carries the `Config` environment (`MW_PORT`,
+  `POD_NAMESPACE` / `POD_NAME` from the downward API,
+  `OTEL_EXPORTER_OTLP_ENDPOINT`, `MW_SERVICE_MAP`, and with pub/sub
+  `MW_ZENOH_ROUTER` / `MW_ZENOH_CREDENTIALS`). Its security context is
+  uid/gid 65532, non-root, read-only root, no privilege escalation, every
+  capability dropped and seccomp `RuntimeDefault`. Labels are
+  `app.kubernetes.io/{name,instance,version,managed-by}`, `app` and
+  `version`; the selector uses only `app.kubernetes.io/{name,instance}`. —
+  `service/tests/manifest.rs`: `ms11_objects_and_deployment_contract`;
+  `manifest::tests::ms11_pure_helpers` *(mw-service)*.
+- [x] MS12 The manifests include an `ALLOW` AuthorizationPolicy whose
+  `from.source.principals` are `allow_callers` without `spiffe://`. An
+  empty list renders no rules, an `ALLOW` policy matching nothing, which
+  admits no caller. Kubelet probes need no rule: they are rewritten to
+  pilot-agent (port 15020, `sidecar.istio.io/rewriteAppHTTPProbers`),
+  which calls the app over loopback, so they never pass Envoy's inbound
+  authorization. There is a DestinationRule `ISTIO_MUTUAL` for each
+  Service FQDN, and a PodDisruptionBudget `minAvailable: 1` only when
+  `replicas > 1`. —
+  `service/tests/manifest.rs`:
+  `ms12_authorization_policy_destination_rules_and_pdb` *(mw-service)*.
+- [x] MS13 Snapshot tests pin the rendered manifests of three fixtures
+  (`demo-echo`, `demo-caller`, `mw-gateway`) byte for byte against
+  `service/tests/golden/*.yaml`, rendered through `Service::execute`
+  (`MW_UPDATE_GOLDEN=1` rewrites them) —
+  `service/tests/manifest.rs`: `ms13_goldens_match_byte_for_byte`
+  *(mw-service)*.
+- [x] MS14 The manifests validate offline with `kubeconform -strict`
+  against vendored Kubernetes 1.31 (standalone-strict) and Istio
+  `security.istio.io/v1` / `networking.istio.io/v1` schemas in
+  `deploy/schemas/` (sources in its README). No SPIRE object is rendered,
+  so no SPIRE schema is needed. — `scripts/check-manifests.sh`.
+- [x] MS15 Every `calls` kind has a `MW_SERVICE_MAP` entry in the rendered
+  environment. The entry parses with `config::parse_service_map` and
+  targets the callee's own headless Service, namespace and port name, so
+  the SRV name is `_grpc._tcp.<callee>-pods.<ns>.svc.cluster.local`. Every
+  rendered principal is an `allow_callers` SPIFFE ID converted to Istio's
+  form. `render` runs the rendered environment through `Config::from_env`
+  and refuses what the runner would refuse. —
+  `service/tests/manifest.rs`:
+  `ms15_service_map_targets_the_callees_headless_service`,
+  `ms15_every_rendered_principal_is_a_converted_spiffe_id`,
+  `ms33_options_and_names_are_checked` *(mw-service)*.
+- [x] MS30 `--print-manifests` takes `--namespace`, `--image`,
+  `--pull-policy Always|IfNotPresent|Never` (default `IfNotPresent`),
+  `--otlp URL` (default the lab's Alloy),
+  `--zenoh-router LOCATOR` (default `tcp/zenohd.<ns>.svc.cluster.local:7447`),
+  `--app-version V` (default the image tag, else `unversioned`) and the
+  repeatable `--route KIND=SERVICE[.NS]`. Each takes a value and may be
+  given once (except `--route`); a malformed value is
+  `ArgsError::InvalidValue`; any of them without `--print-manifests` is
+  refused. The output is exactly `manifest::render`. —
+  `run::tests::ms30_print_manifests_takes_every_option`,
+  `ms30_print_manifests_writes_the_rendered_stream` *(mw-service)*.
+- [x] MS31 A service that publishes or subscribes mounts the Secret
+  `zenoh-<name>` (key `credentials`, mode 0440, not optional, read-only at
+  `/var/run/mw/zenoh/`) with
+  `MW_ZENOH_CREDENTIALS=/var/run/mw/zenoh/credentials`. `--route`
+  overrides a callee's Service and namespace. The pod annotation
+  `proxy.istio.io/config` holds the application until the proxy starts,
+  and sets the sidecar's `terminationDrainDuration` and
+  `MINIMUM_DRAIN_DURATION` to the drain grace rounded up plus 2 s, with
+  `EXIT_ON_ZERO_ACTIVE_CONNECTIONS`, so Envoy outlives the app's drain
+  inside the termination grace. The liveness threshold covers the whole
+  termination grace, so a draining pod is not killed for `NOT_SERVING`. —
+  `service/tests/manifest.rs`: `ms31_zenoh_secret_mount_routes_and_overrides`;
+  `manifest::tests::ms11_pure_helpers` *(mw-service)*.
+- [x] MS32 Over 400 generated service and callee names, every rendered
+  object name, ServiceAccount and Secret name is an RFC 1123 label, and
+  every label value is a valid Kubernetes label value. A name is refused
+  only when the spec is invalid or a `<name>` exceeds 58 bytes, leaving
+  room for `-pods`. — `service/tests/manifest.rs`:
+  `ms32_generated_names_render_only_valid_names_and_labels` *(mw-service)*.
+- [x] MS33 `render` refuses, with a typed error, an over-long name, a
+  namespace that is not a label, a malformed image or version, a route for
+  an uncalled kind, a duplicate or malformed route, and an environment the
+  runner's `Config` would reject (a bad OTLP URL or Zenoh locator, or more
+  than 16 callees) — `service/tests/manifest.rs`:
+  `ms33_options_and_names_are_checked` *(mw-service)*.
+- [x] MS34 The vendored schemas match their recorded checksums, and
+  kubeconform refuses a misspelt field in the core and in the Istio
+  schemas (strictness is verified, not assumed) —
+  `scripts/check-manifests.sh`.
 - [ ] MS16 The ops CLI `mw` (`tools/mw`) builds, loads, applies, inspects
-  and traces services from a pure, unit-tested command plan.
+  and traces services from a pure, unit-tested command plan. The plan and
+  the executor against fake programs are covered (MS60–MS66, below); this
+  stays open until the commands have run against the lab cluster (MS17).
   *Owner: phase 2F (CLI).*
 - [ ] MS17 The end-to-end run on the lab cluster asserts identity, gather,
   deadline, trace, drain, Zenoh ACL and gateway discovery, and collects
@@ -1633,6 +1894,83 @@ later phases implement the runner (MS6–MS10, with MS20–MS23), the manifests
   `demo_echo` `tests::answers_pod_caller_trace_and_body`, `demo_caller`
   `tests::body_selects_gather_node_or_any`,
   `spec_declares_the_dependency_and_callers` *(mw-service examples)*.
+
+#### Ops CLI `mw` (MS60–MS69)
+
+`tools/mw` (package `mw`, std; it links neither `middleware` nor
+`mw-service`, which is only a dev-dependency for the credential contract
+test) is the cluster counterpart of `mwctl`. It takes a binary's name to
+be its service's Kubernetes name (`app.kubernetes.io/name`, the
+Deployment and the Zenoh user). A command and the environment (`MW_*` variables,
+whether the cached lab kubeconfig exists, the clock) are planned purely
+into typed steps that carry their exact argument vectors; a thin executor
+runs them. Tests marked *(mw)* run under `cargo test -p mw`; none contacts
+a cluster, node or network service (the executor tests shadow ssh, scp
+and helm with stand-ins that fail).
+
+- [x] MS60 Every command (`build`, `load`, `apply`, `zenoh apply`,
+  `status`, `logs`, `down`, `trace`, `robot enroll`) has its plan pinned
+  by a unit test, and every name that reaches an argument vector is
+  validated first (RFC 1123 labels, tags, selectors, hosts that cannot be
+  read as options). `zenoh apply` passes `--namespace` to `mw-service`'s
+  `zenoh_router_manifests` example, which takes it in every mode —
+  `tools/mw/src/plan.rs`: the `ms60_*` tests, including
+  `ms60_names_are_validated_before_reaching_argv` and
+  `ms60_a_missing_kubeconfig_is_fetched_first` *(mw)*;
+  `service/examples/zenoh_router_manifests.rs`:
+  `tests::ms60_namespace_is_taken_with_every_mode` *(mw-service example)*.
+- [x] MS61 `mw trace` tells a trace id from a request id, builds Tempo's
+  `/api/traces/<id>` and `/api/search` (logfmt tag, percent-encoded,
+  bounded window) URLs, parses Tempo's OTLP JSON shapes and prints a span
+  tree whose walk terminates on cycles and orphans —
+  `tools/mw/src/tempo.rs`: `ms61_queries_are_told_apart`, `ms61_urls`,
+  `ms61_search_response_gives_trace_ids`,
+  `ms61_fixture_trace_renders_as_a_tree` (hand-written fixture
+  `tools/mw/tests/fixtures/tempo-trace.json`),
+  `ms61_other_tempo_shapes_parse`, `ms61_cycles_and_orphans_terminate`
+  *(mw)*.
+- [x] MS62 `mw robot enroll` parses the lab's `robot-join` output (token,
+  ports, SPIFFE bundle) while ignoring other lines, and renders the robot
+  module's `/var/lib/mw-robot/` contract (MS44): `join-token` mode 0600,
+  `bundle.spiffe`, and `robot.env` with only keys `nix/robot.nix` reads
+  (`MW_ROBOT_NAME`, `MW_SPIRE_SERVER_ADDRESS`, `MW_GATEWAY_ADDRESS`,
+  `MW_GATEWAY_PORT`, `MW_ZENOH_GATEWAY_PORT`); a SPIRE port other than the
+  module's 30081 is refused, since the image cannot be told it at run
+  time — `tools/mw/src/robot.rs`:
+  `ms62_parses_the_lab_output_with_extra_lines`,
+  `ms62_tolerates_other_ports_bare_tokens_and_no_header`,
+  `ms62_rejects_missing_token_or_bundle`,
+  `ms62_files_follow_the_robot_dir_contract` *(mw)*.
+- [x] MS63 `mw zenoh apply` renders, in `mw-service`'s credential format
+  (MS10, MS31, Z19), the router's dictionary Secret `zenohd-auth` (key
+  `dictionary`, one `user:password` line per service, sorted by user) and
+  one `zenoh-<svc>` Secret (key `credentials`, the line `user:password`)
+  per service, from 192-bit hex passwords. The dictionary holds exactly
+  the services named, so every Zenoh service is named each time; robot
+  users are not provisioned — `tools/mw/src/zenoh.rs`:
+  `ms63_passwords_are_hex`,
+  `ms63_secrets_hold_the_sorted_dictionary_and_per_service_credentials`
+  *(mw)*; `tools/mw/tests/exec.rs`:
+  `ms66_zenoh_passwords_reach_only_kubectl` parses each Secret with
+  `zenoh_router::credentials::Credentials::parse` and rebuilds the
+  dictionary with `credentials::dictionary` *(mw)*.
+- [x] MS64 `mw --dry-run` prints every command's plan and runs nothing:
+  with an empty `PATH` every command succeeds and writes no file; usage
+  and planning errors exit 2 — `tools/mw/tests/dry_run.rs`:
+  `ms64_every_command_dry_runs_without_side_effects`,
+  `ms64_usage_and_plan_errors_exit_2` *(mw)*.
+- [x] MS65 The executor runs each step as a program with an argument
+  vector (no shell), pipes a source's output to `kubectl apply -f -` only
+  after the source succeeded, and stops at the first failing step —
+  `tools/mw/tests/exec.rs` (fake nix, kubectl, cargo, just and curl on
+  `PATH`, failing ssh, scp and helm): `ms65_steps_run_as_argv_and_pipe_manifests`,
+  `ms65_the_first_failure_stops_the_run` *(mw)*.
+- [x] MS66 Generated Zenoh passwords reach only kubectl's standard input
+  (never a file under the repository), robot enrollment files land with
+  their modes, and `mw trace` prints the tree for both id kinds —
+  `tools/mw/tests/exec.rs`: `ms66_zenoh_passwords_reach_only_kubectl`,
+  `ms66_robot_enrollment_lands_in_the_robot_dir`,
+  `ms66_trace_prints_span_trees_from_tempo` *(mw)*.
 
 ### Containers and the robot VM (nix, MS40–MS58)
 
@@ -1974,9 +2312,10 @@ a serial port, and network tests use 127.0.0.1 only.
 - [x] RG19 Both crates are host only: no embedded feature set depends on
   them, `mw-robot` enables no embedded feature of `middleware`, and
   `mw-gateway` enables only `serial` (the link codec) beside its host
-  features (`zenoh`; `grpc` and `istio` for `serve_sys`, RG22; never
-  `trust`: the update gate verifies control signatures with
-  `ed25519-dalek` itself) —
+  features (`zenoh`; `grpc` and `istio` for `serve_sys`, RG22) and
+  `trust` (the update gate verifies control signatures with the device's
+  own `loader::trust::verify_signature`, Ed25519 and P-256 alike, RG20;
+  `trust` is no_std crypto and pulls in nothing of the host set) —
   `scripts/check-features.sh` (block "RG19", and both crates in
   `CLOUD_CRATES` for every F1 set).
 
@@ -2002,7 +2341,7 @@ body).
 | `sys/loader/chunk`, `sys/fw/chunk` | `Denied` | `Denied` | the owner of a transfer of that kind only, else `InvalidRequest` |
 | `sys/loader/commit`, `sys/fw/commit` | `Denied` | `Denied` | owner first (else `InvalidRequest`, untouched); then signed only (`[version][signature]`, or the 64-byte firmware signature): unsigned is `Denied` and ends the owner's transfer; forwarded, the device checks the signature; the transfer ends with the answer |
 | `sys/fw/reboot`, `confirm`, `abort` | `Denied` | `Denied` | forwarded unless another caller's transfer is live (`InvalidRequest`) |
-| `sys/payload/start`, `stop` | `Denied` | `Denied` | a signed control request only, verified by the gateway (pinned key from `sys/trust/info`, target = the first six bytes of the device's node id, the op, counter strictly above the last accepted, persisted before forwarding, RG27); forwarded with an empty body; else `Denied`; no known floor: `Unavailable` |
+| `sys/payload/start`, `stop` | `Denied` | `Denied` | a signed control request only, verified by the gateway with the device's own check for the pinned key's kind (Ed25519 or ECDSA P-256, `loader::trust::verify_signature`; pinned key from `sys/trust/info`, target = the first six bytes of the device's node id, the op, counter strictly above the last accepted, persisted before forwarding, RG27); forwarded with an empty body; else `Denied`; no known floor: `Unavailable` |
 | `sys/trust/claim`, unknown `sys/fw/*`, `sys/trust/*` | `Denied` | `Denied` | `Denied` |
 
 "Claimed" is the device's last `sys/trust/info` answer: the gateway asks
@@ -2027,15 +2366,23 @@ runs `mwctl`'s own `upload` and `fw_update` over a `gw/sys` endpoint.
   disturbing it, an idle transfer taken over after 60 s; commits signed
   only (an unsigned one ends the owner's transfer); start/stop only with a
   verified signed control request (wrong op, device, key or an old
-  counter refused, the counter used up, forwarded with an empty body); a
-  new device forgets trust and transfer; `sys/trust/claim` never passes —
+  counter refused, the counter used up, forwarded with an empty body),
+  verified with the device's own check for the pinned key's kind, so a
+  P-256-claimed device's signed start passes and a forged one (another
+  P-256 key, an Ed25519 key, a flipped bit) is refused exactly where the
+  device's `accept_control` refuses it; a new device forgets trust and
+  transfer; `sys/trust/claim` never passes —
   `update::tests::rg20_keys_classify_and_claim_never_passes`,
   `rg20_only_updaters_pass_and_disabled_denies_all`,
   `rg20_read_only_requests_need_no_claim`,
   `rg20_one_transfer_owned_by_its_caller`,
   `rg20_an_idle_transfer_is_taken_over`, `rg20_commits_must_be_signed`,
   `rg20_start_and_stop_need_a_verified_signed_control`,
-  `rg20_another_device_forgets_trust_and_transfer` *(mw-gateway)*.
+  `rg20_a_p256_pinned_key_is_verified_as_the_device_does`,
+  `rg20_another_device_forgets_trust_and_transfer`; end to end through
+  `gw/sys` to a fake device claimed with a P-256 key, `gateway/tests/updates.rs`:
+  `rg20_a_p256_claimed_devices_signed_start_passes_and_a_forged_one_is_refused`
+  *(mw-gateway)*.
 - [x] RG21 Resends act once: mutating requests need an `x-request-id`; a
   repeat while in flight is `Unavailable`, an answered one is replayed
   (refusals included), the same id for another request is
@@ -2074,9 +2421,12 @@ runs `mwctl`'s own `upload` and `fw_update` over a `gw/sys` endpoint.
   [--start [--counter]]`, `start|stop --key [--counter]`, `fw info|update
   --key [--version] [--no-reboot]|reboot|confirm|abort`, `--endpoint` or
   `MW_STATIC_ENDPOINTS`'s `gw/sys` entry, `--timeout`, `--attempts`)
-  parses purely, requires `--key` for every signed request and refuses
-  misplaced options; jobs load their files through an injected reader
-  and default the version and counter to the clock —
+  parses purely, requires a key for every signed request (`--key
+  <KEYFILE>`, an Ed25519 key file, or `--pkcs11 <LABEL>`, a token key such
+  as the TPM's P-256 `mw-release`; one of them) and refuses misplaced
+  options; jobs load their files through an injected reader, open a token
+  key through an injected opener, and default the version and counter to
+  the clock —
   `remote::cli::tests::rg24_command_line_parses_each_command`,
   `rg24_command_line_errors`, `remote::tests::rg24_jobs_load_their_inputs`
   *(mw-gateway)*.
@@ -2121,7 +2471,9 @@ runs `mwctl`'s own `upload` and `fw_update` over a `gw/sys` endpoint.
   checks and persists a signed commit's version itself. One floor serves
   the port, not one per device: a counter accepted for one device only
   raises the bar for the next, and the signed MAC keeps a captured
-  request from working on another device —
+  request from working on another device. The floor does not depend on
+  the pinned key's kind: a P-256 signed start is persisted before it is
+  forwarded like an Ed25519 one —
   `state::tests::rg27_the_floor_is_the_persisted_counter_or_a_sane_clock`,
   `rg27_a_saved_counter_survives_a_restart_and_beats_a_backwards_clock`,
   `rg27_a_write_failure_is_an_error`,
@@ -2129,8 +2481,9 @@ runs `mwctl`'s own `upload` and `fw_update` over a `gw/sys` endpoint.
   `rg27_an_unpersisted_counter_is_rolled_back_and_nothing_forwarded`;
   `gateway/tests/updates.rs`:
   `rg27_a_start_whose_counter_cannot_be_persisted_is_refused_not_forwarded`,
-  `rg27_an_accepted_start_is_persisted_before_it_reaches_the_device`
-  *(mw-gateway)*.
+  `rg27_an_accepted_start_is_persisted_before_it_reaches_the_device`,
+  `rg20_a_p256_claimed_devices_signed_start_passes_and_a_forged_one_is_refused`
+  (its persisted counter) *(mw-gateway)*.
 - [x] RG28 `io::open_serial` takes a port without modem lines, such as a
   PTY slave, as a serial link: when deasserting RTS or DTR fails with
   ENOTTY (inappropriate ioctl for device, what TIOCMBIC gives on a PTY)
@@ -2227,6 +2580,191 @@ below without a prefix runs under every one of those modules that applies.
   `damage_before_an_intact_frame_is_corruption`.
 - [ ] KV11 *(kv-file)* A failed append or sync rolls back or poisons the
   store as documented. Not yet tested: needs fault injection.
+
+### SMBus multi-master transport (SB…)
+
+`smbus` (feature `smbus`, `no_std`, no heap): the middleware over one I2C
+bus shared by several microcontrollers, using SMBus conventions. Every node
+is a master when it sends (an `embedded-hal-async` 1.0 `I2c`) and a target
+at its own 7-bit address when it receives (the crate's own `I2cTarget`
+trait, since `embedded-hal` 1.0 has none, implemented by a HAL adapter);
+a `Clock` (milliseconds now, microsecond waits) times retries, timeouts and
+reassembly. Unicast (requests, replies, errors, `Target::Node`) is an SMBus
+Block Write to the destination; publications are Block Writes to a shared
+broadcast address, the I2C general call `0x00` by default. Messages larger
+than a block stream across up to 128 blocks. The pure core is
+`smbus::{address, wire, reassembly, retry}`; `smbus::node::SmbusNode` is the
+shell. Tests marked *(smbus)* run under `--features smbus` or
+`--all-features`.
+
+- [x] SB1 Addresses are validated 7-bit values: a node address refuses the
+  I2C reserved ranges (UM10204 §3.1.12: `0x00..=0x07`, `0x78..=0x7F`) and
+  the SMBus reserved addresses (SMBus 2.0 appendix C: `0x08` host, `0x0C`
+  alert response, `0x28` and `0x37` ACCESS.bus, `0x61` ARP default), 107
+  addresses remain; the broadcast address is the general call or any node
+  address; a node's `SenderId` is `SMB` followed by its address and maps
+  back to it, and foreign ids map to nothing —
+  `smbus::address::tests::sb1_reserved_ranges_are_refused`,
+  `sb1_every_other_seven_bit_address_is_a_node`,
+  `sb1_broadcast_accepts_general_call_and_node_addresses`,
+  `sb1_sender_ids_round_trip_and_reject_foreign_ids`; `tests/smbus.rs`:
+  `sb1_reserved_addresses_build_no_node` *(smbus)*.
+- [x] SB2 Each fragment is one SMBus Block Write with PEC: command `0xC0`
+  plus the kind (publish 1, request 2, reply 3, error 4), count, then data
+  holding the sender's address, the message id, the fragment index with a
+  last flag, and the fragment's body; the block size `B` is a const generic
+  from 4 to 255 (32 by default, SMBus 2.0). Decoding checks length and
+  count, then the PEC, then the command and the sender, and never panics:
+  every single-bit corruption is rejected, the PEC binds the destination
+  address, foreign commands and reserved senders are refused, and 20 000
+  pseudo-random inputs pass through both decoders —
+  `smbus::wire::tests::sb2_block_layout_is_smbus_block_write_with_pec`,
+  `sb2_blocks_round_trip_for_every_kind_and_size`,
+  `sb2_bad_blocks_are_rejected`,
+  `sb2_foreign_commands_and_bad_sources_are_rejected_after_the_pec`,
+  `sb2_encode_refuses_what_does_not_fit`, `sb2_hostile_input_never_panics`
+  *(smbus)*.
+- [x] SB3 The SMBus Packet Error Code is CRC-8/SMBUS (polynomial `0x07`,
+  init 0, no reflection) in `crc`, computed incrementally over the address
+  byte with R/W̄, the command, the count and the data: catalogue check
+  value `0xF4`, single-byte and Block Write vectors cross-checked with an
+  independent implementation, and a transaction followed by its PEC
+  checksums to zero — `crc::tests::reference_check_values`,
+  `crc::tests::sb3_crc8_smbus_vectors`.
+- [x] SB4 Message bodies: a publish is key length, key, payload; a request
+  carries the caller's deadline (32-bit milliseconds, all ones for none)
+  before its key; a reply is the response; an error is one
+  `HandlerError::code`. Bodies are cut into fragments straight from the
+  caller's key and payload (no copy of the whole message); a body needs at
+  most 128 fragments (3 712 bytes at `B` = 32) and every node also bounds it
+  by its `M` (512 by default); malformed bodies are rejected —
+  `smbus::wire::tests::sb4_message_bodies_round_trip_through_fragments`,
+  `sb4_fragment_counts_are_bounded`, `sb4_malformed_bodies_are_rejected`
+  *(smbus)*.
+- [x] SB5 Reassembly keeps up to `R` messages in `M`-byte slots keyed by
+  sender, kind and message id, so interleaved fragments of several masters
+  (and of several messages of one) reassemble independently; in-order
+  fragments are appended, index 0 restarts, a repeated fragment is ignored,
+  a skipped one abandons the message, a message over `M` is discarded, a
+  fragment with no message in progress is an orphan, a partial message
+  older than the reassembly timeout on the caller's clock is expired, and a
+  full table evicts the oldest; every discard is counted and nothing
+  partial is ever returned —
+  `smbus::reassembly::tests::sb5_in_order_fragments_complete_and_free_the_slot`,
+  `sb5_interleaved_masters_reassemble_independently`,
+  `sb5_duplicates_are_ignored_and_gaps_abandon_the_message`,
+  `sb5_index_zero_restarts_a_partial_message`,
+  `sb5_oversized_messages_are_discarded`,
+  `sb5_partial_messages_expire_on_the_callers_clock`,
+  `sb5_a_full_table_evicts_the_oldest_message`,
+  `sb5_hostile_fragment_streams_never_panic_or_return_partials` *(smbus)*.
+- [x] SB6 Failed blocks are retried per block under a bounded policy: lost
+  arbitration up to 8 times, NACKs up to 3 times (counted apart, so a block
+  is written at most 10 times), a broadcast whose address nobody
+  acknowledges is dropped at once as unheard, bus errors propagate at once.
+  The backoff after the k-th failure is a whole number of slots from a
+  window that doubles per failure (up to 32 slots of 1 ms) chosen by an
+  integer hash of the node's address, plus a sub-slot offset unique to the
+  address, so two colliding masters never wait the same time; no RNG, no
+  floating point; the worst case is under 250 ms per block —
+  `smbus::retry::tests::sb6_backoff_stays_within_its_window`,
+  `sb6_backoff_is_deterministic_and_differs_between_addresses`,
+  `sb6_arbitration_loss_is_retried_a_bounded_number_of_times`,
+  `sb6_nacks_and_bus_errors`, `sb6_hal_error_kinds_map_to_faults` *(smbus)*.
+- [x] SB7 A node's configuration refuses a broadcast address equal to its
+  own and a default peer equal to its own or the broadcast address.
+  `Target::Node` must name an SMBus node other than itself (anything else is
+  `UnsupportedTarget`); `Target::Any` goes to the configured default peer
+  and is `NoTarget` without one (the bus has no service routing) —
+  `smbus::node::tests::sb7_config_refuses_self_addressing`,
+  `sb7_targets_resolve_to_node_addresses_only` *(smbus)*.
+- [x] SB8 Completed publications and requests go to an inbox of `Q` entries
+  (4 by default) that every receive drains the adapter into first (up to 64
+  transactions without waiting); a full inbox drops the arriving message
+  and counts it, queued requests expire (see SB18). `DELIVERY` is
+  `DropNewest` with per-sender order. Publications carry the sender's 8-bit
+  sequence, and the gap is exact per sender: messages lost on the bus or
+  dropped by the inbox or by a full adapter show up in the next accepted
+  sample's gap; a repeated sequence is a duplicate and dropped —
+  `smbus::node::tests::sb8_inbox_keeps_arrival_order_per_kind_and_drops_the_newest`,
+  `sb8_queued_requests_expire_on_their_deadline`; `tests/smbus.rs`:
+  `sb9_smbus_overload_matches_declared_delivery`, `sb9_smbus_gap_is_reported`
+  (inbox drops), `sb11_full_and_detached_targets` (adapter drops),
+  `sb12_duplicate_single_block_is_delivered_once` *(smbus)*.
+- [x] SB9 The SMBus node passes every conformance case for the traits it
+  implements, between nodes on a simulated multi-master bus whose target
+  adapters follow the `I2cTarget` contract: round trip, `request_with`
+  timeout honoured on the node's own clock (no caller-side wrapper), handler
+  errors, caller identity (the requester's SMBus sender id, no principal,
+  the deadline propagated), overload matching `DropNewest` on the 4-entry
+  inbox, exact gaps, and discovery as `PubSubDiscovery` over a split node
+  (announce/withdraw, goodbye, expiry); `Gather` is not implemented —
+  `tests/smbus.rs`: `sb9_smbus_*` *(smbus)*.
+- [x] SB10 Two masters streaming 300-byte publications (11 blocks each) at
+  once interleave their blocks on the bus and both arrive intact; with
+  contention modelled, the master that starts while the other's block is on
+  the bus loses arbitration, backs off and retries, and both messages
+  arrive — `tests/smbus.rs`:
+  `sb10_interleaved_masters_stream_large_messages`,
+  `sb10_contending_masters_back_off_and_both_deliver` *(smbus)*.
+- [x] SB11 Over the bus, the retry bounds hold: 7 lost arbitrations still
+  deliver on the 8th write, 8 give up with `ArbitrationLost`; a request to
+  an absent or full node is written 3 times then fails with `NoAcknowledge`;
+  a publication nobody hears takes one write and is counted as unheard;
+  broadcast data NACKs are retried then reported; a bus error propagates —
+  `tests/smbus.rs`: `sb11_arbitration_retries_are_bounded`,
+  `sb11_nacks_and_bus_errors`, `sb11_full_and_detached_targets` *(smbus)*.
+- [x] SB12 A block corrupted on the bus fails its PEC and is dropped and
+  counted, the message it belonged to is never delivered, the next one is
+  and reports the loss as its gap; a block delivered twice is ignored, and a
+  single-block publication delivered twice is delivered once —
+  `tests/smbus.rs`: `sb12_pec_corruption_drops_the_block_and_the_message`,
+  `sb12_duplicate_single_block_is_delivered_once` *(smbus)*.
+- [x] SB13 `Target::Node` reaches exactly that node and the handler sees the
+  requester's address; requests and replies of several blocks (400 and
+  450 bytes) stream both ways; a reply larger than the caller's buffer is
+  `BufferTooSmall`; a request over `M` is refused before anything is
+  written — `tests/smbus.rs`: `sb13_targets`,
+  `sb13_large_requests_and_replies_stream` *(smbus)*.
+- [x] SB14 Publications that arrive while `request_with` waits are queued in
+  order and returned by `recv` afterwards with their sender; a request that
+  reaches a node while it waits for its own reply is queued and answered by
+  its next `serve_one` (every node is requester and responder) —
+  `tests/smbus.rs`:
+  `sb14_publications_during_a_request_are_queued_in_order`,
+  `sb14_requests_arriving_while_waiting_are_served_next` *(smbus)*.
+- [x] SB15 `Split` borrows a node as `SmbusTx` (publisher) and `SmbusRx`
+  (subscriber) sharing the clock and configuration by reference, without
+  `RefCell`: one task publishes while another waits in `recv`; `Subscribe`
+  hands out a filtered view that skips other keys —
+  `tests/smbus.rs`: `sb15_split_publishes_while_subscribed`,
+  `sb15_subscribe_filters_keys` *(smbus)*.
+- [x] SB16 `smbus` and `smbus,postcard` build for `thumbv6m-none-eabi`
+  without `std`, pull in no cloud dependency and enable no host feature, and
+  no host feature set enables `smbus`; clippy is clean for that target —
+  `scripts/check-features.sh` (F1 sets `smbus`, `smbus,postcard`; `smbus`
+  in the embedded feature list),
+  `cargo clippy -p middleware --no-default-features --features smbus --target thumbv6m-none-eabi -- -D warnings`.
+- [ ] SB17 On hardware (not written, not regression-tested): `I2cTarget`
+  adapters for embassy-rp's I2C target driver (RP2040, general call
+  enabled) and for esp-hal's target mode, and a run of two or more boards
+  on one bus with pull-ups, exercising arbitration between real masters.
+  Open.
+- [x] SB18 Request admission is bounded by the node, not by the requester:
+  requests occupy at most `Q - 1` inbox entries (`Q` must be at least 2),
+  so a publication always finds room; a queued request is dropped once it
+  has waited the smaller of its claimed deadline and
+  `Config::with_max_request_queue_ms` (default: the node's default request
+  timeout), so a deadline of days cannot park it; a node configured with
+  `Config::serving(false)` drops every request on arrival, counts it and
+  writes no reply (the requester times out; a refusal reply would make the
+  receive path transmit on any master's behalf), and its `serve_one` fails
+  with `NotServing` —
+  `smbus::node::tests::sb18_requests_leave_an_inbox_entry_for_publications`,
+  `sb18_queue_residency_is_capped_by_the_node`,
+  `sb18_config_admission_defaults`; `tests/smbus.rs`:
+  `sb18_request_flood_cannot_starve_publications`,
+  `sb18_a_node_that_does_not_serve_refuses_requests` *(smbus)*.
 
 ## Device platform: ESP base firmware, WASM payloads, web tooling
 
@@ -2465,6 +3003,192 @@ Cortex-M0+ target lacks), so RP2040 firmware still has no heap at all.
   left as a follow-up. W10 removes the known cause (heap exhaustion after
   a start).
 
+### Small interpreter (`wasm-micro`)
+
+A second WASM interpreter, written for parts where wasmi does not fit (the
+micro:bit v2's 512 KB of flash) or does not build (no CAS atomics: RP2040,
+ESP32-C3). Safe Rust only, `no_std`, the allocator optional (feature
+`alloc`, on by default), one optional dependency (`libm`, feature `float`). `wasm-host` can run on it instead of wasmi (WM6
+to WM9); no board has run it yet.
+
+- **In place.** `Module` holds the image (borrowed or owned) and interprets
+  its bytes as they are; nothing is translated. Kept in RAM: four bytes per type, eight per
+  function, eight per `block`, `if` and `else` (the branch table, built in
+  one pass at load), the linear memory and three fixed stacks from `Limits`
+  (defaults: 1024 value slots, 64 calls, 256 open blocks, about 12 KB).
+- **No validator.** Every stack, local, global, table and memory access is
+  bounds-checked when it happens, so an ill-typed module traps
+  (`Error::Invalid`) or computes garbage in its own sandbox; it cannot reach
+  the host. It is not *rejected*, which is the difference from wasmi with
+  `validate`: a host that needs rejection validates before the device.
+- **Scope.** WebAssembly 1.0 plus what `rustc` emits for
+  `wasm32-unknown-unknown` by default (mutable globals, sign extension,
+  saturating float-to-int, multi-value, `memory.copy`, `memory.fill`), and
+  one-byte pages (custom page sizes, as `build-byte-pages.sh` links).
+  Refused at load: non-function imports, more than one memory or table,
+  `memory.init`, `table.*`, `ref.*`, SIMD, threads, tail calls, exceptions,
+  GC, 64-bit memories.
+- **Less than a page.** `Limits::memory_bytes` caps the bytes backing linear
+  memory below the declared 64 KiB pages; the rest traps on access.
+- **Size** (whole probe binary for `thumbv7em-none-eabihf`: load,
+  instantiate, one import, two calls; fat LTO, allocator and runtime
+  included). wasmi 2.0.3 with `validate`: 476 KB at `opt-level = "s"`,
+  372 KB at `"z"`. `wasm-micro`: 21.5 KB / 17.2 KB, and 29.8 KB / 25.2 KB
+  with `float`. Speed has not been measured; decoding in place is expected
+  to be slower than wasmi's translated code.
+
+- [x] WM1 Runs the specification testsuite's core files: 24163 assertions
+  pass, none fail; modules outside the scope above and
+  `assert_invalid`/`assert_malformed` are skipped. The suite is not
+  vendored: `WASM_TESTSUITE=<checkout> cargo test -p wasm-micro --features
+  float --test spec` (without the variable the test only says so).
+- [x] WM2 Host imports by index with arguments and results in place, memory
+  visible to the host; fuel, call depth and stack limits end a call with an
+  error and leave the instance usable —
+  `wasm-micro/tests/interp.rs`: `host_imports_see_arguments_memory_and_return_results`,
+  `fuel_stops_a_loop_and_the_instance_survives`,
+  `runaway_recursion_hits_the_frame_limit`.
+- [x] WM3 Memory backing below a page; growth bounded by the declared and
+  the configured maximum — `memory_backing_can_be_smaller_than_a_page`,
+  `memory_grows_to_the_smaller_of_both_maxima`.
+- [x] WM4 Features outside the scope fail at load; ill-typed and corrupted
+  modules never panic (30000 corrupted variants of one module, overflow
+  checks on) — `features_outside_the_scope_are_refused_at_load`,
+  `ill_typed_modules_trap_instead_of_misbehaving`,
+  `corrupted_modules_never_panic`.
+- [x] WM5 Builds for targets without CAS atomics (`thumbv6m-none-eabi`,
+  `riscv32imc-unknown-none-elf`); every example payload in `payloads/` loads
+  and runs `init` against a host that answers 0
+  (`cargo run -p wasm-micro --example probe -- init <files>`). Checked by
+  hand, not in CI.
+- [x] WM6 `wasm-host` runs on either interpreter, chosen by feature: `wasmi`
+  (default) or `micro` (`micro-float` adds float arithmetic); with both
+  enabled wasmi is used, and `wasm_host::BACKEND` names the one in use. The
+  ABI, `Device`, limits and channels are shared; each backend is one file
+  (`wasm-host/src/backend/`). On `micro` the module keeps a copy of its
+  image (a `wasm_micro::Module` can own or borrow it), imports dispatch
+  through one handler per import to the same `*_call` functions, and the
+  heap bound has its own model (`heap_micro.rs`): exact from
+  `wasm_micro::footprint` with the image at hand, the densest possible
+  index without. Differences a host sees on `micro`: no load-time
+  validation (see above), fuel counted per instruction, other trap and
+  load messages.
+  The whole `wasm-host` suite passes on both
+  (`cargo test -p wasm-host`, and with `--no-default-features --features
+  micro` or `micro-float`); three tests in `tests/runtime.rs` branch on
+  `BACKEND` (`w1_rejects_unknown_import`,
+  `w10_heap_bound_counts_every_limit`,
+  `w10_heap_bound_charges_the_declared_maximum_not_the_cap`);
+  `backend::tests::every_abi_import_has_a_handler_and_nothing_else_does`.
+- [x] WM7 Every example payload behaves the same on `micro` in the
+  simulator: `cargo test -p payload-sim --no-default-features --features
+  micro` (all of its tests, the JPEG decode of `r14` included;
+  `bench_fuel_constants_match_the_measured_steps` compares the payload's
+  wasmi fuel constants on wasmi only). `tests/heap.rs` measures the heap on
+  it: `cam_jpeg_view` (26.5 KB image) keeps a 30.0 KB module where wasmi
+  keeps 127 KB (64-bit host), and the bound covers every payload.
+- [x] WM8 Both backends build for every platform architecture
+  (`scripts/check-wasm-backends.sh`, `just wasm-backends`):
+
+  | target | platforms | wasmi | micro |
+  |---|---|---|---|
+  | `x86_64-unknown-linux-gnu` | posix-node, tools | yes | yes |
+  | `aarch64-unknown-linux-gnu` | KD240, Raspberry Pi | yes | yes |
+  | `wasm32-unknown-unknown` | browser simulator | yes | yes |
+  | `thumbv8m.main-none-eabihf` | RP2350 | yes | yes |
+  | `thumbv7em-none-eabihf` | i.MX RT1050, nRF52833 | yes | yes |
+  | `xtensa-esp32-none-elf`, `xtensa-esp32s3-none-elf` | ESP32, ESP32-S3 | yes | yes |
+  | `thumbv6m-none-eabi` | RP2040 | no (CAS atomics) | yes |
+  | `riscv32imc-unknown-none-elf` | ESP32-C3 | no (CAS atomics) | yes |
+
+- [x] WM9 The base firmwares that run payloads build with either: feature
+  `wasm-micro` with `--no-default-features` (wasmi stays the default
+  through `wasm-host?/wasmi`, so existing build commands are unchanged).
+  Flash (`.text`), release builds, not run on hardware:
+
+  | firmware | wasmi | `wasm-micro` |
+  |---|---|---|
+  | rp-base, RP2350 (`./build.sh rp2350 --no-default-features --features wasm-micro`) | 688 KB | 223 KB |
+  | imxrt-base (`APP_FEATURES=wasm-micro,usb,eth ./build.sh app`) | 781 KB | 316 KB |
+  | esp-base, ESP32-S3 (`./build.sh esp32s3 --no-default-features --features trust,wasm-micro`) | 1674 KB | 868 KB |
+  | esp-base, ESP32 | 1745 KB | 938 KB |
+
+- [x] WM12 `wasm-micro` needs no allocator. All of a module's storage is
+  three slices: `u32` words (the index, then the table, three per open
+  block, three per call frame), `u64` slots (globals, value stack) and the
+  linear memory. `Machine` takes them from the caller on every call
+  (`Buffers`; sized by `footprint(..).words(&limits)` and `.slots(..)`),
+  so they can be statics; `memory.grow` succeeds while the memory buffer
+  has room and a buffer shorter than the declared memory backs the start
+  of it. With feature `alloc`, `Module` and `Instance` hold the same
+  slices in `Vec`s, over the same interpreter (generic over the memory
+  only, entered through two non-generic functions so it is compiled once,
+  in this crate). A probe with no allocator in the binary is 21.3 KB of
+  flash on a Cortex-M4 and 20.9 KB on a Cortex-M0 (`opt-level = "s"`;
+  17.1 and 16.6 KB at `"z"`; about 8 KB more with `float`).
+  `wasm-micro/tests/machine.rs`:
+  `runs_in_buffers_of_exactly_the_footprint`,
+  `buffers_one_short_are_refused`,
+  `a_second_module_in_the_same_buffers_sees_nothing_of_the_first`,
+  `the_wrong_buffers_fail_without_panicking`; the specification suite and
+  every `wasm-host` and payload-sim test still pass on `Instance`;
+  `cargo build -p wasm-micro --no-default-features` for
+  `thumbv6m-none-eabi`.
+- [x] WM14 A payload's host state allocates nothing. `wasm-host/src/fixed.rs`:
+  subscribed and served keys are `heapless::Vec`s of `heapless::String`s
+  (`SLOT_MAX` and `MAX_SERVES` keys of `MAX_KEY_LEN`), the DMA copy buffer
+  a `heapless::Vec<u8, MAX_DMA>`, the channel table and the channel plan
+  `MAX_CHANNELS` entries with `MAX_NAME` names, and `init`'s log a ring
+  buffer (`fixed::Ring`) of `INIT_LOG_LINES` lines of `MAX_LOG` bytes that
+  overwrites its oldest line. All of it is inline in `link::State`:
+  12.7 KB on a 64-bit host (`tests/fixed.rs`), and 12.3 KB more static RAM
+  in the `wasm-micro` firmwares, where the state sits in a static (on
+  wasmi it sits in wasmi's store, on the heap as one block). A resident
+  `blink` on `micro` now holds 240 bytes of heap beyond its module, memory
+  and stacks (4.7 KB before). Breaking (API): the types of
+  `State::{subscriptions, serves, scratch}`, `ChannelTable::{decls,
+  resolved}`, `Decl::name`, `BindError`'s names and `Step`'s and
+  `Resolved`'s keys; `channels::plan` returns a fixed vector;
+  `channels::driver_key` returns `None` for a key that would be too long
+  (posix-node skips such a point); `LoadError::Init`'s `log` is a
+  `Box<InitLog>`. Still allocated: error values (the text of `LoadError`
+  and `Trap::Wasm`, and the log of a failed `init`, boxed after the failed
+  payload is freed so that a `LoadError` stays 48 bytes instead of 2.2 KB)
+  and the interpreter's storage (WM13).
+  `fixed::tests::ring_keeps_the_newest_in_order_and_compares_by_content`,
+  `text_cuts_at_a_character_boundary`;
+  `tests/fixed.rs::the_inline_state_stays_within_its_budget`; the
+  `wasm-host` and payload-sim suites on both backends.
+- [ ] WM13 `wasm-host`'s `micro` backend on `Machine`: the image borrowed
+  from flash or handed over instead of copied, and the interpreter's
+  buffers given by the firmware as statics. With the host state fixed
+  (WM14), what would then be left on the heap is error text and what the
+  device itself allocates, so the fragmentation and the missing free-bytes
+  query found in the RP2040 spike (WM10) stop mattering. To check on a
+  board first: the 12 KB state is moved by value while a payload loads,
+  which costs main-stack room (not measured).
+- [ ] WM10 A payload runtime on the chips wasmi kept out. `wasm-host` with
+  `micro` builds for both, but their firmwares do not yet run payloads.
+  rp-base on the RP2040, spike (not run on a board): `emballoc` 0.3 as the
+  heap where there is no CAS (`linked_list_allocator`'s lock needs it;
+  `embedded-alloc` and `talc` need `unsafe` to set up), chosen per target in
+  `firmware-rp/Cargo.toml`, and a profile `RP2040_RUNTIME` (160 KiB heap,
+  one page, images to 32 KiB).
+  `./build.sh rp2040 --no-default-features --features wasm-micro` builds:
+  209 KB of flash (138 KB without the runtime), 190 KB of the 264 KB of
+  SRAM static. Found: emballoc reports no free bytes, so the start check
+  cannot refuse beforehand (`shell/heap.rs`); it is first-fit and the hole
+  the caller's image leaves is not reused by linear memory, so on a 64-bit
+  host with a 160 KiB arena every example payload loads, runs and unloads
+  30 times except `cam_jpeg_view` (26.5 KB image, out of memory; it needs
+  168 KiB, its byte-pages build 192 KiB). Handing the image to wasm-host
+  instead of copying it would remove both the copy and the hole. esp-base's `wasm` shell code (ADC, LEDC,
+  `Hw::payload`) is written for the Xtensa chips and does not compile for
+  the ESP32-C3. The micro:bit v2 needs payload storage first.
+- [ ] WM11 Run a `wasm-micro` firmware on a board, and measure its speed
+  against wasmi there (on the host the simulator's payload tests take about
+  the same time on both).
+
 ### Payload SDK (`payloads/`)
 
 - [x] P1 A `no_std` Rust SDK wraps the ABI safely (log, publish, subscribe,
@@ -2530,7 +3254,7 @@ Cortex-M0+ target lacks), so RP2040 firmware still has no heap at all.
 
 - [x] E1 Builds for `esp32`, `esp32s3` and `esp32c3` from one source tree
   via cargo features —
-  `firmware/build.sh esp32`, `esp32s3`, `esp32c3` release builds; `compile_error!` in `firmware/src/main.rs` unless exactly one chip feature is set.
+  `firmware/build.sh esp32`, `esp32s3`, `esp32c3` release builds; `compile_error!` in `firmware/src/lib.rs` unless exactly one chip feature is set when the shell is built.
 - [ ] E2 Serves the protocol on UART0 (bridge chips) on all chips and on
   USB-Serial-JTAG on S3 and C3. Implemented (`firmware/src/shell/board.rs`,
   `link.rs`) and builds. Hardware evidence so far: UART0 behind a CH340 on an
@@ -2714,6 +3438,71 @@ Cortex-M0+ target lacks), so RP2040 firmware still has no heap at all.
   `dispatch::tests::info_reports_device`; chip clippy and
   `firmware/build.sh esp32`, `esp32s3`. The shell's routing
   (`shell/controller.rs`) is untested on hardware.
+- [x] E27 The imperative shell is part of the `esp_base` library
+  (`esp_base::shell`, feature `shell`, enabled by each chip feature), so
+  a board crate depends on `esp-base` with a chip feature and calls
+  `esp_base::shell::run(spawner, &BOARD)` instead of compiling the
+  shell's sources by path. The `esp-base` binary is that call with the
+  chip default. The firmware version and chip name in `sys/info` and the
+  boot log are the caller's (`Board::firmware`, `Board::profile().name`),
+  not the `CARGO_PKG_VERSION` of whichever crate compiles the shell. A
+  board built from another chip's profile runs the chip default instead,
+  reporting `<esp-base version>+wrong-board` and logging both chips. The
+  binary crate keeps the entry point, the application descriptor and the
+  `-Tlinkall.x` link argument. The pure core still forbids `unsafe`; with
+  `shell` the crate denies it, keeping the one ADC pin `steal` the binary
+  already allowed (`shell/adc.rs`). With 0.6's heap plan unchanged
+  (`heap_main` 152 KiB) the ESP32-S3 `.stack` is 35 752 B (0.6 without
+  the shell library and LED strips: 36 576 B) —
+  `board::tests::e27_board_must_match_the_compiled_chip`;
+  `firmware/build.sh esp32`, `esp32s3`, `esp32c3`; a scratch board crate
+  depending on `esp-base` by path with `features = ["esp32s3"]` built
+  with its own board (2026-11-17, with released 33–37, reserved 41 and safe-mode pin 21). On hardware still to be seen.
+- [x] E28 A board profile (`esp_base::board::Board`) is constructible
+  outside the crate with `const fn` builders on a chip profile (the 0.6
+  `chip::Profile` on its board-pins map): the `sys/info` name (at most 32
+  bytes), the firmware version, extra reserved pins, released pins (only
+  those a chip reserves for module flash or PSRAM some boards lack,
+  `Profile::is_releasable`: ESP32-S3 GPIO33–37, ESP32 GPIO16/17; never the
+  console UART, USB D-/D+ or SPI flash pins), the presence button (default
+  BOOT: GPIO0, or GPIO9 on the ESP32-C3), an optional safe-mode pin, the
+  image cap (within one payload slot and, with the runtime, the heap
+  plan) and fuel per call. Reserving and releasing change the pin map
+  (`board_pins::PinMap::with_reserved`), so every pin check and
+  `sys/board` (S8, answered from the board's profile) describe the board.
+  `build` returns the first problem as a `BoardError`, so a bad `static`
+  board is a compile error. `Board::chip_default` reproduces every chip's
+  behaviour before boards existed. The shell builds its pin bank and ADC1
+  from the board and never makes a `Flex` for, or enables the ADC on, a
+  reserved pin —
+  `board::tests::e28_chip_default_reproduces_every_chip_profile`,
+  `e28_board_names_itself_and_reports_the_callers_firmware`,
+  `e28_reserve_keeps_pins_from_payloads`,
+  `e28_sys_board_describes_the_board_not_the_chip`,
+  `e28_release_opens_module_psram_pins_only`,
+  `e28_presence_and_safe_mode_must_be_payload_pins`,
+  `e28_max_image_fits_a_slot_and_the_heap`,
+  `e28_first_error_wins_and_errors_describe_themselves`;
+  `chip::tests::e28_releasable_pins_are_reserved_module_memory_pins`;
+  `board-pins` `tests::with_reserved_adds_and_removes_one_pin`;
+  the `esp_base::board` doctest (a conagotchi-style board as a `static`).
+- [x] E29 Safe mode: a board's optional safe-mode pin is sampled once at
+  boot through the pin bank (pull-up enabled, 1 ms blocking settle,
+  read, returned to high impedance), active low. Held, the stored
+  payload stays installed and `Stopped` but is not autostarted, and
+  `sys/log` says `safe mode: GPIO<n> held at boot; stored payload not
+  started`; `sys/payload/start` still starts it. An unreadable pin is
+  logged and does not block the start. Without `wasm` nothing autostarts,
+  so the pin is not sampled. The decision is the pure
+  `board::autostart` —
+  `board::tests::e29_safe_mode_held_at_boot_skips_autostart_only`,
+  `e29_safe_mode_keeps_the_payload_installed`. On hardware still to be
+  seen.
+- [x] E30 Fuel per call is a board field (`Board::fuel_per_call`,
+  default `wasm_abi::FUEL_PER_CALL`, never zero); the controller meters
+  every call into the payload with it —
+  `board::tests::e30_fuel_per_call_is_a_board_field`,
+  `e28_chip_default_reproduces_every_chip_profile`.
 
 #### Interpreter speed on the badge
 
@@ -3392,11 +4181,14 @@ network tests use 127.0.0.1 only.
   `NotFound`; the trust rules are esp-base's (unclaimed accepts unsigned,
   a claim pins the key, then unsigned, replayed and older commits and a
   second claim are `Denied` with the installed image kept) and the image,
-  key and `min_version` survive a restart; an unreadable trust record
+  key and `min_version` survive a restart, for an Ed25519 and a P-256
+  pinned key alike (TK1: the key's own algorithm verifies, a signature by
+  the other kind or another key is `Denied`); an unreadable trust record
   refuses installs and claims `Unavailable`; the regions are whole
   sectors —
   `service::tests::pn5_sys_info_names_the_linux_node_and_fw_keys_are_not_found`,
   `pn5_signed_uploads_follow_the_base_firmware_trust_rules_and_survive_restart`,
+  `pn5_a_p256_key_claims_and_signs_as_on_a_board_and_survives_restart`,
   `pn5_an_unreadable_trust_record_refuses_installs`;
   `layout::tests::pn5_regions_are_whole_sectors_and_do_not_overlap`
   *(mw-posix-node)*.
@@ -3484,7 +4276,7 @@ network tests use 127.0.0.1 only.
   refuses a start whose driver targets name a missing point or one of
   another kind or flow (`driver::check_binding`), logging why.
   *(mw-posix-node `pn16_*`)*
-- [x] PN17 The simulator (`driver::sim`, the EMCO PC Turn 50's numbers):
+- [x] PN17 The simulator (moved out of middleware to the lathe repo, `kd240/emco-posix-node/src/sim.rs`, which registers it as `emco-sim`; middleware keeps only the `Driver` trait and `app::main_with_drivers`). It models the EMCO PC Turn 50:
   X and Z positions in step counts, reference switches, a spindle that
   ramps, a turret that indexes, the e-stop chain and a segment queue.
   Without limit switches an axis driven past its mechanical stop stalls
@@ -3598,6 +4390,40 @@ network tests use 127.0.0.1 only.
   naming the reported id and the target it would give; `--target`
   overrides. *(mwctl `pn27_*`, middleware
   `pn21_a_posix_nodes_session_id_is_derived_from_its_node_id`)*
+
+### micro:bit v2 base firmware (`firmware-nrf52/`)
+
+The BBC micro:bit v2 (nRF52833, 128 KB RAM) answers the protocol over the DAPLink
+VCOM. Native USB is not wired to the connector on v2, so the VCOM is the host link.
+
+- **Wiring:** nRF TX = P0.06 (to the host), nRF RX = P1.08 (from the host), 115200 8N1.
+  The DAPLink's UART pins are the schematic's `UART_INT_RX`/`UART_INT_TX`, named from the
+  interface side.
+- **Pin policy (`board-pins` `MICROBIT`):** payload pins are the ring pins P0.02–P0.04
+  (ADC 0–2) and the external I2C pair (SCL P0.26, SDA P1.00). Reserved: the console UART,
+  the LED matrix (rows P0.21 P0.22 P0.15 P0.24 P0.19; columns P0.28 P0.11 P0.31 P0.30
+  P1.05), buttons A/B (P0.14, P0.23), NFC (P0.09, P0.10), the accessibility strap (P0.12),
+  the on-board sensor bus (P0.16, P0.08), speaker, microphone and sensor interrupt.
+- **Answers:** `sys/info` (node id from FICR `DEVICEID`), `sys/board`, `sys/manifest`
+  (no payload runtime, serial link). `sys/trust` and payload storage are not implemented,
+  so `payload capacity` is 0.
+- **Finding 1, embassy-nrf:** `embassy-nrf` default feature `rt` must stay enabled; without
+  it the RTC1 vector hangs in cortex-m-rt's default handler.
+- **Finding 2, embassy-nrf:** `BufferedUarte` never transmitted on this board. RX uses
+  `split_with_idle` and `read_until_idle`.
+- **The open-time glitch and its fix:** the nRF RX sees UARTE framing errors
+  (`uarte::Error::Io`) when a host writes a lone `0x00` resync byte and then the frame
+  immediately after it, as separate writes. The failed frame is dropped. Measured with the
+  unmodified firmware: 95/200 (47.5%) and 93/200 (46.5%) fresh `mwctl info` replies; a
+  held session lost 9/20 requests. The same frames as one write (the `0x00` and the frame
+  in one `write()`) gave 200/200 in three 200-run passes and 40/40 held. The fix is in
+  `mwctl`'s serial `Link::write` (`tools/mwctl/src/link.rs`), which sends the first write
+  with the sync byte in it. The protocol bytes are unchanged. The firmware needs no change.
+  Firmware-only mitigations did not reach the metric: a pull-up on P1.08 changed nothing
+  (10/20 held); an RX that rearms after each error reached 65/100 fresh; both together
+  were 20/20 and 12/20 in two held runs.
+- **Regression:** `tests/hil/test_boards.py::test_open_reliability` runs 20 fresh
+  `mwctl info` on `nrf52833` boards and requires all to reply.
 
 ### i.MX RT base firmware (`firmware-imxrt/`)
 
@@ -4744,6 +5570,253 @@ upload, bind and start flows over the mesh and a Deploy section, a
 pre-signed deploy bundle. Lathe nodes are claimed with the mwctl key
 (file or TPM P-256) and deployed with `mwctl`.
 
+### Boolean wiring, board readiness, mwctl in the browser (WR…, RD…, WB…)
+
+A board is customised without writing a payload: a **wiring** connects
+digital inputs to named boolean channels, channels through boolean
+functions to channels, and channels to digital outputs. Those are the only
+three connections. The wiring is described on mwctl's command line or
+drawn on the web page's canvas, compiled to an ordinary payload, and
+written to the board by mwctl, which also runs inside the page. Nothing
+needs a server beyond static files.
+
+Parts: `tools/wire-core` (`no_std` + alloc, no I/O: model, check,
+reference evaluation, compiler), `mwctl wire` and `mwctl probe`
+(`tools/mwctl/src/wire.rs`, `ready.rs`), mwctl built for `wasm32-wasip1`
+(`src/webport.rs`), and the web page's host for it and its Wire tab
+(`web/src/mwctl/`, `web/src/ui/wirePage.ts`).
+
+Boards with a USB serial port, by how the base firmware gets on
+(`ready::family`, the USB ids of `tests/hil/boards.py`):
+
+| family | flash | then |
+|---|---|---|
+| Espressif USB-Serial-JTAG; UART bridges (CP210x, CH340, CH9102, FT232R) | directly over the serial port: the ROM bootloader, entered by the client through DTR/RTS (the Flash tab's esptool-js, espflash) | payloads over the same port |
+| rp-base (Pico, Pico 2) | a UF2 in BOOTSEL mode (no serial port there); afterwards the firmware's own A/B updater | payloads over USB CDC |
+| RT1050-EVKB | the firmware's A/B updater (`mwctl fw update`) | payloads |
+| micro:bit v2 (DAPLink VCOM) | the repository's nRF52 bootloader, entered by hand (`mwctl reflash`) | protocol only |
+| Arduino / Adafruit native USB | a bootloader the client starts by opening the port at 1200 baud | no base firmware yet: recognised and said so |
+
+- [x] WR1 Statements, one per argument, build the wiring:
+  `CHANNEL=gpioN[,pullup|pulldown][,invert]` (input),
+  `CHANNEL=FUNCTION(CHANNEL,...)` (`and`, `or`, `xor`, `nand`, `nor`,
+  `xnor` of 2 to 8 channels, `not` of one) and `gpioN=CHANNEL[,invert]`
+  (output), in any order. A malformed statement, a nested function, a
+  second source for a channel, a second channel for an output and a pin
+  used twice with other options are refused with the statement quoted; one
+  pin may drive several channels. `text::format` writes a graph back as
+  statements that parse to the same graph, and `text::command_line` as the
+  whole `mwctl wire` line —
+  `wire-core` `tests/wire.rs`: `wr1_statements_build_the_graph_and_format_back`, `wr1_statements_say_what_is_wrong_with_them`.
+- [x] WR2 The graph is JSON in graph-core's shape (`name`, `nodes` of
+  `id` / `kind` / `config`, `edges` of `[from, to]`) plus `period_ms`
+  (default 10) and a canvas position per node; unknown fields and kinds
+  are errors. `Graph::layout` places nodes without a position in a column
+  per stage and keeps the positions that are set —
+  `wr2_the_json_form_round_trips_and_is_strict`, `wr2_layout_puts_stages_in_columns_and_keeps_set_positions`.
+- [x] WR3 `check` reports every problem at once, each naming its node or
+  edge: only input → channel, function → channel, channel → function and
+  channel → output connect (with what to do instead); a channel and an
+  output have exactly one source; a function reads 1 (`not`) or 2 to 8
+  channels; no loops; unique ids, channel names of `a-z0-9_` (at most 24,
+  not a pin word or a function name), one node per pin, a period of 10 to
+  60000 ms, at most 128 nodes and 256 edges. An unused input, channel or
+  function and a wiring without an output are warnings and do not stop a
+  build — `wr3_connections_follow_the_three_rules`, `wr3_sources_pins_loops_and_names_are_checked`.
+- [x] WR4 Pins follow the chip when it is known: `board-pins`' map says a
+  pin does not exist, is the board's (with the reason) or is input-only;
+  without a chip only the wiring's own rules apply —
+  `wr4_pins_are_checked_against_the_chip`; mwctl `wire::tests::wr7_the_chip_decides_the_pin_rules`.
+- [x] WR5 The payload is written out byte by byte, with no compiler: ABI
+  1 imports only and only the ones it calls, `memory` (one page), `init`
+  and `tick`. `init` configures inputs with their pull and outputs, logs a
+  line per refused pin and `wire <name>: N in, M ch, K out`, sets the tick
+  to the period and runs the first scan; a scan reads every input (a read
+  error is false), evaluates the channels in dependency order and writes
+  an output only when its level changed. No loops, no allocation —
+  `wr5_the_payload_sets_up_the_pins_and_follows_the_inputs`, `wr5_a_refused_pin_is_logged_and_reads_false` (in `wasm-host` against a fake board).
+- [x] WR6 The payload computes what `Plan::eval` computes: every function
+  on every input combination, inverted outputs, chains through channels
+  stated in any order, the widest function —
+  `wr6_every_function_matches_the_reference_on_every_input`, `wr6_functions_chain_through_channels_in_any_statement_order`, `wr6_the_largest_function_and_a_wiring_without_outputs_load`.
+- [x] WR7 `mwctl wire <STATEMENT>... | --json <FILE>` (`-` is stdin) with
+  `--name`, `--period`, `--chip`: errors and warnings on stderr, status 1
+  and nothing written when an error stops the build —
+  mwctl `wire::tests::wr7_statements_build_a_payload_with_name_and_period`, `wr7_the_json_file_is_the_same_wiring_and_excludes_statements`.
+- [x] WR8 `--emit report` prints one JSON object for a page: `ok`, the
+  issues with their node or edge, the statements, the command line, the
+  wiring with every node placed, and the payload's size; `--emit
+  statements` and `--emit json` convert between the spellings —
+  `wire::tests::wr8_the_report_is_json_a_page_can_read`.
+- [x] WR9 `wire` needs somewhere to put the payload: `-o`, `--emit`, or
+  `--port`, where it reads `sys/info`, checks the wiring against that
+  chip, refuses to start on firmware without the runtime, uploads (signed
+  with `--key` / `--pkcs11` / `--version` as `upload` does) and starts
+  (`--no-start`) — `cli::tests::wr9_wire_takes_statements_or_json_and_somewhere_to_put_the_payload`; the upload itself in `web/test/mwctl.test.ts` (WB4).
+- [x] RD1 A port's USB id names its family (`ready::family`), the table
+  above; the FT4232H shared by JTAG adapters is not in it —
+  `ready::tests::rd1_usb_ids_parse_and_name_their_family`.
+- [x] RD2 A base firmware that answers `sys/info` is `ready: update`,
+  with its chip, firmware, ABI, capacity and whether it runs payloads —
+  `rd2_a_base_firmware_that_answers_is_ready_to_update`. Run 2026-11-25
+  on the MIMXRT1050-EVKB over both its ports (`1fc9:0094`, `1366:0105`):
+  `ready: update`, `chip: rt1050`, `payloads: run`.
+- [x] RD3 Otherwise, where an Espressif chip may be (its families and an
+  unknown id), one ROM `SYNC` is sent; a reply is `ready: flash`, method
+  `esp-rom`, listening now —
+  `rd3_a_rom_that_answers_sync_is_ready_to_flash_now`, `rd3_the_sync_frame_and_its_reply_are_the_rom_protocol`.
+- [x] RD4 A silent port is judged by its family (`esp-rom` through
+  DTR/RTS, `rp-bootsel`, `ab-update`, `nrf52-reflash`, `touch-1200`), an
+  unknown one is `ready: unknown`; `SYNC` is never sent to a family that
+  cannot hold an Espressif chip; the board is never reset —
+  `rd4_a_silent_port_is_judged_by_its_family`, `rd4_sync_is_sent_only_where_an_espressif_rom_may_listen`.
+- [x] RD5 `mwctl --port <PATH> probe [--usb VID:PID]` prints `name:
+  value` lines, the first `ready: update|flash|unknown`; `--timeout`
+  defaults to 500 ms — `cli::tests::rd5_probe_needs_a_port_and_takes_the_ports_usb_id`.
+- [ ] RD6 On hardware: an ESP32 held in download mode answers `SYNC` and
+  is reported `esp-rom`, listening; a Pico in BOOTSEL has no serial port
+  and so is not seen at all (a page would need WebUSB). Not run.
+- [x] WB1 mwctl builds for `wasm32-wasip1` unchanged but for its port:
+  `serialport` and `cryptoki` are native-only dependencies, `webport.rs`
+  is the port behind five `mw_port` imports (`open`, `write`, `read` with
+  a timeout, `signals`, `close`; the only `unsafe` in mwctl), token
+  commands say a browser has none. The page's host (`mwctl/host.ts`)
+  gives it arguments, stdin, an in-memory file tree, stdout and stderr
+  through the WASI calls it imports, and exit statuses 0, 1 and 2 arrive
+  as they do in a terminal —
+  `web/test/mwctl.test.ts`: "is the command-line tool: help, usage errors and exit statuses", "reads and writes the page's files and stdin", "has no port unless the page gives it one, and no tokens", "splits a typed command line like a shell".
+- [x] WB2 mwctl stays synchronous: the imports that wait (the port, the
+  sleep) are `WebAssembly.Suspending` and `_start` is
+  `WebAssembly.promising` (JavaScript Promise Integration; Node 24 behind
+  `--experimental-wasm-jspi`, set for vitest). Without it, commands that
+  never wait still run, so the wiring is checked and built in any browser
+  and written only where the port can be awaited. `mwctl/port.ts` is
+  `--port web` over a Web Serial port: a pump reads it continuously (a
+  port nobody reads overruns, and a write must not wait for a read), both
+  control lines are released on open, and the port is closed after every
+  command — "has Promise Integration here, as Chrome does", and every
+  test below that talks to the fake board.
+- [x] WB3 The page reacts to a board: for each granted port, already
+  there or plugged in later (`navigator.serial`'s `connect`), it runs
+  `mwctl --port web probe --usb <id>` and shows the verdict; a port that
+  is unplugged is forgotten (`PortManager.adopt` / `forget`); `esp-rom`
+  offers the Flash tab —
+  "is ready to update when a base firmware answers", "is ready to flash when only a ROM bootloader answers, or by its USB id", "reports a port that cannot be opened", "reads probe's lines and a port's USB id", "watches granted ports: those already there, plugged in and unplugged".
+- [x] WB4 The page holds no wiring rule: every edit is sent to `mwctl
+  wire --json ... --emit report`, a connection is added only if mwctl
+  does not report that edge as an error (its message is shown), and the
+  command line it prints is editable and replaces the graph. "Write to
+  board" is `mwctl --port web wire --json ...`: the fake board (the Rust
+  loader) receives exactly the bytes `-o` writes, starts them, and its
+  output follows its inputs; a pin the board's chip lacks stops it after
+  `sys/info` —
+  "the command line and the graph are the same wiring", "builds a wiring by editing: add, name, set pins, connect", "keeps fifty undo steps and survives storage", "the built payload follows its inputs in the simulator", "writes the wiring to the board: checked for its chip, uploaded, started, running", "refuses before sending anything when the board's chip lacks a pin", "does not start a wiring on firmware without the runtime".
+- [ ] WB5 The Wire tab: an SVG canvas where nodes are dragged, a
+  connection is dragged from a node's output port onto a node (or picked
+  from a menu, for keyboards and phones), arrow keys move the focused
+  node, Delete removes the selection; problems mark their node or edge
+  and list with "show"; Undo, an example, the pin rules of the connected
+  board or a chosen chip, Simulate (Space or a double-click flips an
+  input's pin, high pins light), Download .wasm, hand-off to the Device
+  tab, and a console that runs any mwctl command. Verified in headless
+  Chromium 158 only (real mouse and key events at 1280×900: a node moved
+  by its drag, two connections drawn, input → output refused with mwctl's
+  sentence, a channel renamed, the command line applied and undone, the
+  ESP32 input-only pin reported, the simulated output lit, the wiring
+  kept across a reload; page `scrollWidth` within the viewport at 390
+  px), not by a DOM test, so it stays unchecked.
+- [ ] WB6 On hardware from Chrome over Web Serial: a plugged-in board
+  probed without a click, and a wiring written and running on a Pico 2
+  and an ESP32-S3. Not run (headless Chromium cannot be granted a port).
+  A claimed board refuses the page's unsigned upload: sign with `mwctl
+  wire --port ... --key`, or send the payload to the Device tab.
+
+#### Multi-rate signals, topological updating and accelerated SIL (SP…, MS…, TU…, TR…, SIL…)
+
+The wiring grew from booleans to a multi-rate signal graph. A channel
+carries an `i32` (a boolean is 0 or 1; boolean functions read nonzero as
+true). One table (`wire-core` `spec.rs`) lists every kind with its class,
+how many channels it reads, whether it keeps state, and its settings with
+ranges; the check, the statement grammar, the plan, the compiler and the
+page's palette (`--emit report`'s `kinds`) all read it.
+
+| class | kinds |
+|---|---|
+| source | `input`, `analog` (`adc_read`, 0..4095), `const` |
+| function, stateless | `and or xor not nand nor xnor`, `add sub mul min max abs`, `gt lt ge le eq ne`, `select`, `scale` (mul, div), `clamp` (lo, hi) |
+| function, stateful | `delay` (z⁻¹), `lowpass` (shift), `mean` (n: integrate and dump), `diff`, `hyst` (lo, hi), `debounce` (n), `rising`, `falling`, `count`, `latch`, `ton` (ms) |
+| sink | `output`, `pwm` (timer, channel, freq_hz) |
+
+Rates: the wiring's `period_ms` is the base tick (at least 10 ms, the
+ABI's shortest `set_tick`). A source, function or sink may set its own
+`period_ms`, a multiple of the base (statement suffix `@100ms`), and
+updates on the ticks its divisor divides. A channel has no rate: it holds
+the last value written, so a slower reader samples and a faster one sees
+a held value.
+
+Updating: one dependency order over the whole graph, with the edges into
+`delay` nodes left out. On each tick the due nodes update in that order;
+a due delay emits its state at its place and captures its input at the
+end of the tick. So every node sees this tick's values of what it depends
+on, and a loop is legal exactly when a delay is in it.
+
+- [x] SP1–SP9 Every kind computes in the payload what the reference
+  (`plan::Sim`) computes, tick by tick over long pseudo-random inputs with
+  negative and extreme values; settings are checked against their ranges
+  and allowed only on their kinds; `pwm` opens each timer once and sets a
+  duty only when it changed; analog and PWM pins follow the chip's ADC and
+  PWM tables — `wire-core` `tests/signal.rs` `sp1_*` … `sp9_*`.
+- [x] MS1–MS5 A node's period must be a multiple of the base; nodes at
+  10, 100 and 1000 ms in one wiring update on their own ticks and read
+  held values across rates; `mean` decimates; statements carry `@Nms` and
+  format back — `tests/signal.rs` `ms1_*` … `ms5_*`; mwctl `ms1_*`.
+- [x] TU1–TU5 One global order with delay inputs cut; a divider and an
+  accumulator through `delay` match the reference; a loop without a delay
+  is an error on its nodes — `tests/signal.rs` `tu1_*` … `tu5_*`.
+- [x] TR1–TR3 A traced channel is published on `wire/<name>` as 4 bytes
+  LE when its driver updated and the value changed (and on the first
+  scan); `publish` is imported only then; `--trace [a,b]` —
+  `tests/signal.rs` `tr1_*` … `tr3_*`.
+- [x] MS6–MS9 From the page through the real mwctl: the kinds list; a
+  divider through a delay at 100 ms toggles every 100 ms of virtual time;
+  an ADC step through `mean`, `lowpass` and `hyst` at slower rates turns
+  its output on after the step; a loop without a delay and a period that
+  is not a multiple are mwctl's errors —
+  `web/test/mwctl.test.ts` "MS6: …" … "MS9: …".
+- [x] SIL1–SIL17 Software in the loop in the browser: the payload that
+  would be written runs in `wasm-host` compiled to WASM on a virtual
+  clock that only the engine advances (`web/src/mwctl/sil.ts`). Stimulus
+  waveforms (const, step, square, sine, ramp, pulse, seeded noise) drive
+  digital and analog inputs; loopbacks feed an output or a PWM duty back
+  to an input through a first-order lag and gain (a plant); pin writes,
+  PWM duties and `wire/*` publications are recorded on change with their
+  virtual time, decimated past a cap keeping spikes. Speed is `max` or N×
+  real time (virtual time never ahead of wall time × N); the run yields
+  between slices, can be aborted, and a trap ends it with the traces so
+  far — `web/test/sil.test.ts` "SIL1: …" … "SIL17: …". Measured in Node 24
+  on the lamp wiring: 60 s at a 10 ms step in 23 ms warm (95 ms cold), 600
+  s in 93 ms.
+- [x] SIL18–SIL22 The panel (`ui/silPanel.ts`, plots in `ui/silPlot.ts`):
+  labelled controls, a waveform's own parameters, loopbacks added and
+  removed, a run plotted on one time axis with its speed-up, and build
+  failures, traps and Stop in the status line —
+  `web/test/silPanel.test.ts` (jsdom).
+- [ ] SIL23 In the Wire tab the panel builds the current wiring with every
+  channel traced and plots it; the palette and the property editor come
+  from mwctl's `kinds`. Verified in headless Chromium 158 only (the
+  thermostat-and-divider wiring of MS7/MS8 applied from the command line:
+  60 s simulated in 0.15 s, 407× real time, nine traces; page
+  `scrollWidth` within 390 px), so it stays unchecked.
+- [ ] MS10 On hardware: a multi-rate wiring with an ADC and a PWM output
+  on a Pico 2 behaves as its simulation. Not run.
+
+Limits to know: values are integers (no fixed-point helpers beyond
+`scale`); the base tick cannot go below 10 ms; a traced channel costs one
+publication per change; the simulation's plant is a lag and a gain, not a
+model you write; function names and `adcN` cannot name a channel. Base
+firmware flashing is still the Flash tab's and the UF2 download's, not
+mwctl's.
+
 ### Interrupts and DMA (ABI 2)
 
 Payloads handle GPIO edges, hardware timer alarms, DMA completion and
@@ -4969,10 +6042,11 @@ From 0.4 a device can pin a public key (the root of trust, held by the
 browser, by `mwctl`, or inside a hardware token that `mwctl` reaches over
 PKCS#11) on first use; from then on it installs a payload only when the
 commit is signed by that key with a strictly increasing version. The rules
-and wire types live in `middleware::loader::trust`; the SHA-256 and
-signature checks sit behind the `trust` cargo feature (no_std, no heap:
-`sha2` 0.10.9 with `compress`, `ed25519-dalek` 2.2.0 verify only, `p256`
-0.13 `ecdsa` without default features). A pinned key is **Ed25519** (32
+and wire types live in `middleware::loader::trust`; the SHA-256 image
+hashing and signature checks sit behind the `trust` cargo feature (no_std,
+no heap: `sha2` 0.10.9 with `compress`, `ed25519-dalek` 2.2.0 verify only,
+`p256` 0.13 `ecdsa` without default features); since O20 `sha2` and
+`loader::sha256` are built without `trust` too, for the rpc reply cache. A pinned key is **Ed25519** (32
 bytes) or **ECDSA P-256** (33 bytes, compressed SEC1) — see *Hardware-held
 keys* below. Every base firmware enables it: the ESP base firmware for
 every chip, the RP and RT1050 firmwares, and (E26) the ESP8266 firmware.
@@ -5230,6 +6304,51 @@ trusts a hardware key.
   (TK4) and drives `fw update` over any endpoint, ESP-NOW included once
   the CLI's refusal is lifted for a board that has the updater.
 
+### No fuse or OTP writes (NF…)
+
+Nothing in this repository burns a microcontroller's one-time-programmable
+memory: no ESP32 eFuse (secure boot, flash encryption, JTAG disable, keys),
+no RP2350 OTP row (secure boot, boot flags, rollback counters, keys), no
+i.MX RT fuse word (boot configuration, `BT_FUSE_SEL`, `SEC_CONFIG`, keys).
+A burned fuse can never be cleared and can brick a board, and the design
+never needs one: trust is the claimed key in flash (`loader::trust`), boot
+safety is A/B with try-before-you-buy, and the firmwares only *read* their
+identities (the ESP base MAC, the RP2350 chip id, the RT1050 unique id from
+OCOTP's shadow registers).
+
+- [x] NF1 No fuse or OTP writer is called, named or scripted anywhere
+  (firmware, tools, scripts, build files): esp-idf `esp_efuse_*` writers,
+  `espefuse`/`espsecure`, secure-boot and flash-encryption switches;
+  embassy-rp `otp::write_raw_word`/`write_ecc_word`, the boot ROM's
+  `otp_access` and `explicit_buy`, `picotool otp|seal|encrypt`; OCOTP
+  register writes (PAC `.write`/`.modify`, or its address `0x401F_4xxx`),
+  `blhost`/`sdphost`/`elftosb`. Reads stay allowed —
+  `scripts/check-no-fuse-writes.sh`, CI job "No fuse or OTP writes"
+  (checked against planted violations).
+- [x] NF2 The ROM's OTP writer is `unsafe` and every firmware crate root
+  forbids `unsafe` (the two local exceptions are the RT1050 bootloader's
+  jump and an ESP ADC peripheral steal); embassy-rp's *safe* OTP writers
+  are also `clippy::disallowed_methods` in `firmware-rp/clippy.toml`.
+- [x] NF3 The i.MX RT debug tools refuse, before the probe sees it, any
+  memory write that touches the OCOTP controller (`0x401F_4000`–`0x401F_8000`):
+  every J-Link command list (`jflash.jlink`, also refusing OTP/eFuse
+  commands and writes it cannot bound), every GDB `M`/`X` packet
+  (`rsp.Rsp.cmd`) and every `probe-rs write` (`ramload.probe_rs`, `flash.py`)
+  — `firmware-imxrt/tools/fusesafe.py` (self-test run by the CI check,
+  which also requires each tool to import it).
+- [x] NF4 Firmware updates never make the RP2350 bootrom write OTP: an
+  image with an OTP rollback version (the only image field the bootrom
+  burns, and only in secure boot) is refused by the device at commit and
+  by `mwctl`/`mw-release` before sending or publishing —
+  `fw_ota::machine::acceptable`,
+  `fw_ota::machine::tests::y3_verification_failures_abandon_the_transfer`,
+  `mwctl::fw::load_image` (`ImageError::Rollback`). The explicit buy is a
+  flash rewrite of the image's first sector, never the ROM call.
+
+What this cannot cover: a release's own code. A firmware image signed by
+the root runs with full access to its chip, so the guarantee for released
+firmware is that it is built from this repository, where NF1–NF2 hold.
+
 ### Over-the-air payload update (O…)
 
 A claimed ESP base firmware device (ESP32, ESP32-S3: feature `espnow`)
@@ -5250,6 +6369,28 @@ requester resends on timeout with the **same** id; the responder replays a
 cached response to a repeat instead of running the handler again, so a
 resent `commit` or `start` never acts twice. Responses go unicast to the
 requester.
+
+**Reply cache bound to request content** (from 2026-10-31, after a
+security review found cross-request poisoning: the cache was keyed by
+`(peer MAC, id)` alone, so a station spoofing a victim's MAC could send
+the victim's next id first, have its own request run and cached, and the
+victim's genuine request with that id, a signed `start` or `stop`
+included, would be taken for a repeat, never run, and answered with the
+spoofed result). Every cache entry and the request in flight also carry a
+`rpc::RequestDigest`: SHA-256 over a domain tag, the key length, the key
+and the body, truncated to 128 bits (local state, not on the wire). Only
+a byte-identical request replays; the same `(peer, id)` with another
+digest is a different request, admitted as a new one (executed when
+nothing is in flight, busy otherwise) with its own cache entry, so a
+legitimate retransmission stays idempotent and a spoofed request can
+neither suppress nor answer for a genuine one. The other entry is kept
+until least recently used, so alternating requests do not re-run each
+other. A CRC-32 was rejected: an attacker can match any CRC. SHA-256 is
+`sha2`'s block function behind `loader::sha256`, which is therefore built
+in every configuration (no_std, no heap). This does not authenticate the
+MAC: a spoofer can still send its own requests in the victim's name, a
+spoofed request in flight delays the genuine one by a resend, and signed
+control requests remain the authority for start, stop and commit.
 
 **Policy** (`esp_base::ota::admit`, before dispatch, over the air only;
 from 2026-10-30, after a security review found that anyone in radio range
@@ -5516,6 +6657,18 @@ host → bridge.
   the gated build was flashed again and the refusals, staging, signed
   stop/start, replay and a signed `upload echo.wasm --start` (3006)
   repeated with the same results.
+- [x] O20 The responder cache is bound to the request content: a spoofed
+  request with a victim's `(peer, id)` and other content does not suppress
+  the genuine request, which runs and gets its own result (also while the
+  spoofed one is in flight); a genuine retransmission still replays without
+  running the handler; digests separate key, body and their split; entries
+  sharing a `(peer, id)` share the bounded LRU cache —
+  `rpc::tests::o20_a_spoofed_request_with_the_same_id_does_not_suppress_the_genuine_one`,
+  `o20_a_spoofed_request_in_flight_does_not_suppress_the_genuine_one`,
+  `o20_request_digests_bind_key_and_body`,
+  `o20_same_id_entries_share_the_bounded_cache`;
+  `espnow::rpc::tests::o20_a_spoofed_request_with_the_next_id_does_not_suppress_the_genuine_one`;
+  replay of retransmissions stays covered by O3 and O4.
 
 
 ### ESP-NOW gateway in mw-posix-node (EG…)
@@ -6153,6 +7306,254 @@ unbootable on silicon as in the model.
   cuts during the transfer, after the commit and during the trial leave a
   device that boots and finishes the update on a retry.
 
+### Updates channel (`updates/`, UP…)
+
+Every signed update used to be pushed by hand (`mwctl`, `mw-update`) to one
+node, signed for that node. The updates channel stores releases that
+devices pull themselves. A release is signed **once** by the root key,
+whose private half stays in its HSM (the TPM's `mw-release` P-256 key);
+devices are provisioned once with the root public key through the existing
+`sys/trust/claim`, and check every release themselves, so the server holds
+no key and cannot forge one.
+
+```
+mw-release ──put publish──▶ zenohd (updates) ◀── mw-updates (store, PVC)
+ (root, HSM)                  ▲  ws/ 7448 via Traefik (TLS)
+                              │
+             mw-updater ──wss://updates.<site>/zenoh── (Linux host)
+                │ serial
+                ├── MCU boards: sys/fw/* (A/B) and sys/loader/*
+                └── posix-node (PTY): sys/loader/*
+```
+
+Keys, one prefix per ACL grant: `@mw/updates/latest/<channel>/<target>`
+(newest `[cert][sig]` of each kind), `@mw/updates/img/<sha256>/<offset>`
+(64 KiB chunks), `@mw/updates/publish/<channel>/<target>` (publisher puts
+`[cert][sig]` and the image) and `@mw/updates/status/<node>` (updater
+reports, JSON). The router's ACL is not `mw-service`'s mesh router: the
+updates zenohd runs in its own cluster with a config `mw-updates
+router-config` renders.
+
+- [x] UP1 A software cert `kind (payload 1 | firmware 2) ‖ target ‖ channel
+  ‖ version u32 ‖ len u32 ‖ sha256`, names as `[len u8][1..=32 bytes
+  UTF-8]`; the target is the chip `sys/info` reports, or `any` for a
+  payload. The root signs `"mw-release-v1\0" ‖ cert` with the claimed key's
+  algorithm (Ed25519 or P-256, 64-byte signature) —
+  `loader::release::tests::up1_cert_round_trips_and_rejects_bad_bytes`,
+  `up1_release_message_is_tag_then_cert`, `up1_targets`.
+- [x] UP2 `sys/loader/commit` and `sys/fw/commit` accept `[cert][sig]`
+  (at least 109 bytes) beside the per-device forms (68 and 64 bytes);
+  anything else, a truncated cert or a trailing byte, is `InvalidRequest` —
+  `loader::release::tests::up2_commit_bodies_of_both_forms`,
+  `fw_ota::machine::tests::up3_firmware_release_cert_for_this_chip_needs_no_node_or_slot`.
+- [x] UP3 A claimed device accepts a cert only when the pinned key signed
+  it, its kind is the one of the key it came on, its target is the device's
+  chip (`any` for payloads only), its length and sha256 are the transferred
+  image's, and its version is above the floor (payload: the trust state's
+  `min_version`, which it then raises; firmware: the larger of the record's
+  floor and the running image, and equal to the version `begin` declared).
+  A firmware cert names no node or slot: the device picks its inactive
+  slot. Library code, so every firmware and the posix-node get it —
+  `loader::release::tests::signed::up3_payload_cert_accepted_and_raises_the_floor`,
+  `up3_payload_cert_denials` (wrong target, sha, length, downgrade, replay,
+  firmware kind, other key, a field changed after signing),
+  `up3_p256_root_signs_certs`,
+  `fw_ota::machine::tests::up3_firmware_release_cert_for_this_chip_needs_no_node_or_slot`;
+  esp-base, rp-base and imxrt-base host tests pass with the cert path.
+  Not yet on hardware: a board installing a cert commit.
+- [x] UP4 Publisher: `mw-release publish --channel C --target T --kind
+  fw|payload [--version V] (--key FILE | --pkcs11 LABEL) FILE` builds the
+  cert (firmware: the image as the device receives it, a UF2 converted,
+  with its own IMAGE_DEF or RT header version), signs it with the root
+  (seed file or PKCS#11 token, as `mwctl`), puts it, and waits until
+  `latest` lists it — `keys::tests::up4_keys_render_and_parse`,
+  `wire::tests::up4_latest_and_publish_round_trip`, `tests/e2e.rs`,
+  `tests/softhsm.rs`: `softhsm_root` (a P-256 root generated in SoftHSM
+  signs; the store and a P-256-claimed posix-node accept) *(mw-updates)*.
+  `mw-release` lives in the updates crate rather than mwctl (the updates
+  crate depends on mwctl).
+- [x] UP5 Server `mw-updates`: a Zenoh client of the updates router with a
+  store on its volume (`images/<sha256>`, `certs/<channel>/<target>/<kind>.cert`,
+  written to a temporary name and renamed, image first). A publish is
+  stored only when the cert verifies against the root public key, its
+  channel/target are the key's, the image matches, a firmware cert names
+  one chip, and the version is above the stored one; then the new `latest`
+  is put. A stored cert that no longer verifies is not served —
+  `store::tests::up5_publish_stores_and_serves_the_latest_of_each_kind`,
+  `up5_publish_refusals`, `up5_a_cert_file_that_no_longer_verifies_is_ignored`
+  *(mw-updates)*.
+- [x] UP6 Updater `mw-updater` (Linux, `nix/updater.nix`): env
+  `MW_UPDATES_HOST` (the channel is `wss://<host>/zenoh` through
+  `WsBridge`), `MW_UPDATES_ADDR`, `MW_UPDATES_ENDPOINT`,
+  `MW_UPDATES_CHANNEL`, `MW_UPDATES_ROOT_KEY`, `MW_ZENOH_CREDENTIALS`,
+  `MW_UPDATER_DEVICES` (serial ports), `MW_UPDATES_POLL` (3600 s). A pass
+  at start, every poll and on every `latest` put: per device, firmware then
+  payload, installing only on devices claimed by the root, a root-signed
+  cert for the chip **and the updater's own channel** (the server is not
+  trusted to keep channels apart), above the device's floor, never
+  mid-update; the image hash is checked before anything is sent.
+  Payloads: begin, chunks, cert commit, start; a commit resent after it
+  took (the link timed out on a slow store) is refused `InvalidRequest`,
+  so the updater then reads the trust floor back and starts the payload
+  when it equals the release's version. Reports to
+  `@mw/updates/status/<node>`, the node being the credentials' user —
+  `updater::tests::up6_payloads_install_above_the_trust_floor_only_on_root_claimed_devices`,
+  `config::tests::up6_updater_config_parses_with_defaults`,
+  `up6_updater_config_errors_name_the_variable`,
+  `tests/install.rs`: `up6_a_commit_resent_after_it_took_still_installs_and_starts`,
+  `tests/e2e.rs`:
+  `up4_up8_publish_pull_install_refuse_downgrades_and_forgeries` (into a
+  real posix-node over its local link; installed and running, then up to
+  date, then v11) *(mw-updates)*.
+- [x] UP7 Firmware: `sys/fw/begin`, chunks, cert commit, `reboot`; the port
+  is reopened until the board answers, then `confirm` when it runs the new
+  slot on trial, or `rolled-back` —
+  `updater::tests::up7_firmware_installs_above_running_and_floor_and_never_mid_update`
+  *(mw-updates)*. Not yet run against a board (the install path is
+  `mwctl`'s `fw_update` with `UpdateOptions::release`).
+- [x] UP8 The updates router: `router` mode, `tcp/0.0.0.0:7447` (the
+  server) and `ws/0.0.0.0:7448` (clients via Traefik), `usrpwd`, default
+  deny, and grants per role: server answers `latest/**`, `img/**`,
+  subscribes `publish/**`, `status/**`, puts `latest/**`; publisher puts
+  `publish/**`, queries `latest/**`; updater queries `latest/**`,
+  `img/**`, subscribes `latest/**`, and puts only `status/<its own
+  username>` (one subject and rule per updater). The server logs status
+  text escaped. Enforced end to end: an updater's put on `publish` (of a
+  root-signed release) changes nothing, its report under another name is
+  dropped; no or wrong credentials, no session —
+  `router::tests::up8_router_config_parses_and_is_deterministic`,
+  `tests/e2e.rs`: `up4_up8_publish_pull_install_refuse_downgrades_and_forgeries`,
+  `up8_no_credentials_no_session` *(mw-updates)*.
+- [x] UP9 Host only: no embedded set depends on `mw-updates`; it enables
+  `trust` and no other embedded feature; `zenoh` never implies `zenoh-ws`
+  — `scripts/check-features.sh` (UP9).
+- [ ] UP10 Homelab: `homelab-flux/apps/vishnefske/updates.yaml` (zenohd
+  with the rendered config from a Secret, `mw-updates` with a 2 Gi PVC,
+  a Traefik Ingress for `updates.${SITE_HOST}` path `/zenoh` to the ws
+  port with a `letsencrypt` certificate, a NetworkPolicy admitting only
+  Traefik to it); images `localhost/mw/zenohd` and `localhost/mw/mw-updates`
+  preloaded by the `vishnefske.com` NixOS config. Evidence pending: the
+  WS upgrade answering on `https://updates.<site>/zenoh`, a payload
+  published from the workstation with the TPM root and installed by
+  `mw-updater` on a Linux host, then a firmware release confirmed on a
+  board.
+
+Not in scope now: `zenoh_lite` over WebSocket (WS4), pulls from the
+browser, and self-update of the Linux host's own OS.
+
+### Linux A/B root (OS, `os_ab`, `sys/os/*`)
+
+The KD240 (Kria, `linux-aarch64`) runs NixOS from an A/B card (the lathe
+repo's `kd240/nix/ab.nix`): two raw squashfs slots, a FAT boot partition with
+`boot.scr`, and two CRC-32 boot-state sectors in the gap before the first
+partition. Until now nothing updated that root. This section is the update:
+the same root key, channel and cert as the MCU payloads and firmware
+(UP1–UP3), a third `CertKind`, and a protocol that mirrors `sys/fw/*`.
+
+- [x] OS1 `CertKind::Os = 3` (`os`): a root-signed release for one target
+  (`linux-aarch64`, or the board's name). A payload or firmware cert never
+  installs a root, and an Os cert never installs anything else (the
+  `accept_cert` and `authorize` checks compare the kind). `mw-release publish
+  --kind os` takes a squashfs image (`hsqs` magic). *(middleware
+  `loader::release` tests `up1_os_kind_round_trips_and_is_named`,
+  `up1_targets`; updates `up8_linux_root_installs_above_its_floor_and_never_mid_update`)*
+- [x] OS2 The boot state, `src/os_ab/bootstate.rs`, byte for byte what the
+  lathe's `boot.scr` reads and writes: `BootState` (`active`, `try`, `tries`,
+  `seq`), CRC-32 over the text, the newest valid copy wins, a write goes to
+  the other copy with `seq + 1`. The same vectors as the lathe's
+  `fleet/proto/src/bootstate.rs`, and `boot.scr`'s decision
+  (`choose_boot`: count a try down, boot it; else boot `active`) is modelled
+  so a host test runs a trial and a rollback. *(middleware `os_ab` tests: 16)*
+- [x] OS3 **The anti-rollback floor is not in the boot-state sector.** The
+  plan asked for a `min_version` there; `boot.scr` re-exports only its five
+  keys when it writes a try (`env export -t ab_active ab_magic ab_seq
+  ab_tries ab_try`), so a sixth key would be dropped on the first try. The
+  floor, and the version of the root in each slot, live in posix-node's
+  record file (`<state>/os-record`, 32 bytes, CRC-32, written by rename,
+  refused when corrupt: a node that cannot read its floor does not update).
+- [x] OS4 The wire, `src/os_ab/wire.rs`: `sys/os/{info,begin,chunk,commit,
+  reboot,confirm,abort}` with the `sys/fw` body layout (`begin`
+  `[len][version][sha256]` → `[slot]`; `chunk` `[offset][data]`; `commit`
+  `[cert][sig]`), a 64 KiB chunk, and `sys/os/info` as 20 bytes
+  (`running`, `state`, `target`, `running_version`, `floor`,
+  `capacity`). *(middleware `os_ab::wire` tests: 5)*
+- [x] OS5 The node, `posix-node/src/os.rs`: `begin` writes only the
+  inactive slot and refuses the committed one; `chunk` writes at its offset
+  and acknowledges a resend; `commit` reads the slot back and compares its
+  SHA-256, and on a claimed device needs the root-signed `Os` cert for this
+  target with the same length, hash and a version above the floor
+  (`verify_cert`); the record (floor, versions, ready slot, control counter)
+  is saved before the reply. `reboot` writes one try of the ready slot into
+  the boot state and asks for a reboot (`systemctl --no-block reboot` through
+  polkit); `confirm` from a trial writes it as active; `abort` drops a
+  transfer or a ready slot, and from a trial writes the old slot back and
+  reboots. A trial that never confirms is booted over by `boot.scr` (the
+  count runs out), and `info` reports `rolled back`. *(posix-node `os::tests`:
+  11, including mwctl's signed `os reboot` / `os confirm` against the node
+  over a link, the file-backed card checking the boot state at LBA 4096 and
+  6144, and network control refused without the pinned key)*
+- [x] OS5a **Control requests are authenticated on the network.** `reboot`,
+  `confirm` and `abort` change what boots, so over the network on a claimed
+  node they take a `SignedControl` (`ControlOp::OsReboot|OsConfirm|OsAbort`,
+  codes 6–8) by the pinned key, with a counter above the last accepted one
+  (`TrustState::accept_control`); the counter is saved with the record. The
+  target is `control_target(node)`, the same six bytes `mwctl` signs for a
+  Zenoh node (`zlink::target`, pinned by a test). Over the local serial port
+  they take no signature: serial is physical access, and it is the path that
+  re-provisions the key (`sys/trust/claim`). An unclaimed node takes them
+  unsigned (trust on first use, as for `sys/fw`). `begin` and `chunk` need no
+  signature: they write only the inactive slot, and `commit` (the root cert)
+  is the authority for what gets installed. *(`os_ab::wire` tests, posix-node
+  `network_control_needs_the_pinned_key_and_a_new_counter`)*
+- [x] OS6 Host tools: `mwctl os info|update <IMAGE> [CERT] --version N|reboot|
+  confirm|abort`, over any link (serial, Zenoh, UDP). `os update` writes and
+  commits; `os reboot`, `os confirm` and `os abort` take `--key` or `--pkcs11`
+  and sign over Zenoh (required there, as for `fw`). The trial is separate
+  from the write, so an operator or a script waits for the trial before it
+  confirms. *(mwctl `cli` tests; posix-node `os::tests` for the signed path)*
+- [x] OS7 **A root goes over a bulk link, never the console, and is installed
+  by an operator.** The serial console is 115200 baud: a gigabyte takes about
+  70 hours, so a root goes over Zenoh (the node's `MW_ZENOH_LISTEN`) or UDP.
+  `mw-updater` does not install roots: it holds the root public key, not a
+  signing key, and a root needs signed control to boot and confirm. Its pass
+  reports an `Os` release as `skipped` (decision rules unchanged, `up8`).
+  `just os-update <image> <cert> <version>` (`tests/hil/os_update.py`) does
+  the install over the LAN with the operator's key (`MW_HIL_KEY` or
+  `MW_HIL_PKCS11`).
+- [ ] OS8 **On the board: not yet.** The first `kd240-ab` card has to boot
+  (U-Boot 2025.01's `crc32`/`cmp.l` in `boot.scr` and the initrd's squashfs
+  store mount are untested; see the lathe repo's `nix/ab.nix`). Until it
+  does, the root path is verified in the host simulation only, and the
+  NixOS side (`services.mw-posix-node.osSlots`, `osState`, the `disk`
+  group, the polkit rule) is written but not deployed.
+- [x] OS9 Options, `nix/posix-node.nix`: `osSlots` and `osState` (both or
+  neither: an assertion), `MW_POSIX_NODE_OS_*` (`OsConfig`:
+  `slots`, `state`, `cmdline` for `emco.slot=`, `reboot`, `none` to turn the
+  reboot off). With `osSlots` the node joins `disk` and loses
+  `PrivateDevices`. *(posix-node `config` tests: 2)*
+
+### KD240 detection on the LAN and USB (`tests/hil`, DNS-SD)
+
+- [x] KD1 A posix-node with `services.mw-posix-node.listen` (default
+  `tcp/0.0.0.0:7447`, `MW_ZENOH_LISTEN`) announces `_mw-node._tcp` on the link
+  (`posix-node/src/dnssd.rs`). The HIL reads it: `scripts/mdns-browse.py`
+  has `browse(seconds, type)` and `--json`, and `boards.discover` turns each
+  instance into a Zenoh board (`tcp/<ip>:<port>`, node = the instance label),
+  merged with scouting and `MW_HIL_LAN` by node id. `--mw-no-mdns` and
+  `just provision --no-mdns` leave it out. *(tests/hil `test_parsers`:
+  `dnssd_*`)*
+- [x] KD2 The KD240 console is a USB board: `0403:6011` is also the
+  Colorlight's FT4232H, so `UsbKind` matches the product string and the
+  interface (`KD Carrier Card`, interface 01 = FT4232H channel B = `ttyPS1`).
+  The Colorlight's ports are never probed. *(`test_kd240_console_*`)*
+- [x] KD3 `just devices` lists the LAN and the USB; `just kd240` asks the
+  board for `info` and `board`; `just provision` skips a `linux-*` board
+  with "deploy with `just os-update`" instead of failing.
+- [ ] KD4 The lathe repo's KD240 flake (cross-repo): `services.mw-posix-node`
+  with `localSerial = "/dev/ttyPS1"`, the `serial-getty@ttyPS1` disabled,
+  the firewall open for the listen port and UDP 5353, and the `osSlots` /
+  `osState` of the `kd240-ab` card. Not done here.
+
 ### DMA routes (ABI 4)
 
 Frame streams between devices without copying through guest memory. A
@@ -6710,6 +8111,105 @@ The contract is `wasm_abi::serve`, pure and heap-free.
   delivers publications between units and to listeners after the
   publishing call returns, and takes units off the network — `cargo test -p protocol-wasm simulator`: "q19_a_phase_unit_serves_its_phase_under_its_node_id", "adc_levels_are_set_from_js_and_clamped"; `web/test/recipe.run.test.ts`: "gives each unit a distinct node and routes requests by the key's node", "publishes each unit's state reports on the bus and delivers to other units' subscriptions".
 
+### LED strips (ABI 7, LS…)
+
+Payloads drive WS2812-style one-wire RGB LED chains (WS2812B, SK6812 and
+compatibles), such as the Conagotchi badge's eight LEDs on GPIO45
+(conagotchi-badge-ui FR-57, upstream item U4). The payload names the data
+pin and the chain length and sends whole frames of G, R, B bytes; the host
+generates the pulse train, so a payload never times a pulse and the
+interpreter's speed does not matter. A write is synchronous and bounded:
+at most `ledstrip::MAX_LEDS` (64) LEDs of about 30 µs each, plus the
+`ledstrip::RESET_US` (300 µs) latch gap the host waits out before a frame
+that follows the previous one too closely. The contract is
+`wasm_abi::ledstrip`; strips raise no events.
+
+- [x] LS1 ABI 7 is a superset of ABI 6: `ledstrip_open` (2 params),
+  `ledstrip_write` (3) and `ledstrip_close` (1) are appended to
+  `wasm_abi::IMPORTS` after ABI 6's `route_bridge` (`ABI6_IMPORTS` marks
+  the ABI 6 prefix, so the strips take neither a slot nor a revision of
+  the serving or bridge imports), `ABI_VERSION` is 7, ABI 1–6 modules
+  still load because imports are checked by name and signature only, and
+  an ABI 6 host does not know the strip imports —
+  `wasm_abi::tests::revisions_are_prefixes_of_the_import_table`,
+  `an_abi4_host_does_not_know_the_abi5_imports`;
+  `wasm-host/tests/abi7.rs` `ls1_every_import_links_and_abi6_payloads_still_load`,
+  `ls1_wrong_signatures_are_refused`; `wasm-host/tests/abi4.rs`
+  `r1_every_import_links_and_older_revisions_still_load`; `abi-check`
+  `tests/payloads.rs` `abi4_examples_import_nothing_newer`;
+  `web/test/protocol.test.ts` "mirror middleware::wasm_abi".
+- [x] LS2 Arguments are validated in one place before any pointer: pin
+  `0..=255`, count `1..=MAX_LEDS`, handle `< MAX_LEDSTRIPS` (2), frame
+  length a non-zero multiple of 3 of at most `MAX_FRAME` (192) bytes; the
+  frame is copied out of guest memory into a host buffer before the device
+  runs; device errors reach the payload as codes, a device handle outside
+  `0..MAX_LEDSTRIPS` as `NoResources`, and a board without strips answers
+  `Unsupported` — `wasm_abi::ledstrip::tests::*`;
+  `abi::tests::ls2_ledstrip_write_checks_arguments_before_pointer`;
+  `wasm-host/tests/abi7.rs`
+  `ls2_open_write_close_pass_parsed_arguments_and_frame_bytes`,
+  `ls2_bad_arguments_never_reach_the_device`,
+  `ls2_device_errors_rogue_handles_and_defaults_reach_the_payload_as_codes`.
+- [x] LS3 The ESP firmware's pure encoder turns G, R, B bytes into RMT pulse
+  codes, one per bit, most significant bit first, with the WS2812 timing
+  at 80 MHz (T0H 400 ns / T0L 850 ns, T1H 800 ns / T1L 450 ns) and the last
+  code's low phase of length 0 as the end marker; a frame that does not
+  fit the output is refused, and the latch wait is bounded by `RESET_US`
+  and the transmit wait by the frame's wire time plus a margin —
+  `esp_base::ledstrip::tests::ls3_*` (`ls3_timing_is_whole_ticks_at_80_mhz`,
+  `ls3_code_values_match_the_rmt_layout`,
+  `ls3_bytes_are_sent_msb_first_with_an_end_marker`,
+  `ls3_a_whole_led_is_24_codes_in_grb_order`,
+  `ls3_a_frame_that_does_not_fit_is_refused`,
+  `ls3_encode_into_builds_the_callers_code_type`,
+  `ls3_deadline_covers_the_wire_time`,
+  `ls3_latch_wait_is_bounded_and_wrapping_safe`).
+- [x] LS4 The firmware checks the data pin like `gpio_output` and claims
+  it for the strip (a pin held by SPI, UART, PWM, I2C, the camera or a
+  route is refused, and `gpio_*` on a strip pin is refused), drives one
+  strip on RMT channel 0 with the whole frame in channel memory (no CPU
+  refills a radio interrupt could delay), refuses a longer chain with
+  `Unsupported` (8 LEDs on ESP32-S3, 10 on ESP32: four 48- or 64-word
+  blocks), and releases the pin when the strip closes or the payload
+  stops — `esp_base::ledstrip::tests::ls4_*`
+  (`ls4_capacity_is_what_fits_channel_ram`, `ls4_limits_are_validated`,
+  `ls4_handles_are_bounded`, `ls4_open_reopen_and_close`,
+  `ls4_two_strip_boards_hand_out_two_handles`,
+  `ls4_frames_are_checked_against_the_strip`);
+  `periph::claims::tests::ls4_ledstrip_pins_are_driven_owned_and_exclusive`.
+  The release on payload stop is the pin lease's drop in the shell and is
+  not regression-tested.
+- [x] LS5 The ESP firmware builds for ESP32 and ESP32-S3 with strips, and for
+  ESP32-C3 (no payload runtime there, so no strip import is served) —
+  `firmware/build.sh esp32`, `esp32s3`, `esp32c3`.
+- [x] LS6 Both simulators implement strips, so payloads using them can be
+  tested off hardware: `payload-sim` and the browser simulator record each
+  strip's last frame and make it observable (`payload-sim` prints a
+  `ledstrip<h> #rrggbb …` line per write and the final colours at the end
+  of a run; the browser simulator raises `ledstripOpen` / `ledstrip` /
+  `ledstripClose` events and answers `ledstrips()`) — `payload-sim`
+  `sim::ledstrip::tests::*`, `tests/ls6.rs`
+  `ls6_ledstrip_frames_in_the_simulator`; `protocol-wasm`
+  `simulator::tests::ls6_device_strips_record_frames_and_hold_their_pin`,
+  `ls6_payload_drives_a_strip`, `simulator::ledstrip::tests::*`;
+  `web/test/ledstrip.test.ts`.
+- [x] LS7 The payload SDK offers a safe LED-strip wrapper that validates
+  with the ABI parsers before calling the host and encodes colours into a
+  fixed buffer, with no new `unsafe` — `mw-payload` `ledstrip::tests::*`
+  (`grb_is_wire_order`, `encode_writes_grb_per_led`,
+  `encode_refuses_empty_and_oversized_frames`,
+  `open_validates_before_the_host`, `writes_validate_before_the_host`,
+  `frames_are_checked_against_the_strip`); `abi-check`
+  `tests::ledstrip_imports_need_no_on_irq`.
+- [x] LS8 The `ledstrip` example (a moving rainbow on `COUNT` LEDs, data pin
+  from a constant) builds for `wasm32` with the payload scripts and
+  validates against the ABI — `ledstrip` `tests::*`
+  (`wheel_hits_the_primaries`, `rainbow_moves_with_the_offset`, …);
+  `abi-check` `tests/payloads.rs` `rust_ledstrip_example`,
+  `ledstrip_fits_the_badge`; `payloads/scripts/check-all.sh`.
+- [ ] LS9 On hardware (manual run, not regression-tested): the badge shows
+  the rainbow on its eight LEDs on GPIO45.
+
 ### Node manifests, payload channels and bindings (MF…, CH…, BD…, PR…, AD…)
 
 Payloads use a node's features through the ABI's flat `mw.*` imports, and
@@ -6726,7 +8226,7 @@ meet in `wasm-host`:
    derived from it (`Manifest::caps`), so the two never disagree.
 2. **Channels** (payload → runtime). A payload declares named logical
    channels in a `mw.channels` custom section, covered by the image
-   signature, and opens them by name (ABI 7).
+   signature, and opens them by name (ABI 8).
 3. **Bindings** (host → node). A separately signed record maps each
    channel to a local source, a key, a key from one other node, or an
    adapted stream, so a payload is rebound without re-uploading it. The
@@ -6808,7 +8308,7 @@ A payload declares its channels in a `mw.channels` custom section
 its name (`a-z0-9_`, at most 24 bytes), direction, data kind (bytes,
 samples, frames), the sensor, format mask, channel count and rate range a
 samples channel accepts, and whether it is required; at most eight. The
-section is part of the image, so the signed commit covers it. ABI 7 adds
+section is part of the image, so the signed commit covers it. ABI 8 adds
 `channel_open(name)`, which returns an input's subscription slot (the
 first argument of `on_message`) or an output's handle (`OUTPUT_BASE +
 index`), and `channel_publish(handle, data)`.
@@ -6823,24 +8323,24 @@ index`), and `channel_publish(handle, data)`.
   `ch1_malformed_sections_are_refused`,
   `ch1_sample_constraints_decide_what_a_channel_accepts`,
   `sections_walk_and_stop_on_a_malformed_header`.
-- [x] CH2 ABI 7 is a superset of ABI 6: `channel_open` (2 params) and
-  `channel_publish` (3) are appended to `IMPORTS`, `ABI6_IMPORTS` = 33,
-  `ABI_VERSION` = 7; an ABI 6 host does not know them; ABI 1–6 payloads
+- [x] CH2 ABI 8 is a superset of ABI 7: `channel_open` (2 params) and
+  `channel_publish` (3) are appended to `IMPORTS`, `ABI7_IMPORTS` = 36,
+  `ABI_VERSION` = 8; an ABI 7 host does not know them; ABI 1–7 payloads
   load unchanged — `wasm_abi::tests::revisions_are_prefixes_of_the_import_table`,
   `an_abi4_host_does_not_know_the_abi5_imports`;
   `wasm-host/tests/abi6.rs` `cl2_abi5_hosts_do_not_know_route_bridge_and_older_payloads_still_load`;
-  `wasm-host/tests/abi7.rs` `ch2_an_abi6_host_does_not_know_the_channel_imports`.
+  `wasm-host/tests/abi8.rs` `ch2_an_abi7_host_does_not_know_the_channel_imports`.
 - [x] CH3 `wasm-host` reads the declarations while compiling
   (`Compiled::channels`), refuses a malformed section
   (`LoadError::Channels`), and a module without one ignores any binding;
-  the channel table is part of the W10 heap bound — `wasm-host/tests/abi7.rs`
+  the channel table is part of the W10 heap bound — `wasm-host/tests/abi8.rs`
   `ch3_a_malformed_section_is_refused_and_modules_without_one_ignore_bindings`;
   `payload-sim` `tests/heap.rs`.
 - [x] CH4 `channel_open` answers the slot or the output handle,
   `Unsupported` for an unbound optional channel and `InvalidArgument` for
   an undeclared name; `channel_publish` publishes on the bound key and
   refuses an input or unbound handle — `wasm-host` `channels::tests::ch5_the_table_opens_inputs_by_slot_and_outputs_by_handle`;
-  `tests/abi7.rs` `bd4_a_local_source_starts_on_the_internal_key_before_init`,
+  `tests/abi8.rs` `bd4_a_local_source_starts_on_the_internal_key_before_init`,
   `bd4_a_key_target_subscribes_and_an_unbound_optional_output_is_unsupported`.
 - [x] CH5 The Rust SDK declares channels with `channels!{ name: in
   samples(mic, levels, 8000..=48000), level: out bytes optional }` (the
@@ -6917,7 +8417,7 @@ those publications to its own payload and sends them on no link.
   (`esp_base::dispatch::route_publication`), the RT1050 declares no Zenoh
   subscriber for it and loops its local sources' publications back on
   the link-less `LinkId::LOCAL` — `wasm-host` `channels::tests::bd4_*`,
-  `tests/abi7.rs` `bd4_*`; esp-base `binding_store::tests::bd3_a_binding_applies_only_to_its_image`,
+  `tests/abi8.rs` `bd4_*`; esp-base `binding_store::tests::bd3_a_binding_applies_only_to_its_image`,
   `bd3_perform_saves_reads_and_records_the_mark`,
   `dispatch::tests::publications_route_only_to_running_subscribed_payloads`;
   wasm-host `abi::tests::keys_reject_sys_and_malformed`; firmware-imxrt
@@ -6940,7 +8440,7 @@ those publications to its own payload and sends them on no link.
   `level_meter` with the fake microphone's levels on `ch/audio` and its
   readings on the bound key, a second binding of the same image changes
   the rate and the key, and no binding fails the load; the browser
-  simulator does the same — `payload-sim` `tests/abi7.rs` `bd6_*`;
+  simulator does the same — `payload-sim` `tests/abi8.rs` `bd6_*`;
   `web/test/binding.test.ts`: "runs a bound payload in the simulator: the
   microphone's levels reach the output key".
 - [ ] BD7 On the RT1050-EVKB: `level_meter` bound to the local
@@ -6982,8 +8482,8 @@ takes publications only from `node`, as the link reports the sender.
   what was heard). A channel whose data must be trusted needs a link that
   authenticates its peers — `wasm-host`
   `channels::tests::ch5_the_table_opens_inputs_by_slot_and_outputs_by_handle`,
-  `tests/abi7.rs` `pr3_a_remote_channel_takes_its_node_only`; payload-sim
-  `tests/abi7.rs` `pr3_a_remote_channel_takes_the_named_node_only`.
+  `tests/abi8.rs` `pr3_a_remote_channel_takes_its_node_only`; payload-sim
+  `tests/abi8.rs` `pr3_a_remote_channel_takes_the_named_node_only`.
 - [x] PR4 The browser lists the board's peers, reads a peer's manifest
   through the board (`DeviceClient.peers`, `peerManifestBody`), checks a
   remote target against the peers (`checkBinding`'s `peers`), offers peers
@@ -7023,9 +8523,9 @@ the binding's adapter on each message before `on_message`.
   remote target is adapted message by message, and a message that
   completes no output reaches no `on_message` — `stream::adapt::tests::ad2_*`,
   `ad3_shapes_say_which_adapter_takes_which_stream`; `wasm-host`
-  `channels::tests::bd4_bad_bindings_name_their_channel`, `tests/abi7.rs`
+  `channels::tests::bd4_bad_bindings_name_their_channel`, `tests/abi8.rs`
   `ad2_an_adapted_channel_gets_the_adapters_output`; payload-sim
-  `tests/abi7.rs` `ad2_pcm_through_the_levels_adapter_reaches_a_levels_channel`.
+  `tests/abi8.rs` `ad2_pcm_through_the_levels_adapter_reaches_a_levels_channel`.
 - [x] AD3 The arithmetic is shared: the RT1050's microphone route uses
   middleware's levels and µ-law (the reference `g711.c` formulation, which
   middleware adopted from the board: a negative sample rounds toward −∞
@@ -7039,11 +8539,11 @@ the binding's adapter on each message before `on_message`.
 - [ ] AD4 On the RT1050-EVKB: `level_meter` on the local 16 kHz PCM
   through `PcmToLevels` reads as SC8's levels route does.
 
-### Machine channels and control modules (ABI 8; MC…, CM…)
+### Machine channels and control modules (ABI 9; MC…, CM…)
 
 A payload that models a machine (axes, a spindle, switches, a turret, the
 e-stop) needs the machine's signals, and must never get its hardware: no
-registers, no step timing. ABI 8 adds no imports. It adds four channel
+registers, no step timing. ABI 9 adds no imports. It adds four channel
 kinds a payload declares like bytes (`wasm_abi::channels::DataKind`
 `Digital`, `Position`, `Setpoint`, `Segments`; their fixed-length
 messages in `wasm_abi::machine`) and a binding target that names a
@@ -7067,8 +8567,8 @@ overrun). Back-pressure is that report, never a blocking call.
   stopped, overrun). *(middleware `mc1_*`)*
 - [x] MC2 `mw.channels` takes kinds 3–6 with no sensor, formats or
   channel count, as for bytes; an unknown kind is `ChannelError::Field`,
-  so a host of ABI 7 refuses a machine payload instead of starting it.
-  `ABI_VERSION` is 8 with the import table of 7 (`ABI7_IMPORTS`).
+  so a host of ABI 8 refuses a machine payload instead of starting it.
+  `ABI_VERSION` is 9 with the import table of 8 (`ABI8_IMPORTS`).
   *(middleware `mc2_machine_channels_declare_like_bytes`,
   `revisions_are_prefixes_of_the_import_table`)*
 - [x] MC3 The SDK's `channels!` takes `digital`, `position`, `setpoint`
@@ -7080,8 +8580,8 @@ overrun). Back-pressure is that report, never a blocking call.
   sends or delivers it, and a payload cannot name it itself (`publish`
   and `subscribe` refuse `drv/` as `InvalidKey`): only a binding reaches
   a point. A driver target is refused inside an adapter. *(middleware
-  `bd8_*`; wasm-host `tests/abi8.rs`, `keys_reject_sys_and_malformed`)*
-- [x] MC5 Room for a machine: since ABI 8 a payload declares up to 16
+  `bd8_*`; wasm-host `tests/abi9.rs`, `keys_reject_sys_and_malformed`)*
+- [x] MC5 Room for a machine: since ABI 9 a payload declares up to 16
   channels (`MAX_CHANNELS`, 8 before), and a host may give it more than
   the default 8 subscriptions (`wasm_host::Limits::max_subscriptions`,
   `with_subscriptions`), never more than `wasm_abi::SLOT_MAX` (16): an
@@ -7109,6 +8609,22 @@ overrun). Back-pressure is that report, never a blocking call.
   that is not a machine one, and a driver point on a node without
   control modules; `mwctl bind` takes `driver:<point>`. *(web
   `control.test.ts`; mwctl `bindspec`)*
+
+### Node manifest to payloads (ABI 10, MF6)
+
+- [x] MF6 A payload reads the node's manifest through the ABI 10 import
+  `manifest(ptr, cap) -> i32`: it writes the bytes `sys/manifest` replies
+  with (node id included) at `ptr` and returns their length. `cap` is the
+  guest window; a negative `cap` or a window outside memory is
+  `InvalidArgument` / `OutOfBounds`, a manifest longer than `cap` is
+  `InvalidArgument` and nothing is written (never a partial manifest), and a
+  device without a manifest is `Unsupported`. `ABI_VERSION` 10 adds one
+  import (`ABI9_IMPORTS` = 38 is the ABI 9 prefix; `ABI10_IMPORTS` = 39). The
+  board's manifest is built once by `shell::board_manifest` on esp-base, so
+  `sys/manifest` and the import cannot disagree. SDK: `mw_payload::manifest`
+  (`manifest()`, `manifest_bytes()`). *(middleware `wasm_abi` tests;
+  wasm-host `abi::manifest_target` / `manifest_len`, `link` test
+  `manifest_checks_the_cap_and_the_device`, `tests/abi10.rs`; abi-check)*
 
 ### JPEG decode in WASM (J…)
 
@@ -7702,10 +9218,14 @@ A Colorlight 5A-75B v7.0 LED receiver card (Lattice LFE5U-25F, 24 288
 LUT4, 56 block RAMs; two Broadcom B50612D Gigabit PHYs over RGMII; 4 MB
 SDRAM; W25Q32 SPI flash) is a middleware node with **two independent
 links**, one per Ethernet port, each its own IPv4 address. There is **no
-soft CPU**: LiteEth's hardware MAC/ARP/ICMP/IP/UDP stack runs on each
-PHY, and the middleware is gateware — a frame core, a system request
-responder, a bridge engine, and a WebAssembly core (loader, interpreter,
-import unit) whose exact semantics are a Rust reference model.
+soft CPU**: a minimal hardware UDP/ARP/ICMP endpoint
+(`mw5a75b/net.py`) runs on each PHY (LiteEth's RGMII PHY; LiteEth's
+MAC/IP stack is the `soc.py --net liteeth` alternative, too large to fit
+next to the node), and the middleware is gateware — a frame core, a system
+request responder, a bridge engine, and a WebAssembly core (image
+installer, interpreter, import unit) whose exact semantics are a Rust
+reference model. The `.wasm` is compiled on the host, by that model: the
+board takes the compiled image (CL6).
 
 Payloads configure **channel bridging**: `route_bridge` (ABI 6) fills a
 hardware rule table and the board forwards matching publications from
@@ -7733,13 +9253,19 @@ Facts that shape the design:
   platform (`mw5a75b/platform.py`) gives each `eth` resource its data
   pins and adds a single `eth_mdio`. Autonegotiation needs no MDIO, so
   the bus is idle and the reset is not driven.
-- LiteEth's system-side IPv4 checksum and ICMP FIFO close timing at about
+- LiteEth's system-side IPv4 checksum and ICMP FIFO closed timing at about
   60 MHz on the -6 part (litex-boards' Colorlight targets run there too),
   so the system clock is **50 MHz**; the node handles one byte per cycle,
   so a link forwards up to **400 Mbit/s**, not Gigabit line rate. The
   RGMII domains run at 125 MHz; the second port's transmit path was
   routing-bound on every placement seed, so its output gets one more
   register stage (`mw5a75b/rgmii.py`).
+- The WASM compiler is **on the host**. A hardware loader (the model's
+  one-pass compiler as an FSM) worked but was the largest unit, about
+  7.5k LUTs of the 25F's 24k (2026-11-18, `soc.py --no-sha256` at 140%
+  LUTs); the model compiles on the host instead (`mwctl` does it for a
+  chip `ecp5`) and the gateware only installs the result, with bounds
+  checks. The board does not accept a plain `.wasm`.
 - Linear memory is **16 KiB** (block RAM). The WAT templates declare one
   64 KiB page and so load only with 1-byte pages (as `bridge.wat` and the
   golden vectors do); the Rust SDK examples place their data above
@@ -7795,9 +9321,11 @@ Requirements:
   thumbv6m).
 - [x] CL4 Golden vectors from the model (`wasm-hdl-ref/tests/vectors.rs`,
   checked in under `gateware-5a75b/tests/vectors/`, stale files fail the
-  test): frames with their decoding, bridge-table operations, and per
-  module the compiled image plus an event script with the expected
-  calls, results, globals, memory CRC and instruction count. The frame
+  test): frames with their decoding, bridge-table operations, images the
+  installer must refuse (`imgerr.json`), and per module its uploaded
+  image (`blob`), what installing it builds, plus an event script (run
+  on a core that installed the image) with the expected calls, results,
+  globals, memory CRC and instruction count. The frame
   core (`mw5a75b/frame.py`: CRC-16 through a two-byte delay line, kind,
   id, key checked while streaming, body into a block-RAM buffer held
   until consumed; a CRC appender) decodes every frame vector and
@@ -7809,26 +9337,67 @@ Requirements:
   installing, which also finds an identical rule); counters in RAM with
   queued accounting and back-pressure — every `bridge.json` operation
   answers as `BridgeTable` does — `tests/test_bridge.py`.
-- [ ] CL6 Upload and storage. The `.wasm` is uploaded to the board and
-  compiled there. Done: the hardware loader (`mw5a75b/loader.py`), the
-  model's loader in gateware — a bounded LEB128 reader, every section
-  with the model's checks in the model's order (import names matched
-  against the 33 ABI names and export names against the 7 the runtime
-  calls, both UTF-8 checked), and the body compiler (a 64-entry control
-  stack in LUT RAM, a 256-entry operand-type stack, resolved branch words,
-  forward branches chained and patched at `end`). From each vector's
-  module bytes alone it builds the model's image word for word (code,
+- [x] CL6 Upload and storage. The host compiles the `.wasm` with the
+  reference model and uploads the result, an **image**
+  (`wasm-hdl-ref/src/image.rs`: `Core::emit_image`, `Core::install`); the
+  board installs it. (Until 2026-11-18 the `.wasm` itself was uploaded
+  and compiled by a hardware loader, `mw5a75b/loader.py`, word for word
+  as the model compiles; it was removed to fit the 25F — about 7.5k
+  LUTs.) The image, little-endian: a 28-byte header (magic `MWI\x01`,
+  code words, functions, table entries, globals, `page_log2`, data
+  segments, initial and maximum memory bytes, the six runtime exports as
+  function indices or `0xFFFF`), then the code words, the function table
+  (7 bytes per entry, the core's 56-bit word), table 0, the globals and
+  the data segments (offset, length, bytes; the non-zero runs of the
+  initial memory), and nothing after. Validation moved with the
+  compiler: the module's checks (imports against the ABI, export
+  signatures, the subset, sizes, `LoadError` kinds) run on the host, and
+  `mwctl --udp <ip> upload x.wasm` on a chip `ecp5` compiles before
+  sending and refuses with the reason (a file that is not a module is
+  sent as it is). The installer (`mw5a75b/installer.py`) reads the image
+  once, never past its length, and refuses — as `Core::install` does,
+  same checks in the same order, same kind — counts past the core's
+  tables (`TooLarge`), memory past 16 KiB (`MemoryTooLarge`), a bad
+  magic or page size, a maximum under the initial memory, an export or
+  table 0 entry naming no function, a data segment outside the initial
+  memory, a truncated image or trailing bytes (`Malformed`): a bad image
+  cannot write outside the core's RAMs or configure the core past its
+  limits. Code words and function entries are not checked (the model's
+  compiler is trusted to produce them; the core traps a word or entry it
+  cannot run — `BadCode`, stack and memory bounds — as for a gateware
+  fault). Every vector's image installs to the model's state (code,
   function table, table 0, globals, exports, initial memory) and the
-  script then runs as the model says; all 40 refused modules
-  (`loaderr.json`: bad imports, signatures, exports, memory, floats,
-  i64, multi-value, start, passive segments, oversized tables and
-  globals, truncations, bad header) fail with the model's error kind —
-  `tests/test_system.py`. Loader, runtime and bridge table together
-  synthesize to about 12.7k LUT4 + 2.0k carry cells and 36 block RAMs, so
-  the full design is tight on the 25F. Open: `sys/loader/begin|chunk|commit`
-  into the image RAM with streaming CRC-32 and SHA-256, the two SPI
-  flash slots (the image activated after the CRC check, compiled from
-  the active slot at reset), and `sys/payload/start|stop|status`.
+  script then runs as the model says; all `imgerr.json` images fail with
+  the model's kind — `tests/test_system.py`;
+  `wasm-hdl-ref` `image::tests::cl6_*` (round trip, segments, refusals),
+  `tests/vectors.rs` (every vector's image round-trips); mwctl
+  `ecp5::tests::cl6_*`. The upload path (`mw5a75b/upload.py`,
+  `system.py`): `sys/loader/begin|chunk|commit` as `Loader::step` with the
+  16 KiB capacity (resends acknowledged, out of order abandoned, length
+  and CRC-32 checked; bodies parsed as `Command::parse`), the chunks
+  written into the image RAM while a streaming CRC-32 and a one round per
+  cycle SHA-256 core (`mw5a75b/sha256.py`, leave it out with
+  `soc.py --no-sha256`) follow them; the commit installs, and a refused
+  image answers `InvalidRequest`, logs `load refused: <error>` and puts
+  the installed payload back from flash; `sys/payload/start|stop` and the
+  status as the base firmware's dispatch has it. `upload.json` (from a
+  model shell over `Command::parse` + `Loader::step`, installing with the
+  reference model: 13 request sequences of images, 11 CRC-32/SHA-256
+  check values) — `tests/test_upload.py` (the cores),
+  `tests/test_node.py::test_cl6_upload_requests_follow_the_loader`
+  (every case as frames on a link: each response code and the status
+  after it, the `payload installed sha256 <digest>` log; the digest is
+  the image's). Storage (`mw5a75b/flash.py`): two 16 KiB slots and a
+  settings sector in the W25Q32 past 1 MiB, the inactive slot erased at
+  begin and programmed after a successful commit, its header (magic
+  last) with `seq + 1`; at reset the newest valid slot (CRC-32 checked)
+  is installed and started — with a behavioural W25Q32
+  (`tests/flashmodel.py`): reboot from flash, a second payload in the
+  other slot, a torn header falling back to the first, erased flash
+  booting Empty (`tests/test_node.py::test_cl8_full_node`). The slots,
+  their headers and the `sys/*` keys are unchanged; only what a slot
+  holds changed (an image, not a module). The real flash is exercised
+  only on the board (CL9).
 - [x] CL7 The WASM interpreter (`mw5a75b/wasm.py`) and the hardware import
   unit and runtime (`mw5a75b/imports.py`: `log`/`publish` as frames on
   every link with a peer, an 8-slot subscription table with matchers on
@@ -7848,16 +9417,34 @@ Requirements:
   link's network can become its peer and receive what is forwarded
   there, which matches an unclaimed board that accepts unsigned uploads;
   a configured, persisted peer belongs to `sys/net/addr` — simulated,
-  `tests/test_node.py`. `soc.py` builds both LiteEth stacks around the
-  node for `LFE5U-25F-6BG256C` (about a third of the LUTs, 50 MHz system
-  clock met). Open: the runtime and the loader in the SoC, `sys/net/addr`
-  (addresses persisted in flash; build-time defaults 192.168.1.50 and
-  192.168.2.50 now), `sys/log`, `sys/payload/*`, 125 MHz RGMII timing on
-  the second port, and on the board (the FT4232H-56Q MiniModule, serial FT4YW8B7, never
+  `tests/test_node.py`. Each link's endpoint (`mw5a75b/net.py`): frames
+  to the link's MAC or broadcast with a good FCS through a 2 KiB receive
+  ring; UDP to 7448 on the link's IP to the node with the sender's
+  address; ARP requests and ICMP echo answered; the node's datagrams
+  through a 2 KiB transmit ring to the MAC of the last UDP/ICMP sender or
+  the last ARP sender with that IP (broadcast and multicast IPs to the
+  broadcast MAC); a unicast IP with no known MAC drops the datagram and
+  sends a rate-limited ARP request instead (unicast never goes to the
+  broadcast MAC, nothing blocks on ARP); frames from group source MACs are
+  dropped and never learned, and the learned entries are as spoofable as
+  ARP; no receive IPv4/UDP checksum checks, IP options or fragments — `tests/test_net.py` (frames on the PHY streams,
+  and the node behind it answering `sys/info` over Ethernet). `soc.py`
+  builds both endpoints (`--net liteeth`: LiteEth's stacks) around the
+  node for `LFE5U-25F-6BG256C`: with `--no-sha256` it places at 20874/24288
+  COMB (85%), 52/56 DP16KD, and meets 50 MHz (63.8) and both 125 MHz RGMII
+  clocks (145.0 and 134.9) — gateware README "Fitting the 25F". Open:
+  `sys/net/addr` (addresses persisted in flash; build-time defaults
+  192.168.1.50 and 192.168.2.50 now), `sys/log`, `sys/payload/*`, and on
+  the board (the FT4232H-56Q MiniModule, serial FT4YW8B7, never
   the KD240 carrier's FT4232H: `openFPGALoader -c ft4232 --ftdi-serial
   FT4YW8B7`): IDCODE 0x41111043, the blinky in SRAM, each port alone then
   both answering ARP, ping and `mwctl --udp <ip> info`, tx_delay tuned
-  per port, the bitstream booting from flash.
+  per port, the bitstream booting from flash. `gateware-5a75b/bringup.sh`
+  runs these steps (`detect`, `blinky`, `sram PORT TXDELAY`, `net-check
+  IP`, `upload IP`, `flash`) and fails unless the board answers as above;
+  the one-port builds at 0, 1 and 2 ns meet 50 MHz and 125 MHz (port 0:
+  62.9 / 129.1 MHz; port 1 with seed 2: 62.5 / 130.4 MHz, 96.4 MHz with
+  seed 1), 69% COMB — gateware README "Bring-up builds".
 - [ ] CL9 Bridging on the board: `bridge.wat` uploaded over port 0
   survives a power cycle; a publication on a bridged prefix sent to
   port 0 arrives on port 1 and an unbridged one does not, with the rule

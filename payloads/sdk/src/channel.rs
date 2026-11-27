@@ -1,4 +1,4 @@
-//! Logical channels (ABI 7, CH6): name the data a payload reads and writes,
+//! Logical channels (ABI 8, CH6): name the data a payload reads and writes,
 //! and let a binding decide where it comes from.
 //!
 //! Declare the channels once at module level with [`channels!`](crate::channels!); it builds
@@ -14,7 +14,7 @@
 //! ```
 //!
 //! An entry is `name: in|out kind [optional]`, where `kind` is `bytes`,
-//! `frames`, one of the ABI 8 machine kinds `digital`, `position`,
+//! `frames`, one of the ABI 9 machine kinds `digital`, `position`,
 //! `setpoint`, `segments` (messages in [`machine`](crate::channel::machine)),
 //! or `samples(sensor, [format,] lo..=hi)` with `sensor` one of
 //! `imu`, `mic`, `any`, `format` one of `i16`, `mulaw`, `levels`, and the
@@ -42,7 +42,7 @@ pub use middleware::stream::samples::{
 pub use middleware::wasm_abi::channels::{
     Channel as Decl, DataKind, Direction, MAX_CHANNELS, OUTPUT_BASE, SECTION, encode, encoded_len,
 };
-/// The machine channels' messages (ABI 8).
+/// The machine channels' messages (ABI 9).
 pub use middleware::wasm_abi::machine;
 
 /// An open channel: an input's subscription slot or an output's handle.
@@ -54,7 +54,7 @@ pub struct Channel {
 impl Channel {
     /// Opens the channel `name` (`channel_open`): `InvalidArgument` when
     /// the image does not declare it, `Unsupported` when the binding left
-    /// it unbound (an optional channel) or the host predates ABI 7.
+    /// it unbound (an optional channel) or the host predates ABI 8.
     pub fn open(name: &str) -> Result<Self, AbiError> {
         let b = name.as_bytes();
         let handle = check(sys::channel_open(ptr_i32(b), len_i32(b.len())?))?;
@@ -329,7 +329,7 @@ mod tests {
         let mut out = Channel::from_handle(OUTPUT_BASE + 3);
         assert_eq!(out.slot(), None);
         assert!(!out.is(slot));
-        // The host stand-in: no ABI 7 host.
+        // The host stand-in: no ABI 8 host.
         assert_eq!(out.publish(b"x"), Err(AbiError::Unsupported));
         let mut wrong = input;
         assert_eq!(wrong.publish(b"x"), Err(AbiError::InvalidArgument));

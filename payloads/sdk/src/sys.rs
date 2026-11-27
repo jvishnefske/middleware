@@ -1,7 +1,7 @@
-//! The crate's only `unsafe` code: host import declarations, the four safe
+//! The crate's only `unsafe` code: host import declarations, the safe
 //! wrappers around the imports that write into guest memory (`dma_read`,
-//! `uart_read`, `i2c_transfer`, `node_id`), the single-threaded `Sync` impl for [`GuestCell`], and the
-//! [`payload!`] export macro.
+//! `uart_read`, `i2c_transfer`, `node_id`, `manifest`), the single-threaded
+//! `Sync` impl for [`GuestCell`], and the [`payload!`] export macro.
 //!
 //! Everything here is a thin, logic-free shim. The rest of the crate is
 //! `#![deny(unsafe_code)]`; see the crate documentation for the review notes.
@@ -27,11 +27,13 @@ mod imports {
     // memory during these calls (`spi_transfer` and `uart_write` copy into
     // firmware-owned DMA buffers before returning; the ABI 4 route imports
     // copy the key and config out and never touch guest memory again, since
-    // frame data stays in host memory; `serve` copies the key), and reports
-    // problems as negative codes. `dma_read` and `uart_read` *write* `len`
-    // bytes at `ptr`, `i2c_transfer` writes `rx_len` bytes at `rx_ptr` and
-    // `node_id` writes 8 bytes at `ptr`, so they stay `unsafe` and are only
-    // called through the wrappers below.
+    // frame data stays in host memory; `serve` copies the key; the ABI 7
+    // `ledstrip_write` copies the frame into a host buffer before sending
+    // it), and reports problems as negative codes. `dma_read` and
+    // `uart_read` *write* `len` bytes at `ptr`, `i2c_transfer` writes
+    // `rx_len` bytes at `rx_ptr`, `node_id` writes 8 bytes at `ptr` and
+    // `manifest` writes up to `cap` bytes at `ptr`, so
+    // they stay `unsafe` and are only called through the wrappers below.
     #[link(wasm_import_module = "mw")]
     unsafe extern "C" {
         pub safe fn log(ptr: i32, len: i32);
@@ -97,9 +99,16 @@ mod imports {
         // ABI 5: `serve` reads the key only; `node_id` writes 8 bytes.
         pub safe fn serve(key_ptr: i32, key_len: i32) -> i32;
         pub fn node_id(ptr: i32) -> i32;
-        // ABI 7: both only read guest memory (the name, the message).
+        // ABI 7 (`ledstrip_write` reads the frame only: the host copies it
+        // out before sending)
+        pub safe fn ledstrip_open(pin: i32, count: i32) -> i32;
+        pub safe fn ledstrip_write(handle: i32, ptr: i32, len: i32) -> i32;
+        pub safe fn ledstrip_close(handle: i32) -> i32;
+        // ABI 8: both only read guest memory (the name, the message).
         pub safe fn channel_open(name_ptr: i32, name_len: i32) -> i32;
         pub safe fn channel_publish(handle: i32, ptr: i32, len: i32) -> i32;
+        // ABI 10: `manifest` writes up to `cap` bytes at `ptr`.
+        pub fn manifest(ptr: i32, cap: i32) -> i32;
     }
 }
 
@@ -203,6 +212,18 @@ mod imports {
     pub unsafe fn node_id(_p: i32) -> i32 {
         UNSUPPORTED
     }
+    pub unsafe fn manifest(_p: i32, _c: i32) -> i32 {
+        UNSUPPORTED
+    }
+    pub fn ledstrip_open(_pin: i32, _count: i32) -> i32 {
+        UNSUPPORTED
+    }
+    pub fn ledstrip_write(_h: i32, _p: i32, _l: i32) -> i32 {
+        UNSUPPORTED
+    }
+    pub fn ledstrip_close(_h: i32) -> i32 {
+        UNSUPPORTED
+    }
     pub fn channel_open(_np: i32, _nl: i32) -> i32 {
         UNSUPPORTED
     }
@@ -213,9 +234,10 @@ mod imports {
 
 pub(crate) use imports::{
     adc_read, channel_open, channel_publish, gpio_input, gpio_irq, gpio_output, gpio_read,
-    gpio_write, i2c_open, irq_overflow, log, now_ms, now_us, publish, pwm_open, pwm_set, pwm_stop,
-    route_sink, route_source, route_stat, route_stop, serve, set_tick, spi_open, spi_transfer,
-    subscribe, timer_start, timer_stop, uart_open, uart_write,
+    gpio_write, i2c_open, irq_overflow, ledstrip_close, ledstrip_open, ledstrip_write, log, now_ms,
+    now_us, publish, pwm_open, pwm_set, pwm_stop, route_sink, route_source, route_stat, route_stop,
+    serve, set_tick, spi_open, spi_transfer, subscribe, timer_start, timer_stop, uart_open,
+    uart_write,
 };
 
 /// Writes the device's node id into `out` (`node_id`, ABI 5); returns the
@@ -228,6 +250,20 @@ pub(crate) fn node_id(out: &mut [u8; 8]) -> i32 {
     // whole call and exactly the 8 bytes the host writes; the host checks
     // the range against linear memory and retains no pointer.
     unsafe { imports::node_id(ptr) }
+}
+
+/// Writes the node's encoded manifest into `out` (`manifest`, ABI 10);
+/// returns the import's result: the manifest's length, or a negated
+/// [`AbiError`](crate::AbiError) code (the host writes nothing when the
+/// manifest is longer than `out`).
+pub(crate) fn manifest(out: &mut [u8]) -> i32 {
+    let Some((ptr, cap)) = out_buffer(out) else {
+        return crate::AbiError::OutOfBounds.code();
+    };
+    // SAFETY: `ptr` is the address of `out`, exclusively borrowed for the
+    // whole call and exactly `cap` bytes; the host checks the window against
+    // linear memory, writes at most `cap` bytes and retains no pointer.
+    unsafe { imports::manifest(ptr, cap) }
 }
 
 /// `(ptr, len)` of an exclusively borrowed guest buffer, or `None` if the
@@ -446,7 +482,7 @@ macro_rules! payload {
 }
 
 /// Places the encoded channel declarations `$decls` (a const
-/// `&[Decl]`) in the module's `mw.channels` custom section (ABI 7). Used
+/// `&[Decl]`) in the module's `mw.channels` custom section (ABI 8). Used
 /// by [`channels!`](crate::channels); `link_section` is an unsafe
 /// attribute only because a wrong section name could clash with the
 /// linker's own, and this one is the fixed ABI name.

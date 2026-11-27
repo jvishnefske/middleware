@@ -27,7 +27,7 @@
 //! | `sys/loader/commit` | `Denied` | `Denied` | owner first (else `InvalidRequest`, transfer untouched); then a signed body (`[version][signature]`) only: unsigned is `Denied` and ends the owner's transfer; forwarded, the device verifies the signature; the transfer ends with the answer |
 //! | `sys/fw/commit` | `Denied` | `Denied` | as `sys/loader/commit`, with the 64-byte firmware signature |
 //! | `sys/fw/reboot`, `confirm`, `abort` | `Denied` | `Denied` | forwarded unless another caller's transfer is live (`InvalidRequest`); `abort` ends the caller's own |
-//! | `sys/payload/start`, `stop` | `Denied` | `Denied` | a signed control body only (`[counter u64][signature 64]` by the pinned key over `mw-control-v1`, op, the device's MAC, counter), verified here, counter strictly above the last accepted; forwarded with an empty body (the serial form). Unsigned or not verifying: `Denied` |
+//! | `sys/payload/start`, `stop` | `Denied` | `Denied` | a signed control body only (`[counter u64][signature 64]` by the pinned key over `mw-control-v1`, op, the device's MAC, counter), verified here with the device's own check for the pinned key's kind (Ed25519 or ECDSA P-256, `loader::trust::verify_signature`), counter strictly above the last accepted; forwarded with an empty body (the serial form). Unsigned or not verifying: `Denied` |
 //! | `sys/trust/claim` | `Denied` | `Denied` | `Denied` (physical presence only) |
 //!
 //! Every other `sys/...` key is the plain allowlist's (`SysAllow`:
@@ -95,9 +95,10 @@ use middleware::SenderId;
 use middleware::fw_ota::wire::keys as fw;
 use middleware::key::Key;
 use middleware::loader::keys;
+use middleware::loader::release::CommitAuth;
 use middleware::loader::trust::{
-    ControlCounter, ControlOp, PublicKey, SIGNATURE_LEN, SignedCommit, SignedControl, TrustInfo,
-    TrustState, control_message,
+    ControlCounter, ControlOp, PublicKey, SignedControl, TrustInfo, TrustState, control_message,
+    verify_signature,
 };
 use middleware::serial::frame::{FRAME_OVERHEAD, MAX_RAW_FRAME};
 use middleware::transport::HandlerError;
@@ -463,11 +464,13 @@ pub fn control_target(node: SenderId) -> [u8; 6] {
     [b[0], b[1], b[2], b[3], b[4], b[5]]
 }
 
-/// Verifies a signed control request against `key`, with the key's own
-/// algorithm (Ed25519 strict, or P-256).
+/// Verifies a signed control request against `key` with the device's own
+/// check ([`verify_signature`]): the algorithm of the key's kind, Ed25519
+/// `verify_strict` or ECDSA P-256 / SHA-256, so the gate admits exactly
+/// what the device would.
 fn verify_control(key: &PublicKey, op: ControlOp, target: &[u8; 6], auth: &SignedControl) -> bool {
     let message = control_message(op, target, auth.counter);
-    mwctl::sign::verify(key, &message, &auth.signature)
+    verify_signature(key, &message, &auth.signature)
 }
 
 impl UpdateGate {
@@ -632,8 +635,13 @@ impl UpdateGate {
             }
             if op.is_commit() {
                 let signed = match op {
-                    UpdateOp::LoaderCommit => matches!(SignedCommit::parse_body(body), Ok(Some(_))),
-                    _ => body.len() == SIGNATURE_LEN,
+                    UpdateOp::LoaderCommit => matches!(CommitAuth::parse_body(body), Ok(Some(_))),
+                    _ => matches!(
+                        middleware::fw_ota::wire::Command::parse(fw::COMMIT, body),
+                        Ok(Some(middleware::fw_ota::wire::Command::Commit {
+                            auth: Some(_)
+                        }))
+                    ),
                 };
                 if !signed {
                     gate.transfer = None;
@@ -834,7 +842,7 @@ mod tests {
     }
 
     fn signed_commit() -> Vec<u8> {
-        SignedCommit {
+        middleware::loader::trust::SignedCommit {
             version: Version(5),
             signature: Signature([1; 64]),
         }
@@ -1084,7 +1092,7 @@ mod tests {
             (
                 UpdateOp::FwBegin,
                 UpdateOp::FwCommit,
-                vec![9u8; SIGNATURE_LEN],
+                vec![9u8; middleware::loader::trust::SIGNATURE_LEN],
             ),
         ] {
             let (g, r) = admit(claimed(), as_(UPD, "a-1"), begin, b"b");
@@ -1168,6 +1176,71 @@ mod tests {
             0,
         );
         assert_eq!(r, Err(Refusal::Unbound));
+    }
+
+    #[test]
+    fn rg20_a_p256_pinned_key_is_verified_as_the_device_does() {
+        use mwctl::sign::{P256Key, Signer as _, sign_control};
+        // TEST KEY ONLY: the OpenSSL vector's scalar.
+        let key = P256Key::from_scalar(&[0x20; 32]).unwrap();
+        let state = TrustState::Claimed {
+            key: key.public_key(),
+            min_version: Version(0),
+        };
+        let g = UpdateGate::new(Updaters::new([UPD]).unwrap(), Some(ControlCounter(FLOOR)))
+            .observe_trust(Ok(&trust_info(state)));
+        assert_eq!(g.trust(), DeviceTrust::Claimed(key.public_key()));
+        let target = control_target(NODE);
+        let p256 = |op: ControlOp, counter: u64, target: [u8; 6]| {
+            sign_control(&key, op, &target, ControlCounter(counter))
+                .unwrap()
+                .encode()
+                .to_vec()
+        };
+        let start = p256(ControlOp::Start, FLOOR + 5, target);
+        let mut forged = start.clone();
+        forged[20] ^= 1;
+        let refused = [
+            forged,
+            // Another P-256 key, the Ed25519 test key, the wrong op or
+            // device, an old counter.
+            sign_control(
+                &P256Key::from_scalar(&[0x21; 32]).unwrap(),
+                ControlOp::Start,
+                &target,
+                ControlCounter(FLOOR + 5),
+            )
+            .unwrap()
+            .encode()
+            .to_vec(),
+            control(ControlOp::Start, FLOOR + 5, target),
+            p256(ControlOp::Stop, FLOOR + 5, target),
+            p256(ControlOp::Start, FLOOR + 5, [2, 0, 0, 0, 0, 9]),
+            p256(ControlOp::Start, FLOOR, target),
+        ];
+        for body in &refused {
+            let (_, r) = admit(g.clone(), as_(UPD, "p-1"), UpdateOp::Start, body);
+            assert_eq!(r, Err(Refusal::ControlRefused));
+            // The device's own rule refuses the same request.
+            let auth = SignedControl::parse_body(body).unwrap().unwrap();
+            assert!(
+                state
+                    .accept_control(ControlCounter(FLOOR), ControlOp::Start, &target, &auth)
+                    .is_err()
+            );
+        }
+        let (g, r) = admit(g, as_(UPD, "p-2"), UpdateOp::Start, &start);
+        let (body, t) = forwarded(&r).expect("a signed P-256 start passes");
+        assert!(body.is_empty());
+        assert_eq!(t.persist(), Some(ControlCounter(FLOOR + 5)));
+        let g = g.complete(t, Ok(b""), 1_000);
+        let auth = SignedControl::parse_body(&start).unwrap().unwrap();
+        assert_eq!(
+            state.accept_control(ControlCounter(FLOOR), ControlOp::Start, &target, &auth),
+            Ok(ControlCounter(FLOOR + 5))
+        );
+        let (_, r) = admit(g, as_(UPD, "p-3"), UpdateOp::Start, &start);
+        assert_eq!(r, Err(Refusal::ControlRefused), "used up");
     }
 
     #[test]

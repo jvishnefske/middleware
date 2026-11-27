@@ -61,14 +61,18 @@ use esp_base::ota::Origin;
 use esp_base::serve::{Route, ServedKeys, route_request, served_after};
 use esp_base::store::{PayloadStore, StoreError};
 use esp_base::trust_store::{Persisted, RECORD_LEN, TrustStore};
-use middleware::loader::manifest::{BoardName, ControlModules, Groups, Limits, Link, LinkKind, Manifest};
+use middleware::loader::manifest::{
+    BoardName, ControlModules, Groups, Limits, Link, LinkKind, Manifest,
+};
 use middleware::loader::trust::{ControlCounter, TrustState};
 use middleware::loader::{Loader, PayloadStatus, keys};
 use middleware::transport::{HandlerError, Request};
 use middleware::{Key, SenderId};
 
 use crate::flash::Durable;
-use crate::layout::{BINDING_OFFSET, BINDING_SIZE, MAX_IMAGE, PAYLOAD_OFFSET, PAYLOAD_SIZE, TRUST_OFFSET, TRUST_SIZE};
+use crate::layout::{
+    BINDING_OFFSET, BINDING_SIZE, MAX_IMAGE, PAYLOAD_OFFSET, PAYLOAD_SIZE, TRUST_OFFSET, TRUST_SIZE,
+};
 
 /// Whether a request depends on the trust record: installing a payload
 /// (`begin`, `chunk`, `commit`) and pinning a key (`sys/trust/claim`).
@@ -114,13 +118,23 @@ pub const CHIP: &str = if cfg!(not(target_os = "linux")) {
 /// and no source; the serial link to the gateway.
 pub const MANIFEST: Manifest = Manifest::new(middleware::wasm_abi::ABI_VERSION)
     .with_groups(Groups::TIMERS.with(Groups::SERVE).with(Groups::CHANNELS))
-    .with_link(Link { id: 0, kind: LinkKind::SERIAL })
-    .with_limits(Limits { routes: 0, subscriptions: middleware::wasm_abi::SLOT_MAX as u8, ..Limits::ABI });
+    .with_link(Link {
+        id: 0,
+        kind: LinkKind::SERIAL,
+    })
+    .with_limits(Limits {
+        routes: 0,
+        subscriptions: middleware::wasm_abi::SLOT_MAX as u8,
+        ..Limits::ABI
+    });
 
 /// [`MANIFEST`] with the board named and the control modules counted, for
 /// the life of the process. A process opens its service once (the tests a
 /// few times), so the few hundred bytes leaked per open are bounded.
-pub fn manifest_for(board: Option<BoardName>, control: Option<ControlModules>) -> &'static Manifest {
+pub fn manifest_for(
+    board: Option<BoardName>,
+    control: Option<ControlModules>,
+) -> &'static Manifest {
     if board.is_none() && control.is_none() {
         return &MANIFEST;
     }
@@ -230,7 +244,11 @@ pub struct Handled {
 impl Handled {
     /// An immediate reply, nothing else.
     pub fn now(reply: Result<usize, HandlerError>) -> Self {
-        Handled { reply: Reply::Now(reply), stop: false, notes: Vec::new() }
+        Handled {
+            reply: Reply::Now(reply),
+            stop: false,
+            notes: Vec::new(),
+        }
     }
 }
 
@@ -263,7 +281,11 @@ pub struct Service<F> {
 /// Whether both trust sectors can be read.
 fn trust_readable<F: NorFlash>(flash: &mut F) -> bool {
     let mut buf = [0u8; RECORD_LEN];
-    (0..2u32).all(|s| flash.read(TRUST_OFFSET + s * esp_base::image::SECTOR, &mut buf).is_ok())
+    (0..2u32).all(|s| {
+        flash
+            .read(TRUST_OFFSET + s * esp_base::image::SECTOR, &mut buf)
+            .is_ok()
+    })
 }
 
 impl<F: NorFlash + Durable> Service<F> {
@@ -293,6 +315,7 @@ impl<F: NorFlash + Durable> Service<F> {
             capacity: store.as_ref().map_or(0, PayloadStore::capacity),
             // No esp-base chip profile: `sys/board` is NotFound, as on rp-base.
             profile: None,
+            board: None,
             runtime: true,
             rekey_window: false,
             staging: false,
@@ -309,10 +332,21 @@ impl<F: NorFlash + Durable> Service<F> {
             origin: Origin::Serial,
             owner: None,
         };
-        (svc, Boot { installed, trust: persisted })
+        (
+            svc,
+            Boot {
+                installed,
+                trust: persisted,
+            },
+        )
     }
 
     /// The dispatcher state.
+    /// The root of trust, `None` when the trust record could not be read.
+    pub fn trust_state(&self) -> Option<TrustState> {
+        self.trust.as_ref().map(|_| self.state.trust())
+    }
+
     pub const fn state(&self) -> State {
         self.state
     }
@@ -421,8 +455,13 @@ impl<F: NorFlash + Durable> Service<F> {
         let (Some(store), Some(ts)) = (self.store.as_mut(), self.trust.as_mut()) else {
             return Err(StoreError::Flash);
         };
-        let next = Persisted { trust: self.state.trust(), control: counter };
-        let saved = ts.save(store.flash(), &next).and_then(|()| store.flash().sync().map_err(|_| StoreError::Flash));
+        let next = Persisted {
+            trust: self.state.trust(),
+            control: counter,
+        };
+        let saved = ts
+            .save(store.flash(), &next)
+            .and_then(|()| store.flash().sync().map_err(|_| StoreError::Flash));
         match saved {
             Ok(()) => {
                 self.state = self.state.with_control(counter);
@@ -457,15 +496,23 @@ impl<F: NorFlash + Durable> Service<F> {
     /// [`Service::handle`] past the checks: the dispatcher (staging for
     /// an `Air` origin) and the storage action.
     fn dispatch(&mut self, key: Key<'_>, body: &[u8], out: &mut [u8]) -> Handled {
-        let ctx = Context { staging: matches!(self.origin, Origin::Air(_)), ..self.ctx };
+        let ctx = Context {
+            staging: matches!(self.origin, Origin::Air(_)),
+            ..self.ctx
+        };
         let outcome = handle_request(self.state, &ctx, &Request::new(key, body), out);
         if matches!(outcome.action, Action::Bind { .. } | Action::Binding) {
             let done = match self.store.as_mut() {
-                Some(st) => binding_store::perform(self.binding.as_mut(), st.flash(), &outcome, out),
+                Some(st) => {
+                    binding_store::perform(self.binding.as_mut(), st.flash(), &outcome, out)
+                }
                 None => Some((outcome.state, Err(HandlerError::Unavailable))),
             };
             if let Some((next, mut reply)) = done {
-                if matches!(outcome.action, Action::Bind { .. }) && reply.is_ok() && self.sync().is_err() {
+                if matches!(outcome.action, Action::Bind { .. })
+                    && reply.is_ok()
+                    && self.sync().is_err()
+                {
                     reply = Err(HandlerError::Internal);
                 }
                 self.state = next;
@@ -473,7 +520,11 @@ impl<F: NorFlash + Durable> Service<F> {
             }
         }
         if outcome.action == Action::Start {
-            return Handled { reply: Reply::Start, stop: false, notes: Vec::new() };
+            return Handled {
+                reply: Reply::Start,
+                stop: false,
+                notes: Vec::new(),
+            };
         }
         let mut notes = Vec::new();
         let mut stop = outcome.action.stops_payload();
@@ -492,7 +543,11 @@ impl<F: NorFlash + Durable> Service<F> {
                 Err(HandlerError::Internal)
             }
         };
-        Handled { reply: Reply::Now(reply), stop, notes }
+        Handled {
+            reply: Reply::Now(reply),
+            stop,
+            notes,
+        }
     }
 
     /// Performs the outcome's storage action, then syncs (all but writes).
@@ -501,12 +556,28 @@ impl<F: NorFlash + Durable> Service<F> {
         match outcome.action {
             Action::Erase { len, .. } => self.store()?.erase(len),
             Action::Write { offset, data } => return self.store()?.write(offset, data),
-            Action::Activate { len, crc, trust: None } => self.store()?.activate(len, crc),
-            Action::Activate { len, crc, trust: Some(next) } => {
+            Action::Activate {
+                len,
+                crc,
+                trust: None,
+            } => self.store()?.activate(len, crc),
+            Action::Activate {
+                len,
+                crc,
+                trust: Some(next),
+            } => {
                 let (Some(store), Some(ts)) = (self.store.as_mut(), self.trust.as_mut()) else {
                     return Err(StoreError::Flash);
                 };
-                store.activate_with(len, crc, |flash| ts.save(flash, &Persisted { trust: next, control }))
+                store.activate_with(len, crc, |flash| {
+                    ts.save(
+                        flash,
+                        &Persisted {
+                            trust: next,
+                            control,
+                        },
+                    )
+                })
             }
             Action::Claim { trust } => {
                 let (Some(store), Some(ts)) = (self.store.as_mut(), self.trust.as_mut()) else {
@@ -515,7 +586,9 @@ impl<F: NorFlash + Durable> Service<F> {
                 ts.save(store.flash(), &Persisted { trust, control })
             }
             // Performed by `binding_store::perform` in `handle`.
-            Action::None | Action::Start | Action::Stop | Action::Bind { .. } | Action::Binding => return Ok(()),
+            Action::None | Action::Start | Action::Stop | Action::Bind { .. } | Action::Binding => {
+                return Ok(());
+            }
         }?;
         self.sync()
     }
@@ -541,15 +614,24 @@ impl<F: NorFlash + Durable> Service<F> {
             Action::Activate { len, trust, .. } => {
                 notes.push(Note::Installed { len });
                 if let Some(TrustState::Claimed { min_version, .. }) = trust {
-                    notes.push(Note::SignedAccepted { min_version: min_version.0 });
+                    notes.push(Note::SignedAccepted {
+                        min_version: min_version.0,
+                    });
                 }
                 if self.state.status() == PayloadStatus::Running {
                     notes.push(Note::ReplacesRunning);
                 }
             }
-            Action::Claim { trust: TrustState::Claimed { key, .. } } => {
+            Action::Claim {
+                trust: TrustState::Claimed { key, .. },
+            } => {
                 notes.push(Note::Pinned {
-                    prefix: [key.as_bytes()[0], key.as_bytes()[1], key.as_bytes()[2], key.as_bytes()[3]],
+                    prefix: [
+                        key.as_bytes()[0],
+                        key.as_bytes()[1],
+                        key.as_bytes()[2],
+                        key.as_bytes()[3],
+                    ],
                 });
             }
             _ => {}

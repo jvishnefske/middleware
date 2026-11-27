@@ -19,7 +19,7 @@
 //!   `timer_start`, `spi_transfer`, `uart_write`, and the ABI 4 route
 //!   starters `route_source`, `route_sink`) exports `on_irq`, without which
 //!   its interrupts, DMA completions and route events could never be
-//!   delivered.
+//!   delivered. The ABI 7 LED-strip imports raise no events.
 //!
 //! Other exports (e.g. `__data_end` from rustc) are allowed and listed in the
 //! [`Report`]. [`load`] accepts `.wasm` bytes or WAT text. The `abi-check`
@@ -43,7 +43,7 @@ pub struct Report {
     /// Page size of that memory in bytes: 65536, or 1 for a module linked
     /// with `--page-size=1`.
     pub memory_page_bytes: Option<u64>,
-    /// The channels the `mw.channels` section declares (ABI 7), in order.
+    /// The channels the `mw.channels` section declares (ABI 8), in order.
     pub channels: Vec<String>,
 }
 
@@ -222,7 +222,7 @@ pub fn check(wasm: &[u8]) -> Result<Report, Vec<String>> {
         }
     }
 
-    // ABI 7: a well-formed `mw.channels` section; inputs need on_message.
+    // ABI 8: a well-formed `mw.channels` section; inputs need on_message.
     use middleware::wasm_abi::channels::{Channels, Direction};
     match Channels::from_module(wasm) {
         Ok(c) => {
@@ -250,6 +250,16 @@ mod tests {
 
     fn run(wat: &str) -> Result<Report, Vec<String>> {
         check(&load(wat.as_bytes()).expect("wat"))
+    }
+
+    #[test]
+    fn abi10_manifest_import_has_its_signature() {
+        let ok = r#"(module (import "mw" "manifest" (func (param i32 i32) (result i32)))
+            (memory (export "memory") 1))"#;
+        assert!(run(ok).is_ok());
+        let bad = r#"(module (import "mw" "manifest" (func (param i32) (result i32)))
+            (memory (export "memory") 1))"#;
+        assert!(run(bad).is_err());
     }
 
     #[test]
@@ -351,7 +361,8 @@ mod tests {
     #[test]
     fn follows_the_import_table_including_abi3() {
         // Built from `IMPORTS`, so every entry added to the table (ABI 3
-        // PWM, ADC, I2C included) is accepted with its listed signature.
+        // PWM, ADC, I2C, ABI 4 routes and ABI 7 LED strips included) is
+        // accepted with its listed signature.
         let decls: String = IMPORTS
             .iter()
             .map(|i| {
@@ -371,6 +382,7 @@ mod tests {
         ))
         .expect("valid");
         assert_eq!(r.imports.len(), IMPORTS.len());
+        assert!(r.imports.iter().any(|i| i == "ledstrip_write"));
         // ABI 3 imports raise no events, so they need no on_irq.
         let r = run(r#"(module
             (import "mw" "pwm_set" (func (param i32 i32 i32) (result i32)))
@@ -412,6 +424,27 @@ mod tests {
             (memory (export "memory") 1))"#)
         .expect_err("wrong arity");
         assert_eq!(errs.len(), 1, "{errs:?}");
+    }
+
+    #[test]
+    fn ledstrip_imports_need_no_on_irq() {
+        // ABI 7 strips are written synchronously and raise no events.
+        let r = run(r#"(module
+            (import "mw" "ledstrip_open" (func (param i32 i32) (result i32)))
+            (import "mw" "ledstrip_write" (func (param i32 i32 i32) (result i32)))
+            (import "mw" "ledstrip_close" (func (param i32) (result i32)))
+            (memory (export "memory") 1))"#)
+        .expect("valid");
+        assert_eq!(
+            r.imports,
+            ["ledstrip_open", "ledstrip_write", "ledstrip_close"]
+        );
+        let errs = run(r#"(module
+            (import "mw" "ledstrip_write" (func (param i32 i32) (result i32)))
+            (import "mw" "ledstrip_close" (func (param i32)))
+            (memory (export "memory") 1))"#)
+        .expect_err("wrong signatures");
+        assert_eq!(errs.len(), 2, "{errs:?}");
     }
 
     #[test]

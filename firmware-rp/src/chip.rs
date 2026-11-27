@@ -77,6 +77,7 @@
 use crate::layout::{self, FlashMap};
 use board_pins::rp::SpiBlock;
 use board_pins::{AdcError, PinError, PinMap, boards};
+use middleware::loader::{BOARD_RUNTIME, BoardInfo};
 use middleware::wasm_abi::AbiError;
 
 pub use board_pins::Direction;
@@ -140,6 +141,18 @@ pub const RP2040: Profile = Profile {
     gpio_count: 30,
     pins: boards::PICO,
     reserved_spi: None,
+};
+
+/// Raspberry Pi Pico with the payload runtime (`rp2040` with `wasm-micro`;
+/// wasmi does not build for it). Of its 264 KiB of SRAM, 160 KiB are heap:
+/// one page of linear memory, an image of up to 32 KiB (the runtime keeps
+/// a copy while the payload runs) and the interpreter reserve.
+pub const RP2040_RUNTIME: Profile = Profile {
+    runtime: true,
+    heap: 160 * 1024,
+    max_memory_bytes: WASM_PAGE,
+    max_image: 32 * 1024,
+    ..RP2040
 };
 
 /// Raspberry Pi Pico 2.
@@ -220,6 +233,29 @@ impl Profile {
         self.reserved_spi
     }
 
+    /// The `sys/board` description (ABI `abi_version`): the board's pin map
+    /// and the image limits. The RP firmware has no console UART (its console
+    /// is USB CDC) and no PWM, so `uart_tx`/`uart_rx` are 0 and `pwm_max_bits`
+    /// is 0 with no `pwm_pins`; `strapping` is empty (the RP2350 has no
+    /// strapping pins).
+    pub fn board_info(&self, abi_version: u16) -> BoardInfo<'static> {
+        BoardInfo {
+            abi_version,
+            max_image: self.max_image,
+            max_memory: self.max_memory_bytes,
+            gpio: self.pins.gpio_mask(),
+            reserved: self.pins.reserved_mask(),
+            input_only: self.pins.input_only_mask(),
+            strapping: 0,
+            adc: self.pins.adc_mask(),
+            pwm_max_bits: 0,
+            flags: if self.runtime { BOARD_RUNTIME } else { 0 },
+            uart_tx: 0,
+            uart_rx: 0,
+            pwm_pins: &[],
+        }
+    }
+
     /// Whether a payload may use `pin` as `dir`: `InvalidArgument` if the
     /// chip has no such pin, `Unsupported` if the board reserves it or it
     /// is input only and `dir` is `Output`.
@@ -273,6 +309,24 @@ mod tests {
     use super::*;
     use esp_base::image::Region as Slots;
 
+    /// `sys/board` (S8) for the Pico 2: GPIO 0–29, the Pico's reserved and
+    /// input-only pins, ADC 26–28, the runtime flag, and it round-trips.
+    #[test]
+    fn board_info_describes_the_pico_2() {
+        let b = RP2350.board_info(10);
+        assert_eq!(b.abi_version, 10);
+        assert_eq!(b.gpio, (1u64 << 30) - 1);
+        assert_eq!(b.reserved, (1 << 23) | (0b111 << 26) | (1 << 29));
+        assert_eq!(b.input_only, 1 << 24);
+        assert_eq!(b.adc, 0b111 << 26);
+        assert_eq!(b.flags, BOARD_RUNTIME);
+        assert_eq!((b.uart_tx, b.uart_rx, b.pwm_max_bits), (0, 0, 0));
+        let mut buf = [0u8; middleware::loader::BOARD_INFO_MAX];
+        let n = b.encode(&mut buf).unwrap();
+        assert_eq!(BoardInfo::decode(&buf[..n]), Some(b));
+        assert_eq!(RP2040.board_info(10).flags, 0);
+    }
+
     /// MF3: the manifest's buses are the pin map's, and it lists no
     /// source `RpDevice` lacks (it keeps the default `route_samples`).
     #[test]
@@ -296,13 +350,25 @@ mod tests {
     #[test]
     fn v8_pins_follow_the_pico_board_map() {
         for p in [RP2040, RP2350] {
-            assert_eq!(p.check_pin(30, Direction::Input), Err(AbiError::InvalidArgument));
-            assert_eq!(p.check_pin(255, Direction::Output), Err(AbiError::InvalidArgument));
+            assert_eq!(
+                p.check_pin(30, Direction::Input),
+                Err(AbiError::InvalidArgument)
+            );
+            assert_eq!(
+                p.check_pin(255, Direction::Output),
+                Err(AbiError::InvalidArgument)
+            );
             for reserved in [23, 26, 27, 28, 29] {
-                assert_eq!(p.check_pin(reserved, Direction::Input), Err(AbiError::Unsupported));
+                assert_eq!(
+                    p.check_pin(reserved, Direction::Input),
+                    Err(AbiError::Unsupported)
+                );
             }
             assert_eq!(p.check_pin(24, Direction::Input), Ok(()));
-            assert_eq!(p.check_pin(24, Direction::Output), Err(AbiError::Unsupported));
+            assert_eq!(
+                p.check_pin(24, Direction::Output),
+                Err(AbiError::Unsupported)
+            );
             for ok in [0, 8, 15, 22, 25] {
                 assert_eq!(p.check_pin(ok, Direction::Output), Ok(()));
             }
@@ -313,7 +379,12 @@ mod tests {
     #[test]
     fn gpio_count_matches_the_pin_map() {
         for p in [RP2040, RP2350] {
-            assert_eq!(usize::from(p.gpio_count), p.pins().gpios().count(), "{}", p.name);
+            assert_eq!(
+                usize::from(p.gpio_count),
+                p.pins().gpios().count(),
+                "{}",
+                p.name
+            );
             assert!(p.pins().gpios().all(|g| g < p.gpio_count), "{}", p.name);
         }
     }
@@ -437,15 +508,24 @@ mod tests {
 
     #[test]
     fn v7_heap_plans_fit_and_images_fit_a_slot() {
-        for p in [RP2040, RP2350] {
+        for p in [RP2040, RP2040_RUNTIME, RP2350] {
             assert!(p.plan_fits(), "{}", p.name);
-            assert!(p.max_image <= Slots::new(p.flash.payload.size).capacity(), "{}", p.name);
+            assert!(
+                p.max_image <= Slots::new(p.flash.payload.size).capacity(),
+                "{}",
+                p.name
+            );
         }
         // The RP2040 runs no payloads and so has no heap.
         assert_eq!((RP2040.runtime, RP2040.heap), (false, 0));
+        // With the runtime it keeps 104 KiB for statics and stack.
+        assert_eq!(RP2040_RUNTIME.sram_outside_heap(), 104 * 1024);
         // The RP2350 keeps at least 128 KiB of SRAM for statics and stack.
         assert!(RP2350.sram_outside_heap() >= 128 * 1024);
-        let broken = Profile { heap: 100 * 1024, ..RP2350 };
+        let broken = Profile {
+            heap: 100 * 1024,
+            ..RP2350
+        };
         assert!(!broken.plan_fits());
         assert!(!Profile { heap: 4, ..RP2040 }.plan_fits());
     }

@@ -197,7 +197,7 @@ impl Groups {
     pub const SERVE: Groups = Groups(1 << 10);
     /// `route_bridge` (ABI 6; [`Caps::BRIDGE`]).
     pub const BRIDGE: Groups = Groups(1 << 11);
-    /// `channel_open`, `channel_publish` with bindings (ABI 7).
+    /// `channel_open`, `channel_publish` with bindings (ABI 8).
     pub const CHANNELS: Groups = Groups(1 << 12);
 
     /// Every named group with its name, lowest bit first.
@@ -466,7 +466,7 @@ pub struct Limits {
     pub routes: u8,
     /// Subscriptions a payload may hold.
     pub subscriptions: u8,
-    /// Channels a payload may declare (ABI 7; 0 before).
+    /// Channels a payload may declare (ABI 8; 0 before).
     pub channels: u8,
     /// Largest message, bytes.
     pub max_message: u16,

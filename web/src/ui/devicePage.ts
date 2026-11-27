@@ -235,7 +235,7 @@ export function devicePage(app: App): HTMLElement {
       await trust.refresh();
     }
   });
-  // ---- channel binding of the chosen payload (ABI 7)
+  // ---- channel binding of the chosen payload (ABI 8)
   const binding = bindingPanel(proto, { client: () => client, key: () => trust.key(), payload: payloadBytes });
 
   // ---- plant units bound to this board

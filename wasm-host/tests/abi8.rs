@@ -1,28 +1,33 @@
-//! End-to-end tests of ABI 8 machine channels with a WAT payload: its
-//! `mw.channels` section declares `x_limit` (a required digital input) and
-//! `motion` (a required segments output). `init` opens both (handles at 100
-//! and 104); `on_message` publishes the 17-byte segment kept at 200 on
-//! `motion` (result at 108). Bound to driver points, both are carried on
-//! the node-internal `drv/<point>` keys: the node delivers what its driver
-//! reads there and takes what the payload publishes there.
+//! End-to-end tests of ABI 8 channels with a WAT payload: its
+//! `mw.channels` section declares `audio` (an input of microphone level
+//! batches, required) and `level` (an optional output). `init` opens both
+//! and keeps the handles (at 100 and 104); `on_message` republishes on
+//! `level`. The binding decides what `audio` is: a local source the
+//! runtime starts through the device, or a key. Unbound, mismatched and
+//! refused bindings fail the load naming the channel; an ABI 7 host does
+//! not know the imports.
 
 use middleware::Key;
-use middleware::loader::binding::{Binding, Target, is_internal_key};
+use middleware::loader::binding::{Binding, Target};
 use middleware::loader::trust::Version;
+use middleware::stream::samples::{SampleFormat, SensorKind};
 use middleware::wasm_abi::channels::{
-    Channel, DataKind, Direction, OUTPUT_BASE, SECTION, encode, encoded_len,
+    Channel, Direction, OUTPUT_BASE, SECTION, encode, encoded_len,
 };
-use middleware::wasm_abi::machine::{Digital, Segment};
-use middleware::wasm_abi::{ABI_VERSION, imports_in};
+use middleware::wasm_abi::import_in;
+use middleware::wasm_abi::route::{AudioMode, ImuConfig, MicConfig, RouteSource, SampleSource};
 use wasm_host::channels::BindError;
+use wasm_host::fixed::text;
 use wasm_host::{AbiError, Device, Limits, LoadError, Payload, Pull};
 
 #[derive(Default)]
-struct Node {
+struct Board {
+    routes: Vec<(SampleSource, String)>,
     published: Vec<(String, Vec<u8>)>,
+    refuse: bool,
 }
 
-impl Device for Node {
+impl Device for Board {
     fn log(&mut self, _: &str) {}
     fn publish(&mut self, key: Key<'_>, data: &[u8]) -> Result<(), AbiError> {
         self.published
@@ -44,128 +49,268 @@ impl Device for Node {
     fn gpio_read(&mut self, _: u8) -> Result<bool, AbiError> {
         Ok(false)
     }
+    fn route_samples(&mut self, source: SampleSource, key: Key<'_>) -> Result<u8, AbiError> {
+        if self.refuse {
+            return Err(AbiError::InvalidArgument);
+        }
+        self.routes.push((source, key.as_str().to_string()));
+        Ok(self.routes.len() as u8 - 1)
+    }
 }
 
 const DECLS: &[Channel<'static>] = &[
-    Channel::machine("x_limit", Direction::In, DataKind::Digital, true),
-    Channel::machine("motion", Direction::Out, DataKind::Segments, true),
+    Channel::samples(
+        "audio",
+        Direction::In,
+        Some(SensorKind::Microphone),
+        8_000,
+        48_000,
+        true,
+    )
+    .with_formats(1 << SampleFormat::Levels as u8),
+    Channel::bytes("level", Direction::Out, false),
 ];
 const LEN: usize = encoded_len(DECLS);
 static SECTION_BYTES: [u8; LEN] = encode::<LEN>(DECLS);
 
-const SEGMENT: Segment = Segment {
-    seq: 1,
-    x_um: -2_000,
-    z_um: -10_000,
-    feed: 800,
-    flags: 0,
-};
-
-fn wat_bytes(b: &[u8]) -> String {
-    b.iter().map(|x| format!("\\{x:02x}")).collect()
-}
-
-fn module(section: &[u8]) -> Vec<u8> {
-    let mut wasm = wat::parse_str(format!(
+/// The payload, with `section` as its `mw.channels` (none: no section).
+fn module(section: Option<&[u8]>) -> Vec<u8> {
+    let mut wasm = wat::parse_str(
         r#"(module
   (import "mw" "channel_open" (func $open (param i32 i32) (result i32)))
   (import "mw" "channel_publish" (func $pub (param i32 i32 i32) (result i32)))
   (memory (export "memory") 1)
-  (data (i32.const 32) "x_limit")
-  (data (i32.const 48) "motion")
-  (data (i32.const 200) "{seg}")
+  (data (i32.const 32) "audio")
+  (data (i32.const 48) "level")
   (func (export "init")
-    (i32.store (i32.const 100) (call $open (i32.const 32) (i32.const 7)))
-    (i32.store (i32.const 104) (call $open (i32.const 48) (i32.const 6))))
+    (i32.store (i32.const 100) (call $open (i32.const 32) (i32.const 5)))
+    (i32.store (i32.const 104) (call $open (i32.const 48) (i32.const 5))))
   (func (export "mw_alloc") (param i32) (result i32) (i32.const 1024))
   (func (export "on_message") (param $slot i32) (param $p i32) (param $n i32)
-    (i32.store (i32.const 108) (call $pub (i32.load (i32.const 104)) (i32.const 200) (i32.const 17)))))"#,
-        seg = wat_bytes(&SEGMENT.encode())
-    ))
+    (i32.store (i32.const 108) (call $pub (i32.load (i32.const 104)) (local.get $p) (local.get $n)))))"#,
+    )
     .expect("WAT");
-    let mut s = vec![SECTION.len() as u8];
-    s.extend_from_slice(SECTION.as_bytes());
-    s.extend_from_slice(section);
-    wasm.push(0);
-    wasm.push(s.len() as u8);
-    wasm.extend_from_slice(&s);
+    if let Some(body) = section {
+        let mut s = vec![SECTION.len() as u8];
+        s.extend_from_slice(SECTION.as_bytes());
+        s.extend_from_slice(body);
+        wasm.push(0);
+        // LEB128 of the section length (fits two bytes).
+        let n = s.len();
+        if n < 128 {
+            wasm.push(n as u8);
+        } else {
+            wasm.extend_from_slice(&[(n as u8 & 0x7f) | 0x80, (n >> 7) as u8]);
+        }
+        wasm.extend_from_slice(&s);
+    }
     wasm
 }
 
-fn load(binding: Option<&Binding<'_>>) -> Result<Payload<Node>, LoadError> {
-    let c = wasm_host::Compiled::new(&module(&SECTION_BYTES), Limits::default())?;
-    Payload::instantiate_bound(c, Node::default(), binding)
+fn levels(rate: u16) -> RouteSource {
+    RouteSource::Samples(SampleSource::Microphone(
+        MicConfig::new(rate, 10, AudioMode::Levels, 10, 160).unwrap(),
+    ))
 }
 
-fn i32_at(p: &Payload<Node>, at: usize) -> i32 {
+fn load(board: Board, binding: Option<&Binding<'_>>) -> Result<Payload<Board>, LoadError> {
+    let c = wasm_host::Compiled::new(&module(Some(&SECTION_BYTES)), Limits::default())?;
+    assert_eq!(c.channels().len(), 2);
+    Payload::instantiate_bound(c, board, binding)
+}
+
+fn i32_at(p: &Payload<Board>, at: usize) -> i32 {
     i32::from_le_bytes(p.memory()[at..at + 4].try_into().unwrap())
 }
 
-fn drivers<'a>(limit: &'a str, motion: &'a str) -> Binding<'a> {
+fn bound<'a>(entries: &[(&'a str, Target<'a>)]) -> Binding<'a> {
     let mut b = Binding::new([0; 32], Version(1));
-    b.bind("x_limit", Target::Driver(limit)).unwrap();
-    b.bind("motion", Target::Driver(motion)).unwrap();
+    for (n, t) in entries {
+        b.bind(n, *t).unwrap();
+    }
     b
 }
 
 #[test]
-fn mc4_driver_points_are_carried_on_their_internal_keys() {
-    let b = drivers("x_limit_min", "motion");
-    let mut p = load(Some(&b)).unwrap();
-    assert_eq!(p.subscriptions().collect::<Vec<_>>(), ["drv/x_limit_min"]);
+fn bd4_a_local_source_starts_on_the_internal_key_before_init() {
+    let b = bound(&[
+        ("audio", Target::Local(levels(16_000))),
+        ("level", Target::Key(Key::from_static("lab/level"))),
+    ]);
+    let mut p = load(Board::default(), Some(&b)).unwrap();
+    let SampleSource::Microphone(cfg) = p.device().routes[0].0 else {
+        panic!()
+    };
+    assert_eq!(
+        (cfg.rate_hz, p.device().routes[0].1.as_str()),
+        (16_000, "ch/audio")
+    );
+    assert_eq!(p.subscriptions().collect::<Vec<_>>(), ["ch/audio"]);
+    // `channel_open` gave the slot and the output handle.
     assert_eq!((i32_at(&p, 100), i32_at(&p, 104)), (0, OUTPUT_BASE + 1));
-    // The driver reads the switch; the payload answers with a segment on
-    // the motion point's key.
-    let made = Digital { on: true, at_us: 5 }.encode();
-    assert!(
-        p.deliver(Key::from_static("drv/x_limit_min"), &made)
-            .unwrap()
-    );
+    assert!(p.deliver(Key::from_static("ch/audio"), b"batch").unwrap());
     assert_eq!(i32_at(&p, 108), 0);
-    let (key, data) = &p.device().published[0];
-    assert_eq!(key, "drv/motion");
-    assert!(
-        is_internal_key(Key::new(key).unwrap()),
-        "never sent on a link"
+    assert_eq!(
+        p.device().published,
+        [("lab/level".to_string(), b"batch".to_vec())]
     );
-    assert_eq!(Segment::decode(data), Some(SEGMENT));
 }
 
 #[test]
-fn mc4_a_key_still_binds_a_machine_channel() {
-    // For a model run against a simulator elsewhere on the bus.
-    let mut b = Binding::new([0; 32], Version(1));
-    b.bind("x_limit", Target::Key(Key::from_static("sim/x_limit")))
-        .unwrap();
-    b.bind("motion", Target::Key(Key::from_static("sim/motion")))
-        .unwrap();
-    let mut p = load(Some(&b)).unwrap();
-    assert!(p.deliver(Key::from_static("sim/x_limit"), &[0; 9]).unwrap());
-    assert_eq!(p.device().published[0].0, "sim/motion");
+fn bd4_a_key_target_subscribes_and_an_unbound_optional_output_is_unsupported() {
+    let b = bound(&[("audio", Target::Key(Key::from_static("mic/level")))]);
+    let mut p = load(Board::default(), Some(&b)).unwrap();
+    assert!(p.device().routes.is_empty());
+    assert_eq!(p.subscriptions().collect::<Vec<_>>(), ["mic/level"]);
+    assert_eq!(i32_at(&p, 104), AbiError::Unsupported.code());
+    assert!(p.deliver(Key::from_static("mic/level"), b"x").unwrap());
+    // Publishing on the failed handle is refused, nothing published.
+    assert_eq!(i32_at(&p, 108), AbiError::InvalidArgument.code());
+    assert!(p.device().published.is_empty());
 }
 
 #[test]
-fn mc4_unbound_machine_channels_fail_the_load() {
-    match load(None) {
-        Err(LoadError::Bind(e)) => assert_eq!(e, BindError::Unbound("x_limit".into())),
+fn bd4_bad_bindings_fail_the_load_naming_the_channel() {
+    let bind_err = |b: Option<&Binding<'_>>, board| match load(board, b) {
+        Err(LoadError::Bind(e)) => e,
         Err(e) => panic!("{e}"),
         Ok(_) => panic!("loaded"),
+    };
+    assert_eq!(
+        bind_err(None, Board::default()),
+        BindError::Unbound(text("audio"))
+    );
+    let imu = RouteSource::Samples(SampleSource::Imu(
+        ImuConfig::new(100, 2, false, 10).unwrap(),
+    ));
+    assert_eq!(
+        bind_err(
+            Some(&bound(&[("audio", Target::Local(imu))])),
+            Board::default()
+        ),
+        BindError::Mismatch(text("audio"))
+    );
+    let refusing = Board {
+        refuse: true,
+        ..Board::default()
+    };
+    assert_eq!(
+        bind_err(
+            Some(&bound(&[("audio", Target::Local(levels(16_000)))])),
+            refusing
+        ),
+        BindError::Route(text("audio"), AbiError::InvalidArgument)
+    );
+    let e = LoadError::Bind(BindError::Unbound(text("audio")));
+    assert_eq!(
+        e.to_string(),
+        "binding: channel audio is required and not bound"
+    );
+}
+
+#[test]
+fn ch3_a_malformed_section_is_refused_and_modules_without_one_ignore_bindings() {
+    let mut bad = SECTION_BYTES.to_vec();
+    bad.push(0);
+    let e = wasm_host::Compiled::new(&module(Some(&bad)), Limits::default()).err();
+    assert!(matches!(e, Some(LoadError::Channels(_))));
+    let c = wasm_host::Compiled::new(&module(None), Limits::default()).unwrap();
+    assert!(c.channels().is_empty());
+    let b = bound(&[("audio", Target::Local(levels(16_000)))]);
+    let mut p = Payload::instantiate_bound(c, Board::default(), Some(&b)).unwrap();
+    // No declaration: the names are not channels.
+    assert!(p.device().routes.is_empty());
+    assert_eq!(i32_at(&p, 100), AbiError::InvalidArgument.code());
+}
+
+#[test]
+fn ch2_an_abi7_host_does_not_know_the_channel_imports() {
+    for name in ["channel_open", "channel_publish"] {
+        assert!(import_in(7, name).is_none());
+        assert!(import_in(8, name).is_some());
     }
 }
 
 #[test]
-fn mc4_an_unknown_kind_is_refused_at_compile() {
-    // Kind 7 is past ABI 8, as kind 3 was past ABI 7: the section is refused.
-    let mut bad = SECTION_BYTES.to_vec();
-    bad[2 + 1 + "x_limit".len() + 1] = 7;
-    assert!(matches!(
-        wasm_host::Compiled::new(&module(&bad), Limits::default()).err(),
-        Some(LoadError::Channels(_))
-    ));
+fn pr3_a_remote_channel_takes_its_node_only() {
+    use middleware::SenderId;
+    let node = SenderId([7; 8]);
+    let b = bound(&[
+        (
+            "audio",
+            Target::Remote {
+                node,
+                key: Key::from_static("mic/level"),
+            },
+        ),
+        (
+            "level",
+            Target::Remote {
+                node,
+                key: Key::from_static("lab/level"),
+            },
+        ),
+    ]);
+    let mut p = load(Board::default(), Some(&b)).unwrap();
+    let k = Key::from_static("mic/level");
+    assert!(!p.deliver(k, b"x").unwrap(), "an unknown sender");
+    assert!(
+        !p.deliver_from(k, b"x", Some(SenderId([8; 8]))).unwrap(),
+        "another node"
+    );
+    assert!(p.device().published.is_empty());
+    assert!(p.deliver_from(k, b"ok", Some(node)).unwrap());
+    // The output publishes on its key, normally.
+    assert_eq!(
+        p.device().published,
+        [("lab/level".to_string(), b"ok".to_vec())]
+    );
 }
 
 #[test]
-fn mc4_abi8_adds_no_imports() {
-    assert_eq!(ABI_VERSION, 8);
-    assert_eq!(imports_in(8), imports_in(7));
+fn ad2_an_adapted_channel_gets_the_adapters_output() {
+    use middleware::loader::binding::{Adapter, Endpoint};
+    use middleware::stream::samples::{self, BatchHeader, SampleFormat, SensorKind};
+    let b = bound(&[
+        (
+            "audio",
+            Target::Adapted {
+                inner: Endpoint::Key(Key::from_static("mic/pcm")),
+                adapter: Adapter::PcmToLevels { block: 160 },
+            },
+        ),
+        ("level", Target::Key(Key::from_static("lab/level"))),
+    ]);
+    let mut p = load(Board::default(), Some(&b)).unwrap();
+    let batch = |first: u64, n: u16| {
+        let h = BatchHeader {
+            kind: SensorKind::Microphone,
+            format: SampleFormat::I16,
+            channels: 1,
+            rate_hz: 16_000,
+            first_index: first,
+            timestamp_us: 0,
+            count: n,
+            range: 0,
+            scale: 0,
+        };
+        let mut out = [0u8; samples::MAX_BATCH];
+        let len = samples::encode_i16(&h, &vec![1000i16; usize::from(n)], &mut out).unwrap();
+        out[..len].to_vec()
+    };
+    let k = Key::from_static("mic/pcm");
+    // 120 samples: no block yet, nothing delivered.
+    assert!(!p.deliver(k, &batch(0, 120)).unwrap());
+    // 120 more complete block 0: one level unit reaches the payload.
+    assert!(p.deliver(k, &batch(120, 120)).unwrap());
+    let (key, data) = &p.device().published[0];
+    assert_eq!(key, "lab/level");
+    let got = samples::decode(data).unwrap();
+    assert_eq!(
+        (got.header.format, got.header.first_index, got.header.count),
+        (SampleFormat::Levels, 0, 1)
+    );
+    assert_eq!(got.levels().next(), Some((1000, 1000)));
+    // Garbage is refused by the adapter, not delivered.
+    assert!(!p.deliver(k, b"junk").unwrap());
 }

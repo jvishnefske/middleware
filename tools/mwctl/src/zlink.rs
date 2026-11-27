@@ -156,7 +156,9 @@ impl ZenohLink {
             .build()
             .map_err(Error::Io)?;
         let config = match (route, tls) {
-            (Route::Connect(e), None) => SessionConfig::new().connect(e.clone()),
+            // A client: through a router (Zenoh 1.10 does not relay between
+            // two peers of one router), and still fine to a node's listener.
+            (Route::Connect(e), None) => SessionConfig::new().client().connect(e.clone()),
             (Route::Connect(e), Some(files)) => {
                 SessionConfig::new().client().connect(e.clone()).tls(files)
             }

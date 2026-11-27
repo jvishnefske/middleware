@@ -57,7 +57,7 @@ use mw_gateway::io::{ChannelIo, pair};
 use mw_gateway::shell::ShellOptions;
 use mw_gateway::state::ControlStore;
 use mw_gateway::{Gateway, SysForward};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use wasm_host::Limits;
 
 use crate::controller::Controller;
@@ -105,12 +105,15 @@ enum Inbound {
 /// The next frame on `link`, copied out (cancel safe).
 async fn recv(link: &mut Link, buf: &mut [u8]) -> Result<Inbound, ()> {
     match link.next_frame(buf).await {
-        Ok(Frame::Request { id, key, payload }) => {
-            Ok(Inbound::Request { id, key: key.as_str().to_owned(), body: payload.to_vec() })
-        }
-        Ok(Frame::Publish { key, payload }) => {
-            Ok(Inbound::Publish { key: key.as_str().to_owned(), body: payload.to_vec() })
-        }
+        Ok(Frame::Request { id, key, payload }) => Ok(Inbound::Request {
+            id,
+            key: key.as_str().to_owned(),
+            body: payload.to_vec(),
+        }),
+        Ok(Frame::Publish { key, payload }) => Ok(Inbound::Publish {
+            key: key.as_str().to_owned(),
+            body: payload.to_vec(),
+        }),
         Ok(Frame::Response { .. }) => Ok(Inbound::Other),
         Err(_) => Err(()),
     }
@@ -126,7 +129,10 @@ async fn recv_opt(link: Option<&mut Link>, buf: &mut [u8]) -> Result<Inbound, ()
 
 /// Sends `frame`, bounded by [`SEND_TIMEOUT`]; `false` on failure.
 async fn send(link: &mut Link, frame: &Frame<'_>) -> bool {
-    matches!(tokio::time::timeout(SEND_TIMEOUT, link.send(frame)).await, Ok(Ok(())))
+    matches!(
+        tokio::time::timeout(SEND_TIMEOUT, link.send(frame)).await,
+        Ok(Ok(()))
+    )
 }
 
 struct Links {
@@ -152,7 +158,10 @@ impl Links {
             if key == keys::LOG {
                 tracing::info!(target: "mw_posix_node::device", "{}", String::from_utf8_lossy(&o.payload));
             }
-            let frame = Frame::Publish { key, payload: &o.payload };
+            let frame = Frame::Publish {
+                key,
+                payload: &o.payload,
+            };
             let ok = send(&mut self.gateway, &frame).await;
             self.count(ok);
             if let Some(l) = self.local.as_mut() {
@@ -160,6 +169,38 @@ impl Links {
                 self.count(ok);
             }
         }
+    }
+}
+
+/// A request made on the controller directly, not through a serial link and
+/// its 1 KiB frame (`MAX_RAW_FRAME`): a certificate chain does not fit one.
+/// It is a network request, under the same rules as one through the gateway.
+struct Direct {
+    key: String,
+    body: Vec<u8>,
+    reply: oneshot::Sender<Result<Vec<u8>, HandlerError>>,
+}
+
+/// The way in for [`Direct`] requests (from the node's own Zenoh responders).
+#[derive(Debug, Clone)]
+pub struct DirectHandle(mpsc::Sender<Direct>);
+
+impl DirectHandle {
+    /// One network request to the device; `Unavailable` when the device
+    /// thread is gone or too busy to take it.
+    pub async fn request(&self, key: &str, body: Vec<u8>) -> Result<Vec<u8>, HandlerError> {
+        let (reply, answer) = oneshot::channel();
+        self.0
+            .try_send(Direct {
+                key: key.to_owned(),
+                body,
+                reply,
+            })
+            .map_err(|_| HandlerError::Unavailable)?;
+        tokio::time::timeout(Duration::from_secs(10), answer)
+            .await
+            .map_err(|_| HandlerError::DeadlineExceeded)?
+            .map_err(|_| HandlerError::Unavailable)?
     }
 }
 
@@ -176,6 +217,7 @@ enum Woke {
     Stop,
     Timer,
     Frame(Origin, Result<Inbound, ()>),
+    Direct(Option<Direct>),
 }
 
 /// The device thread's loop (module docs), until stopped or the gateway
@@ -184,7 +226,9 @@ async fn run<F: NorFlash + Durable, C: Clock + Clone + 'static>(
     ctl: &mut Controller<F, C>,
     links: &mut Links,
     stop: &mut watch::Receiver<bool>,
+    direct: &mut mpsc::Receiver<Direct>,
 ) -> Ended {
+    let mut direct_open = true;
     let mut gw_buf = vec![0u8; RECV_BUF_LEN];
     let mut local_buf = vec![0u8; RECV_BUF_LEN];
     let mut mesh_buf = vec![0u8; RECV_BUF_LEN];
@@ -194,7 +238,9 @@ async fn run<F: NorFlash + Durable, C: Clock + Clone + 'static>(
         if *stop.borrow() {
             return Ended::Stopped;
         }
-        let delay = ctl.next_wake_us().map(|at| Duration::from_micros(at.saturating_sub(ctl.clock().now_us())));
+        let delay = ctl
+            .next_wake_us()
+            .map(|at| Duration::from_micros(at.saturating_sub(ctl.clock().now_us())));
         let timer = async move {
             match delay {
                 Some(d) => tokio::time::sleep(d).await,
@@ -207,10 +253,23 @@ async fn run<F: NorFlash + Durable, C: Clock + Clone + 'static>(
             r = recv_opt(links.local.as_mut(), &mut local_buf) => Woke::Frame(Origin::Local, r),
             r = recv_opt(links.mesh.as_mut(), &mut mesh_buf) => Woke::Frame(Origin::Mesh, r),
             () = timer => Woke::Timer,
+            d = direct.recv(), if direct_open => Woke::Direct(d),
         };
         let (origin, inbound) = match woke {
             Woke::Stop => return Ended::Stopped,
             Woke::Timer => continue,
+            Woke::Direct(None) => {
+                direct_open = false;
+                continue;
+            }
+            Woke::Direct(Some(d)) => {
+                let result = match Key::new(&d.key) {
+                    Ok(k) => ctl.request_on(k, &d.body, &RequestMeta::NONE, true),
+                    Err(_) => Err(HandlerError::InvalidRequest),
+                };
+                let _ = d.reply.send(result);
+                continue;
+            }
             Woke::Frame(origin, Ok(m)) => (origin, m),
             Woke::Frame(Origin::Gateway, Err(())) => return Ended::GatewayClosed,
             Woke::Frame(Origin::Local, Err(())) => {
@@ -230,9 +289,20 @@ async fn run<F: NorFlash + Durable, C: Clock + Clone + 'static>(
                         Some((sender, body)) => ctl.mesh_request(k, sender, body),
                         None => Err(HandlerError::InvalidRequest),
                     },
-                    (Ok(k), Origin::Gateway | Origin::Local) => ctl.request(k, &body, &RequestMeta::NONE),
+                    // The gateway's link is the network; the local port is not
+                    // (`sys/os/*` and `sys/cert/*` need a signature only from
+                    // the network).
+                    (Ok(k), Origin::Gateway | Origin::Local) => ctl.request_on(
+                        k,
+                        &body,
+                        &RequestMeta::NONE,
+                        matches!(origin, Origin::Gateway),
+                    ),
                 };
-                let frame = Frame::Response { id, result: result.as_deref().map_err(|e| *e) };
+                let frame = Frame::Response {
+                    id,
+                    result: result.as_deref().map_err(|e| *e),
+                };
                 let link = match origin {
                     Origin::Gateway => Some(&mut links.gateway),
                     Origin::Local => links.local.as_mut(),
@@ -256,6 +326,7 @@ async fn run<F: NorFlash + Durable, C: Clock + Clone + 'static>(
 /// The running device thread.
 #[derive(Debug)]
 pub struct DeviceTask {
+    direct: DirectHandle,
     stop: watch::Sender<bool>,
     done: Option<oneshot::Receiver<DeviceReport>>,
     finished: Option<DeviceReport>,
@@ -269,51 +340,94 @@ pub fn spawn_device<F: NorFlash + Durable + Send + 'static>(
     device: DeviceParts<F>,
     gateway: ChannelIo,
 ) -> io::Result<DeviceTask> {
-    let DeviceParts { flash, facts, limits, local, mesh, shared_control, driver } = device;
+    let DeviceParts {
+        flash,
+        facts,
+        limits,
+        local,
+        mesh,
+        shared_control,
+        driver,
+        os,
+        certs,
+    } = device;
     let (stop, mut stopped) = watch::channel(false);
     let (report, done) = oneshot::channel();
-    let thread = std::thread::Builder::new().name("mw-posix-node-device".into()).spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build();
-        let rt = match runtime {
-            Ok(rt) => rt,
-            Err(e) => {
-                tracing::error!("mw-posix-node: device runtime: {e}");
-                let _ =
-                    report.send(DeviceReport { ended: None, status: None, dropped: 0, send_failed: 0, synced: false });
-                return;
-            }
-        };
-        let r = rt.block_on(async move {
-            let (mut ctl, boot) = Controller::open_with_driver(flash, facts, limits, SystemClock::start(), driver);
-            if let Some(store) = shared_control {
-                ctl.share_control(store);
-            }
-            let mut links = Links {
-                gateway: SerialLink::with_inbox(gateway),
-                local: local.map(SerialLink::with_inbox),
-                mesh: mesh.map(SerialLink::with_inbox),
-                send_failed: 0,
+    let (direct_tx, mut direct_rx) = mpsc::channel::<Direct>(8);
+    let thread = std::thread::Builder::new()
+        .name("mw-posix-node-device".into())
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build();
+            let rt = match runtime {
+                Ok(rt) => rt,
+                Err(e) => {
+                    tracing::error!("mw-posix-node: device runtime: {e}");
+                    let _ = report.send(DeviceReport {
+                        ended: None,
+                        status: None,
+                        dropped: 0,
+                        send_failed: 0,
+                        synced: false,
+                    });
+                    return;
+                }
             };
-            ctl.boot(&boot);
-            let ended = run(&mut ctl, &mut links, &mut stopped).await;
-            let synced = ctl.shutdown().is_ok();
-            if ended == Ended::Stopped {
-                links.broadcast(ctl.drain()).await;
-            }
-            DeviceReport {
-                ended: Some(ended),
-                status: Some(ctl.status()),
-                dropped: ctl.dropped(),
-                send_failed: links.send_failed,
-                synced,
-            }
-        });
-        let _ = report.send(r);
-    })?;
-    Ok(DeviceTask { stop, done: Some(done), finished: None, thread: Some(thread) })
+            let r = rt.block_on(async move {
+                let (mut ctl, boot) = Controller::open_with_driver(
+                    flash,
+                    facts,
+                    limits,
+                    SystemClock::start(),
+                    driver,
+                );
+                if let Some(store) = shared_control {
+                    ctl.share_control(store);
+                }
+                if let Some(os) = os {
+                    ctl.set_os(os);
+                }
+                if let Some(certs) = certs {
+                    ctl.set_certs(certs);
+                }
+                let mut links = Links {
+                    gateway: SerialLink::with_inbox(gateway),
+                    local: local.map(SerialLink::with_inbox),
+                    mesh: mesh.map(SerialLink::with_inbox),
+                    send_failed: 0,
+                };
+                ctl.boot(&boot);
+                let ended = run(&mut ctl, &mut links, &mut stopped, &mut direct_rx).await;
+                let synced = ctl.shutdown().is_ok();
+                if ended == Ended::Stopped {
+                    links.broadcast(ctl.drain()).await;
+                }
+                DeviceReport {
+                    ended: Some(ended),
+                    status: Some(ctl.status()),
+                    dropped: ctl.dropped(),
+                    send_failed: links.send_failed,
+                    synced,
+                }
+            });
+            let _ = report.send(r);
+        })?;
+    Ok(DeviceTask {
+        direct: DirectHandle(direct_tx),
+        stop,
+        done: Some(done),
+        finished: None,
+        thread: Some(thread),
+    })
 }
 
 impl DeviceTask {
+    /// The handle for requests made on the controller directly.
+    pub fn direct(&self) -> DirectHandle {
+        self.direct.clone()
+    }
+
     /// Completes when the thread has ended by itself (the gateway link
     /// closed). Await it at most once.
     pub async fn ended(&mut self) {
@@ -333,7 +447,13 @@ impl DeviceTask {
         if let Some(t) = self.thread.take() {
             let _ = tokio::task::spawn_blocking(move || t.join()).await;
         }
-        report.unwrap_or(DeviceReport { ended: None, status: None, dropped: 0, send_failed: 0, synced: false })
+        report.unwrap_or(DeviceReport {
+            ended: None,
+            status: None,
+            dropped: 0,
+            send_failed: 0,
+            synced: false,
+        })
     }
 }
 
@@ -393,6 +513,10 @@ pub struct DeviceParts<F> {
     pub shared_control: Option<ControlStore>,
     /// The control-module driver (`MW_POSIX_NODE_DRIVER`, [`crate::driver`]).
     pub driver: Box<dyn crate::driver::Driver>,
+    /// The Linux A/B root's update state (`MW_POSIX_NODE_OS_*`, [`crate::os`]).
+    pub os: Option<crate::os::OsUpdates>,
+    /// The board's own certificate store (`sys/cert/*`, [`crate::cert`]).
+    pub certs: Option<crate::cert::CertStore>,
 }
 
 /// The gateway half of a node, as `mw-gateway`'s own binary builds it:
@@ -419,15 +543,26 @@ pub async fn start<F: NorFlash + Durable + Send + 'static>(
     gateway: GatewayParts,
     session: ZenohTransport,
 ) -> Result<(PosixNode, SysForward), StartError> {
-    let GatewayParts { bridge, options, store } = gateway;
+    let GatewayParts {
+        bridge,
+        options,
+        store,
+    } = gateway;
     let (device_io, gateway_io) = pair();
-    let (gateway, sys) =
-        mw_gateway::start_with_store(gateway_io, session, bridge, options, store).await.map_err(StartError::Zenoh)?;
+    let (gateway, sys) = mw_gateway::start_with_store(gateway_io, session, bridge, options, store)
+        .await
+        .map_err(StartError::Zenoh)?;
     let device = spawn_device(device, device_io).map_err(StartError::Thread)?;
     Ok((PosixNode { device, gateway }, sys))
 }
 
 impl PosixNode {
+    /// The handle for requests made on the device's controller directly,
+    /// without the serial link's frame size (see [`DirectHandle`]).
+    pub fn direct(&self) -> DirectHandle {
+        self.device.direct()
+    }
+
     /// Completes when the device thread has ended by itself. Await it at
     /// most once.
     pub async fn device_ended(&mut self) {

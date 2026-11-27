@@ -8,7 +8,7 @@
 //! | `mic:<rate>:<mode>[:<gain>]`   | the microphone at `rate` Hz, `levels` (10 ms blocks, ten per message), `mulaw` or `pcm` (10 ms per message), gain in dB (0) |
 //! | `imu:<rate>[:<range>[:mag]]`   | the IMU at `rate` Hz, ±`range` g (2), with the magnetometer; about 100 ms per message |
 //! | `adapt:<adapter>:<target>`     | `target` through an adapter: `levels/<block>`, `mulaw`, `decimate/<factor>`, `magnitude` |
-//! | `driver:<point>`               | a control-module point of the node's drivers (ABI 8; the node lists them at `sys/manifest/cm`) |
+//! | `driver:<point>`               | a control-module point of the node's drivers (ABI 9; the node lists them at `sys/manifest/cm`) |
 
 use middleware::Key;
 use middleware::SenderId;

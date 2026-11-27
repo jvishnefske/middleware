@@ -48,15 +48,15 @@
 use core::fmt;
 
 use embedded_storage::nor_flash::NorFlash;
+use esp_base::binding_store::{self, BindingStore};
 use esp_base::dispatch::{Action, Context, Outcome, State, after_storage_failure, handle_request};
 use esp_base::image::Header;
 use esp_base::serve::{Route, ServedKeys, route_request, served_after};
-use esp_base::binding_store::{self, BindingStore};
 use esp_base::store::{PayloadStore, StoreError};
 use esp_base::trust_store::{Persisted, TrustStore};
 use heapless::Vec;
-use middleware::loader::trust::TrustState;
 use middleware::loader::manifest::{Groups, I2cBuses, Limits, Link, LinkKind, Manifest, SpiBuses};
+use middleware::loader::trust::TrustState;
 use middleware::loader::{PayloadStatus, keys};
 use middleware::transport::{HandlerError, Request};
 use middleware::{Key, SenderId};
@@ -124,8 +124,14 @@ pub const MANIFEST: Manifest = Manifest::new(middleware::wasm_abi::ABI_VERSION)
         min_hz: *middleware::wasm_abi::periph::I2C_FREQ_HZ.start() as u32,
         max_hz: *middleware::wasm_abi::periph::I2C_FREQ_HZ.end() as u32,
     })
-    .with_link(Link { id: 0, kind: LinkKind::USB })
-    .with_limits(Limits { routes: 0, ..Limits::ABI });
+    .with_link(Link {
+        id: 0,
+        kind: LinkKind::USB,
+    })
+    .with_limits(Limits {
+        routes: 0,
+        ..Limits::ABI
+    });
 
 /// [`MANIFEST`] for a build without the runtime.
 pub const MANIFEST_NO_RUNTIME: Manifest = MANIFEST.without_runtime();
@@ -286,13 +292,18 @@ impl<F: NorFlash, U: FwUpdate<F>> Service<F, U> {
             chip: facts.chip,
             firmware: facts.firmware,
             capacity: store.as_ref().map_or(0, PayloadStore::capacity),
-            // No esp-base chip profile: `sys/board` is `NotFound`.
+            // `sys/board` is answered by `Service::board_reply` instead.
             profile: None,
+            board: None,
             runtime: facts.runtime,
             rekey_window: false,
             staging: false,
             node: Some(facts.node),
-            manifest: Some(if facts.runtime { &MANIFEST } else { &MANIFEST_NO_RUNTIME }),
+            manifest: Some(if facts.runtime {
+                &MANIFEST
+            } else {
+                &MANIFEST_NO_RUNTIME
+            }),
         };
         let svc = Service {
             state,
@@ -403,16 +414,35 @@ impl<F: NorFlash, U: FwUpdate<F>> Service<F, U> {
         };
     }
 
+    /// `sys/board`: the board description of this chip's profile.
+    fn board_reply(&self, out: &mut [u8]) -> Result<usize, HandlerError> {
+        let profile = match self.ctx.chip {
+            "rp2350" => &crate::chip::RP2350,
+            "rp2040" => &crate::chip::RP2040,
+            _ => return Err(HandlerError::NotFound),
+        };
+        profile
+            .board_info(middleware::wasm_abi::ABI_VERSION)
+            .encode(out)
+            .ok_or(HandlerError::BufferTooSmall)
+    }
+
     /// Handles one request; a reply body is written into `out`.
     pub fn handle(&mut self, key: Key<'_>, body: &[u8], out: &mut [u8]) -> Handled {
         if fw_update::is_fw_key(key) {
             let ctx = FwContext {
                 node: self.ctx.node.unwrap_or(SenderId([0; 8])),
+                chip: self.ctx.chip,
                 trust: self.trust.as_ref().map(|_| self.state.trust()),
                 self_test: self.self_test(),
             };
             let flash = self.store.as_mut().map(PayloadStore::flash);
             return Handled::now(self.fw.handle(flash, &ctx, key, body, out));
+        }
+        if key.as_str() == keys::BOARD.as_str() {
+            // esp-base's dispatcher answers `sys/board` only from a chip
+            // profile of its own, so the RP base firmware answers it here.
+            return Handled::now(self.board_reply(out));
         }
         if self.trust.is_none() && loader_needs_trust(key) {
             return Handled::now(Err(HandlerError::Unavailable));
@@ -420,7 +450,9 @@ impl<F: NorFlash, U: FwUpdate<F>> Service<F, U> {
         let outcome = handle_request(self.state, &self.ctx, &Request::new(key, body), out);
         if matches!(outcome.action, Action::Bind { .. } | Action::Binding) {
             let done = match self.store.as_mut() {
-                Some(st) => binding_store::perform(self.binding.as_mut(), st.flash(), &outcome, out),
+                Some(st) => {
+                    binding_store::perform(self.binding.as_mut(), st.flash(), &outcome, out)
+                }
                 None => Some((outcome.state, Err(HandlerError::Unavailable))),
             };
             if let Some((next, reply)) = done {
@@ -496,7 +528,9 @@ impl<F: NorFlash, U: FwUpdate<F>> Service<F, U> {
                 ts.save(store.flash(), &Persisted { trust, control })
             }
             // Performed by `binding_store::perform` before this.
-            Action::None | Action::Start | Action::Stop | Action::Bind { .. } | Action::Binding => Ok(()),
+            Action::None | Action::Start | Action::Stop | Action::Bind { .. } | Action::Binding => {
+                Ok(())
+            }
         }
     }
 

@@ -1,4 +1,4 @@
-//! Level meter (ABI 7 channels): the loudest block of each microphone
+//! Level meter (ABI 8 channels): the loudest block of each microphone
 //! level batch, published on an output channel.
 //!
 //! The payload names no key and no route. It declares two channels:

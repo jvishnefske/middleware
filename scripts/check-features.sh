@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verifies feature isolation (design.md C1, F1-F3, K13, L11, L15, Y11, Q11,
-# CL3, FL4, MS5, RG19, PN9, D19, D26):
+# CL3, FL4, MS5, RG19, PN9, D19, D26, SB16):
 #   * the always-built pure core, including `discovery`, `dns::wire`,
 #     `zenoh_wire` and `fw_ota`, builds for thumbv6m-none-eabi with no
 #     features, and so do the `recipe-core` and `state-table` crates (Q11),
@@ -33,7 +33,8 @@
 #   * the MCU gateway `mw-gateway` and the robot app `mw-robot` (design.md
 #     RG19) are host only: no embedded set depends on them, the robot enables
 #     no embedded feature, and the gateway enables only the serial link
-#     codec (`serial`, the wire it speaks) beside its host features;
+#     codec (`serial`, the wire it speaks) and `trust` (the device's own
+#     signature check, for signed start/stop) beside its host features;
 #   * the Linux payload host `mw-posix-node` (design.md PN9) is host only: no
 #     embedded set depends on it, and of the embedded features it enables
 #     only what the device side needs (`serial`, the link it serves;
@@ -42,15 +43,20 @@
 #     `zenoh` and `mdns` (its announcement, D32);
 #   * the bridge framing `radio_bridge` is ungated (EG1), so the no-feature
 #     build below and mwctl's feature-free build both compile it.
+#   * the updates channel `mw-updates` (design.md UP9) is host only: no
+#     embedded set depends on it or on the WebSocket bridge's crates, and of
+#     the embedded features it enables only `trust` (it verifies release
+#     certs) beside `zenoh` and `zenoh-ws`; `zenoh-ws` is never implied by
+#     `zenoh`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 EMBEDDED_TARGET=thumbv6m-none-eabi
 RP2350_TARGET=thumbv8m.main-none-eabihf
 IMXRT_TARGET=thumbv7em-none-eabihf
-CLOUD_CRATES='^(zenoh|tonic|tokio|hyper|h2|mw-service|mw-gateway|mw-robot|mw-posix-node|tracing|tracing-subscriber|tracing-opentelemetry|opentelemetry|opentelemetry_sdk|opentelemetry-otlp|serde_norway) '
-EMBEDDED_FEATURES='ble|espnow|serial|trust|cam-fixtures|zenoh-lite|mdns-embassy'
-HOST_FEATURES='std|zenoh|grpc|istio|mdns|dns-sd|memory|fw-sim|udp'
+CLOUD_CRATES='^(zenoh|tonic|tokio|tokio-tungstenite|tokio-rustls|rustls|webpki-roots|hyper|h2|mw-service|mw-gateway|mw-robot|mw-posix-node|mw-updates|tracing|tracing-subscriber|tracing-opentelemetry|opentelemetry|opentelemetry_sdk|opentelemetry-otlp|serde_norway) '
+EMBEDDED_FEATURES='ble|espnow|serial|smbus|trust|cam-fixtures|zenoh-lite|mdns-embassy'
+HOST_FEATURES='std|zenoh|zenoh-otel|zenoh-ws|grpc|istio|mdns|dns-sd|memory|fw-sim|udp'
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
@@ -111,7 +117,7 @@ for m in announce origin socket error race node responder; do
         || fail "mod $m in src/mdns.rs is not gated on mdns-core"
 done
 
-for set in "ble" "ble,postcard" "postcard" "serial" "serial,ble,postcard" "espnow" "espnow,postcard" "espnow,cam-fixtures" "trust" "trust,serial" "zenoh-lite" "zenoh-lite,serial,trust" "mdns-core" "mdns-core,espnow" "mdns-core,mdns-embassy"; do
+for set in "ble" "ble,postcard" "postcard" "serial" "serial,ble,postcard" "espnow" "espnow,postcard" "espnow,cam-fixtures" "trust" "trust,serial" "zenoh-lite" "zenoh-lite,serial,trust" "smbus" "smbus,postcard" "mdns-core" "mdns-core,espnow" "mdns-core,mdns-embassy"; do
     echo "== F1: [$set] on $EMBEDDED_TARGET"
     cargo build --quiet --target "$EMBEDDED_TARGET" --no-default-features --features "$set"
     if deps --target "$EMBEDDED_TARGET" --no-default-features --features "$set" | grep -Eq "$CLOUD_CRATES"; then
@@ -150,11 +156,18 @@ done
 echo "== Y11: [fw-sim] on host"
 cargo build --quiet --no-default-features --features fw-sim
 
-for set in "zenoh" "grpc" "grpc,istio" "mdns" "dns-sd" "memory" "udp" "mdns,dns-sd" "zenoh,grpc,istio,prost,mdns,dns-sd"; do
+for set in "zenoh" "zenoh-otel" "grpc" "grpc,istio" "mdns" "dns-sd" "memory" "udp" "mdns,dns-sd" "zenoh,grpc,istio,prost,mdns,dns-sd"; do
     echo "== F2: [$set] on host"
     cargo build --quiet --no-default-features --features "$set"
     if features_of_self --no-default-features --features "$set" | grep -Eqx "$EMBEDDED_FEATURES"; then
         fail "[$set] enables an embedded feature ($EMBEDDED_FEATURES)"
+    fi
+done
+
+echo "== OT5: zenoh-otel is off unless asked for"
+for set in "zenoh" "zenoh,grpc,istio,prost,mdns,dns-sd,memory"; do
+    if deps --no-default-features --features "$set" | grep -q '^opentelemetry'; then
+        fail "[$set] pulls in OpenTelemetry without zenoh-otel"
     fi
 done
 
@@ -192,11 +205,11 @@ fi
 echo "== RG19: mw-gateway and mw-robot are host only"
 cargo build --quiet -p mw-gateway -p mw-robot
 gw_features="$(features_of_self -p mw-gateway | sort -u)"
-for want in zenoh serial; do
+for want in zenoh serial trust; do
     grep -qx "$want" <<<"$gw_features" || fail "mw-gateway does not enable middleware/$want"
 done
-if grep -Eqx 'ble|espnow|trust|cam-fixtures|zenoh-lite' <<<"$gw_features"; then
-    fail "mw-gateway enables an embedded feature other than serial"
+if grep -Eqx 'ble|espnow|cam-fixtures|zenoh-lite' <<<"$gw_features"; then
+    fail "mw-gateway enables an embedded feature other than serial and trust"
 fi
 robot_features="$(features_of_self -p mw-robot | sort -u)"
 if grep -Eqx "$EMBEDDED_FEATURES" <<<"$robot_features"; then
@@ -219,6 +232,23 @@ fi
 if cargo tree --edges normal --prefix none --format '{p}' -p middleware --target "$EMBEDDED_TARGET" --no-default-features \
         | grep -Eq '^mw-posix-node '; then
     fail "the embedded core depends on mw-posix-node"
+fi
+
+echo "== UP9: mw-updates is host only; zenoh-ws is opt-in"
+cargo build --quiet -p mw-updates
+up_features="$(features_of_self -p mw-updates | sort -u)"
+for want in zenoh zenoh-ws trust; do
+    grep -qx "$want" <<<"$up_features" || fail "mw-updates does not enable middleware/$want"
+done
+if grep -Eqx 'ble|espnow|serial|smbus|cam-fixtures|zenoh-lite' <<<"$up_features"; then
+    fail "mw-updates enables an embedded feature other than trust"
+fi
+if features_of_self -p middleware --features zenoh | grep -qx zenoh-ws; then
+    fail "zenoh implies zenoh-ws"
+fi
+if cargo tree --edges normal --prefix none --format '{p}' -p middleware --target "$EMBEDDED_TARGET" --no-default-features \
+        | grep -Eq '^mw-updates '; then
+    fail "the embedded core depends on mw-updates"
 fi
 
 echo "OK: feature isolation holds"

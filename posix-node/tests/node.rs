@@ -40,7 +40,8 @@ use mw_posix_node::config::gateway_state_dir;
 use mw_posix_node::service::CHIP;
 use mw_posix_node::shell::Ended;
 use mw_posix_node::{
-    DeviceParts, GatewayParts, PosixNode, control_floor, facts, limits, open_state_flash, start, wall_clock_ms,
+    DeviceParts, GatewayParts, PosixNode, control_floor, facts, limits, open_state_flash, start,
+    wall_clock_ms,
 };
 use mw_service::{Ctx, Links, Served};
 use mwctl::plan::upload_plan;
@@ -64,7 +65,8 @@ fn demo() -> Vec<u8> {
 }
 
 fn state_dir(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("posix-node-{name}-{}", std::process::id()));
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("posix-node-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     dir
 }
@@ -72,10 +74,21 @@ fn state_dir(name: &str) -> PathBuf {
 /// The cluster session (listening on a fresh loopback port) and a session
 /// for the node connected to it.
 async fn zenoh_pair() -> (ZenohTransport, ZenohTransport) {
-    let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind").local_addr().expect("addr").port();
+    let port = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind")
+        .local_addr()
+        .expect("addr")
+        .port();
     let endpoint = format!("tcp/127.0.0.1:{port}");
-    let cluster = SessionConfig::new().listen(endpoint.clone()).build().expect("config");
-    let node = SessionConfig::new().connect(endpoint).build().expect("config");
+    let cluster = SessionConfig::new()
+        .listen(endpoint.clone())
+        .build()
+        .expect("config");
+    let node = SessionConfig::new()
+        .connect(endpoint)
+        .build()
+        .expect("config");
     let cluster = ZenohTransport::open(cluster).await.expect("open cluster");
     let node = ZenohTransport::open(node).await.expect("open node");
     (cluster, node)
@@ -105,13 +118,20 @@ struct Sys {
 
 impl Sys {
     fn new(sys: SysForward, state: &Path) -> Self {
-        let (spec, served) = service(&gateway_config(state), sys).expect("service").into_parts();
+        let (spec, served) = service(&gateway_config(state), sys)
+            .expect("service")
+            .into_parts();
         assert_eq!(spec.serves, ["gw/sys"]);
         Sys { served, ids: 0 }
     }
 
     /// One call as `principal` (anonymous for `None`) with a fresh request id.
-    async fn call_as(&mut self, principal: Option<&str>, key: Key<'_>, body: &[u8]) -> Result<Vec<u8>, HandlerError> {
+    async fn call_as(
+        &mut self,
+        principal: Option<&str>,
+        key: Key<'_>,
+        body: &[u8],
+    ) -> Result<Vec<u8>, HandlerError> {
         self.ids += 1;
         let id = format!("pn8-{}", self.ids);
         let meta = RequestMeta::NONE.with_request_id_str(&id);
@@ -138,7 +158,11 @@ impl Sys {
 
     /// Uploads `image` as the updater (signed as `version`, when given);
     /// the commit's reply.
-    async fn upload(&mut self, image: &[u8], version: Option<u32>) -> Result<Vec<u8>, HandlerError> {
+    async fn upload(
+        &mut self,
+        image: &[u8],
+        version: Option<u32>,
+    ) -> Result<Vec<u8>, HandlerError> {
         let auth = version.and_then(|v| sign_commit(image, &test_seed(), Version(v)).ok());
         let steps = upload_plan(image, None, auth).expect("plan");
         let (commit, transfer) = steps.split_last().expect("steps");
@@ -152,7 +176,14 @@ impl Sys {
     async fn signed_start(&mut self, counter: u64) -> Result<Vec<u8>, HandlerError> {
         let mut target = [0u8; TARGET_LEN];
         target.copy_from_slice(&NODE.0[..TARGET_LEN]);
-        let body = sign_control(&test_seed(), ControlOp::Start, &target, ControlCounter(counter)).unwrap().encode();
+        let body = sign_control(
+            &test_seed(),
+            ControlOp::Start,
+            &target,
+            ControlCounter(counter),
+        )
+        .unwrap()
+        .encode();
         self.call(keys::START, &body).await
     }
 
@@ -175,7 +206,10 @@ impl Sys {
 /// Waits for a publication on the subscriber; its payload.
 async fn next(sub: &mut ZenohSubscriber) -> Vec<u8> {
     let mut buf = vec![0u8; 2048];
-    let s = tokio::time::timeout(TIMEOUT, sub.recv(&mut buf)).await.expect("in time").expect("sample");
+    let s = tokio::time::timeout(TIMEOUT, sub.recv(&mut buf))
+        .await
+        .expect("in time")
+        .expect("sample");
     s.payload.to_vec()
 }
 
@@ -189,7 +223,12 @@ async fn local_request(
     let mut out = vec![0u8; 1024];
     let r = tokio::time::timeout(
         TIMEOUT,
-        link.request_with(Key::from_static(key), body, &mut out, &RequestOptions::default()),
+        link.request_with(
+            Key::from_static(key),
+            body,
+            &mut out,
+            &RequestOptions::default(),
+        ),
     )
     .await
     .expect("in time")?;
@@ -205,12 +244,18 @@ async fn node(state: &Path, session: ZenohTransport) -> (PosixNode, Sys, Local) 
         flash: open_state_flash(state).expect("state"),
         facts: facts(NODE),
         limits: limits(1024 * 1024),
+        certs: None,
         local: Some(local_node),
         mesh: None,
         shared_control: Some(store.clone()),
         driver: Box::new(mw_posix_node::driver::NoDriver),
+        os: None,
     };
-    let gateway = GatewayParts { bridge: config.bridge_with_floor(floor), options: config.shell_options(), store };
+    let gateway = GatewayParts {
+        bridge: config.bridge_with_floor(floor),
+        options: config.shell_options(),
+        store,
+    };
     let (pi, sys) = start(device, gateway, session).await.expect("start");
     (pi, Sys::new(sys, state), SerialLink::with_inbox(local_test))
 }
@@ -224,8 +269,14 @@ fn now_ms() -> u64 {
 async fn pn8_a_signed_payload_through_gw_sys_publishes_to_zenoh_and_serves() {
     let state = state_dir("e2e");
     let (mut cluster, session) = zenoh_pair().await;
-    let mut count = cluster.subscribe(KeyFilter::Exact(Key::from_static("app/pi/count"))).await.expect("subscribe");
-    let mut out = cluster.subscribe(KeyFilter::Exact(Key::from_static("app/pi/out"))).await.expect("subscribe");
+    let mut count = cluster
+        .subscribe(KeyFilter::Exact(Key::from_static("app/pi/count")))
+        .await
+        .expect("subscribe");
+    let mut out = cluster
+        .subscribe(KeyFilter::Exact(Key::from_static("app/pi/out")))
+        .await
+        .expect("subscribe");
     let (pi, mut sys, mut local) = node(&state, session).await;
 
     // sys/info through gw/sys: the node is a board named after its platform.
@@ -239,18 +290,36 @@ async fn pn8_a_signed_payload_through_gw_sys_publishes_to_zenoh_and_serves() {
 
     // Claim over the local link: physical access. Through gw/sys a claim
     // is always refused, even for an updater.
-    assert_eq!(sys.call(keys::TRUST_CLAIM, test_seed().public_key().as_bytes()).await, Err(HandlerError::Denied));
-    local_request(&mut local, "sys/trust/claim", test_seed().public_key().as_bytes()).await.expect("claim");
+    assert_eq!(
+        sys.call(keys::TRUST_CLAIM, test_seed().public_key().as_bytes())
+            .await,
+        Err(HandlerError::Denied)
+    );
+    local_request(
+        &mut local,
+        "sys/trust/claim",
+        test_seed().public_key().as_bytes(),
+    )
+    .await
+    .expect("claim");
     // The gateway learns the claim from a forwarded sys/trust/info.
     sys.call(keys::TRUST_INFO, &[]).await.expect("trust info");
 
     let image = demo();
     // Not an updater: refused before the device.
-    assert_eq!(sys.call_as(Some(STRANGER), keys::BEGIN, &[0; 8]).await, Err(HandlerError::Denied));
-    assert_eq!(sys.call_as(None, keys::BEGIN, &[0; 8]).await, Err(HandlerError::Denied));
+    assert_eq!(
+        sys.call_as(Some(STRANGER), keys::BEGIN, &[0; 8]).await,
+        Err(HandlerError::Denied)
+    );
+    assert_eq!(
+        sys.call_as(None, keys::BEGIN, &[0; 8]).await,
+        Err(HandlerError::Denied)
+    );
     // Unsigned commit: refused; signed: installs.
     assert_eq!(sys.upload(&image, None).await, Err(HandlerError::Denied));
-    sys.upload(&image, Some(1_761_500_000)).await.expect("signed upload");
+    sys.upload(&image, Some(1_761_500_000))
+        .await
+        .expect("signed upload");
     // Unsigned start refused; a signed start runs it; its replay is refused.
     assert_eq!(sys.call(keys::START, &[]).await, Err(HandlerError::Denied));
     let counter = now_ms() + 1_000;
@@ -267,8 +336,13 @@ async fn pn8_a_signed_payload_through_gw_sys_publishes_to_zenoh_and_serves() {
     let echoed = tokio::time::timeout(TIMEOUT, async {
         let mut buf = vec![0u8; 256];
         loop {
-            cluster.publish(Key::from_static("app/pi/in"), b"from the cluster").await.expect("publish");
-            if let Ok(Ok(s)) = tokio::time::timeout(Duration::from_millis(200), out.recv(&mut buf)).await {
+            cluster
+                .publish(Key::from_static("app/pi/in"), b"from the cluster")
+                .await
+                .expect("publish");
+            if let Ok(Ok(s)) =
+                tokio::time::timeout(Duration::from_millis(200), out.recv(&mut buf)).await
+            {
                 return s.payload.to_vec();
             }
         }
@@ -278,7 +352,9 @@ async fn pn8_a_signed_payload_through_gw_sys_publishes_to_zenoh_and_serves() {
     assert_eq!(echoed, b"from the cluster");
 
     // The ABI 5 served key answers over the local link with the node id.
-    let reply = local_request(&mut local, "app/pi/echo", b"hello").await.expect("echo");
+    let reply = local_request(&mut local, "app/pi/echo", b"hello")
+        .await
+        .expect("echo");
     assert_eq!(&reply[..8], &NODE.0);
     assert_eq!(&reply[8..], b"hello");
     assert!(matches!(
@@ -297,20 +373,37 @@ async fn pn8_a_signed_payload_through_gw_sys_publishes_to_zenoh_and_serves() {
     assert_eq!(report.gateway.device, Some(NODE));
     // The accepted start's counter is persisted in the gateway's state,
     // under the node's state directory.
-    assert_eq!(ControlStore::in_dir(gateway_state_dir(None, &state)).load(), Persisted::At(ControlCounter(counter)));
+    assert_eq!(
+        ControlStore::in_dir(gateway_state_dir(None, &state)).load(),
+        Persisted::At(ControlCounter(counter))
+    );
 
     // Restart on the same state directory: the payload starts by itself,
     // the pinned key and min_version hold.
     let (mut cluster, session) = zenoh_pair().await;
-    let mut count = cluster.subscribe(KeyFilter::Exact(Key::from_static("app/pi/count"))).await.expect("subscribe");
+    let mut count = cluster
+        .subscribe(KeyFilter::Exact(Key::from_static("app/pi/count")))
+        .await
+        .expect("subscribe");
     let (pi, mut sys, mut local) = node(&state, session).await;
     let raw = sys.info().await;
-    assert_eq!(DeviceInfo::decode(&raw).expect("decode").status, PayloadStatus::Running);
+    assert_eq!(
+        DeviceInfo::decode(&raw).expect("decode").status,
+        PayloadStatus::Running
+    );
     next(&mut count).await;
     sys.call(keys::TRUST_INFO, &[]).await.expect("trust info");
-    assert_eq!(sys.upload(&image, Some(1_761_500_000)).await, Err(HandlerError::Denied));
+    assert_eq!(
+        sys.upload(&image, Some(1_761_500_000)).await,
+        Err(HandlerError::Denied)
+    );
     assert!(matches!(
-        local_request(&mut local, "sys/trust/claim", Seed::new([9; 32]).public_key().as_bytes()).await,
+        local_request(
+            &mut local,
+            "sys/trust/claim",
+            Seed::new([9; 32]).public_key().as_bytes()
+        )
+        .await,
         Err(LinkError::Handler(HandlerError::Denied))
     ));
     let report = pi.stop().await;
@@ -325,5 +418,225 @@ async fn pn4_the_state_directory_is_held_by_one_node() {
     let e = open_state_flash(&state).expect_err("second");
     assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock);
     drop(held);
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// What `mwctl --zenoh --node` sends: `sys/info` addressed to the node id.
+/// The node serves its gateway's allowlisted sys keys per node (sysnode.rs),
+/// so a board-style query is answered by the device through the gateway.
+#[tokio::test(flavor = "multi_thread")]
+async fn pn18_sys_info_is_served_per_node_over_zenoh() {
+    use middleware::transport::Target;
+    let state = state_dir("sysnode");
+    let (mut cluster, session) = zenoh_pair().await;
+    let front = ZenohTransport::new(session.session().clone()).with_sender(NODE);
+    let (_local_test, local_node) = pair();
+    let config = gateway_config(&state);
+    let store = ControlStore::in_dir(&config.state_dir);
+    let floor = control_floor(&store, wall_clock_ms());
+    let device = DeviceParts {
+        flash: open_state_flash(&state).expect("state"),
+        facts: facts(NODE),
+        limits: limits(1024 * 1024),
+        certs: None,
+        local: Some(local_node),
+        driver: Box::new(mw_posix_node::driver::NoDriver),
+        os: None,
+    };
+    let gateway = GatewayParts {
+        bridge: config.bridge_with_floor(floor),
+        options: config.shell_options(),
+        store,
+    };
+    let (pi, sys) = start(device, gateway, session).await.expect("start");
+    let keys_served = config
+        .sys_allow
+        .keys()
+        .map(|k| k.as_str().to_owned())
+        .collect::<Vec<_>>();
+    assert!(keys_served.iter().any(|k| k == "sys/info"));
+    let tasks = mw_posix_node::sysnode::serve(&front, &sys, &pi.direct(), keys_served)
+        .await
+        .expect("serve");
+
+    let opts = RequestOptions::DEFAULT
+        .with_target(Target::Node(NODE))
+        .with_timeout(Duration::from_secs(2));
+    let raw = tokio::time::timeout(TIMEOUT, async {
+        loop {
+            let mut out = vec![0u8; 4096];
+            if let Ok(r) = cluster.request_with(keys::INFO, &[], &mut out, &opts).await {
+                return r.to_vec();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("sys/info per node");
+    let info = DeviceInfo::decode(&raw).expect("decode");
+    assert_eq!(info.chip, CHIP);
+    assert_eq!(info.node, Some(NODE));
+
+    // What `mwctl scout` asks: a wildcard over every node. The reply is under
+    // this node's concrete key, so the asker can name the node.
+    let replies = cluster
+        .session()
+        .get("@mw/node/*/sys/info")
+        .timeout(Duration::from_secs(5))
+        .await
+        .expect("get");
+    let mut keys_seen = Vec::new();
+    while let Ok(reply) = replies.recv_async().await {
+        if let Ok(sample) = reply.result() {
+            keys_seen.push(sample.key_expr().as_str().to_owned());
+        }
+    }
+    let want = middleware::zenoh::node_key(NODE, keys::INFO);
+    assert_eq!(keys_seen, [want], "answered under the concrete node key");
+
+    // A key the gateway does not allow has no per-node responder at all.
+    let mut out = vec![0u8; 256];
+    assert!(
+        cluster
+            .request_with(keys::TRUST_CLAIM, &[0; 33], &mut out, &opts)
+            .await
+            .is_err(),
+        "a claim is never served over Zenoh per node"
+    );
+
+    for t in tasks {
+        t.abort();
+    }
+    let _ = pi.stop().await;
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// The enrolment over Zenoh: `sys/cert/csr`, then `sys/cert/install` with a
+/// signed chain larger than a serial frame (1 KiB), which the gateway link
+/// could not carry. The node serves both straight from its controller
+/// (sysnode.rs), as a network request.
+#[tokio::test(flavor = "multi_thread")]
+async fn pn19_a_chain_larger_than_a_frame_installs_over_zenoh() {
+    use middleware::transport::Target;
+    use rcgen::{
+        BasicConstraints, CertificateParams, CertificateSigningRequestParams, DistinguishedName,
+        DnType, IsCa, Issuer, KeyPair,
+    };
+    let state = state_dir("enrol");
+    let tls = state.join("tls");
+    let (mut cluster, session) = zenoh_pair().await;
+    let front = ZenohTransport::new(session.session().clone()).with_sender(NODE);
+    let (_local_test, local_node) = pair();
+    let config = gateway_config(&state);
+    let store = ControlStore::in_dir(&config.state_dir);
+    let floor = control_floor(&store, wall_clock_ms());
+    let device = DeviceParts {
+        flash: open_state_flash(&state).expect("state"),
+        facts: facts(NODE),
+        limits: limits(1024 * 1024),
+        certs: Some(mw_posix_node::cert::CertStore::new(&tls, NODE)),
+        local: Some(local_node),
+        driver: Box::new(mw_posix_node::driver::NoDriver),
+        os: None,
+    };
+    let gateway = GatewayParts {
+        bridge: config.bridge_with_floor(floor),
+        options: config.shell_options(),
+        store,
+    };
+    let (pi, sys) = start(device, gateway, session).await.expect("start");
+    let tasks = mw_posix_node::sysnode::serve(
+        &front,
+        &sys,
+        &pi.direct(),
+        ["sys/cert/csr".to_owned(), "sys/cert/install".to_owned()],
+    )
+    .await
+    .expect("serve");
+    let opts = RequestOptions::DEFAULT
+        .with_target(Target::Node(NODE))
+        .with_timeout(Duration::from_secs(5));
+    async fn ask(
+        cluster: &mut ZenohTransport,
+        opts: &RequestOptions<'_>,
+        key: &'static str,
+        body: Vec<u8>,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let mut out = vec![0u8; 4096];
+        let n = tokio::time::timeout(TIMEOUT, async {
+            loop {
+                match cluster
+                    .request_with(Key::new(key).unwrap(), &body, &mut out, opts)
+                    .await
+                {
+                    Ok(r) => return Ok(r.len()),
+                    Err(middleware::zenoh::ZenohError::Handler(e)) => return Err(e),
+                    Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+                }
+            }
+        })
+        .await
+        .expect("answered");
+        n.map(|n| out[..n].to_vec())
+    }
+
+    let csr = String::from_utf8(
+        ask(&mut cluster, &opts, "sys/cert/csr", vec![])
+            .await
+            .expect("csr"),
+    )
+    .expect("pem");
+    assert!(csr.contains("BEGIN CERTIFICATE REQUEST"));
+
+    // A CA signs it as this node.
+    let ca_key = KeyPair::generate().expect("ca key");
+    let mut ca_params = CertificateParams::default();
+    let mut dn = DistinguishedName::new();
+    dn.push(DnType::CommonName, "pn19-ca");
+    ca_params.distinguished_name = dn;
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    let ca_pem = ca_params.self_signed(&ca_key).expect("ca").pem();
+    let issuer = Issuer::new(ca_params, ca_key);
+    let mut req = CertificateSigningRequestParams::from_pem(&csr).expect("csr params");
+    let mut dn = DistinguishedName::new();
+    dn.push(
+        DnType::CommonName,
+        format!("kd240-{}", mw_posix_node::node_id::hex(NODE)),
+    );
+    req.params.distinguished_name = dn;
+    let leaf = req.signed_by(&issuer).expect("signed").pem();
+    let body = format!("router=tcp/127.0.0.1:17447\n{leaf}{ca_pem}").into_bytes();
+    assert!(
+        body.len() > 1024,
+        "the chain is larger than a serial frame ({})",
+        body.len()
+    );
+
+    ask(&mut cluster, &opts, "sys/cert/install", body)
+        .await
+        .expect("install");
+    for f in ["cert", "ca", "env"] {
+        assert!(tls.join(f).is_file(), "{f} written");
+    }
+    assert!(!tls.join("key").exists() || tls.join("key").is_file());
+    let env = std::fs::read_to_string(tls.join("env")).expect("env");
+    assert!(env.contains("MW_ZENOH_ROUTER=tcp/127.0.0.1:17447"));
+
+    // A garbage body is refused, not served as an install.
+    assert_eq!(
+        ask(
+            &mut cluster,
+            &opts,
+            "sys/cert/install",
+            b"router=x\nnot a chain".to_vec()
+        )
+        .await,
+        Err(HandlerError::InvalidRequest)
+    );
+
+    for t in tasks {
+        t.abort();
+    }
+    let _ = pi.stop().await;
     let _ = std::fs::remove_dir_all(&state);
 }

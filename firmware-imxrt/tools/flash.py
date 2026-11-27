@@ -31,6 +31,7 @@ import os, re, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ramload  # noqa: E402
 from rsp import Rsp  # noqa: E402
+import fusesafe  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_FLASHER = os.path.join(HERE, "..", "flasher", "target", "thumbv7em-none-eabihf", "release", "imxrt-flasher")
@@ -197,6 +198,7 @@ def reset_board():
         print("WDOG1 clock gate off or unreadable: not resetting; power-cycle the board")
         return
     # The chip resets mid-transaction, so probe-rs reports an error: expected.
+    fusesafe.check_probe_rs(["write", "b16", hex(WDOG1_WCR), "0x0020"])
     subprocess.run(["probe-rs", "write", "b16", hex(WDOG1_WCR), "0x0020", *ramload.PROBE],
                    capture_output=True, timeout=120)
     print("reset (WDOG1)")
@@ -255,7 +257,7 @@ def main():
         # server did not answer a short final memory write.
         data += b"\xff" * (-len(data) % 512)
         images.append((int(off, 0), data))
-    if not images:
+    if not images and not erases:
         sys.exit(__doc__)
     if not verify_only:
         # The first J-Link session after the board has run often drops
@@ -268,7 +270,10 @@ def main():
             print(f"first attempt failed ({e!r}); retrying once")
             time.sleep(3)
             program(images, flasher, erases)
-    ok = verify_rsp(images) if rsp_jlink() else verify(images)
+    # An erase-only run (`--erase` with no image) checks that every erased
+    # range reads back as 0xFF (the erased value of the HyperFlash).
+    checks = images or [(first, b"\xff" * length) for first, length in erases]
+    ok = verify_rsp(checks) if rsp_jlink() else verify(checks)
     if not verify_only:
         if rsp_jlink():
             ok &= reset_and_check_rsp()

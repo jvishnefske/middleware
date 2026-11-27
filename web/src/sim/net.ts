@@ -16,7 +16,7 @@
 //   which for a board only stops or resumes talking to it.
 // * A board's publications are delivered to the simulated units'
 //   subscriptions too, with the board's node id as sender, so a simulated
-//   unit's channel bound to a key on that board (ABI 7, PR4) hears it; the
+//   unit's channel bound to a key on that board (ABI 8, PR4) hears it; the
 //   SimBus delivers between simulated units as before.
 
 import type { RequestResult } from "../protocol/wasm";

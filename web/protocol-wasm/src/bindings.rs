@@ -1981,6 +1981,23 @@ mod sim {
                 set(&o, "kind", "serve");
                 set(&o, "key", key.as_str());
             }
+            SimEvent::LedStripOpen { handle, pin, count } => {
+                set(&o, "kind", "ledstripOpen");
+                set(&o, "handle", *handle);
+                set(&o, "pin", *pin);
+                set(&o, "count", *count as u32);
+            }
+            SimEvent::LedStrip { handle, pin, grb } => {
+                set(&o, "kind", "ledstrip");
+                set(&o, "handle", *handle);
+                set(&o, "pin", *pin);
+                set(&o, "grb", bytes(grb));
+            }
+            SimEvent::LedStripClose { handle, pin } => {
+                set(&o, "kind", "ledstripClose");
+                set(&o, "handle", *handle);
+                set(&o, "pin", *pin);
+            }
             SimEvent::Irq { event, handled } => {
                 set(&o, "kind", "irq");
                 set(&o, "irq", format!("{:?}", event.kind));
@@ -2010,7 +2027,10 @@ mod sim {
     /// "uart", data}` (UART 1 transmit), `{kind: "pwmOpen", timer,
     /// freqHz}`, `{kind: "pwmSet", timer, channel, duty}`, `{kind:
     /// "pwmStop", timer}` (ABI 3, successful calls only), `{kind: "serve",
-    /// key}` (ABI 5) and `{kind: "irq", irq, code, source, value, timeUs,
+    /// key}` (ABI 5), `{kind: "ledstripOpen", handle, pin, count}`,
+    /// `{kind: "ledstrip", handle, pin, grb}` (a frame sent to an LED
+    /// strip, G, R, B bytes per LED), `{kind: "ledstripClose", handle,
+    /// pin}` (ABI 7) and `{kind: "irq", irq, code, source, value, timeUs,
     /// handled}` (an event popped for `on_irq`) — are passed to `onEvent`
     /// after each call. The device's node id is `node` (16 hex digits) or
     /// `0000000000000001`.
@@ -2024,7 +2044,7 @@ mod sim {
     impl JsSimulator {
         /// Loads `wasm`, running its `init`, on a device with node id
         /// `node` (16 hex digits; the default when omitted), its channels
-        /// (ABI 7) resolved against the encoded `binding` when given.
+        /// (ABI 8) resolved against the encoded `binding` when given.
         /// Events raised by `init` are delivered before this returns.
         /// Throws on rejection, trap, a binding that does not resolve, or a
         /// malformed node id.
@@ -2133,6 +2153,23 @@ mod sim {
                     set(&o, "periodic", t.periodic);
                     set(&o, "active", t.active);
                     set(&o, "fires", t.fires);
+                    o
+                })
+                .collect()
+        }
+
+        /// Open LED strips: `[{handle, pin, count, grb}]`, `grb` holding the
+        /// G, R, B bytes each LED last received (`count * 3` bytes).
+        pub fn ledstrips(&mut self) -> Array {
+            self.sim
+                .ledstrips()
+                .iter()
+                .map(|s| {
+                    let o = Object::new();
+                    set(&o, "handle", s.handle);
+                    set(&o, "pin", s.pin);
+                    set(&o, "count", s.count as u32);
+                    set(&o, "grb", bytes(&s.grb));
                     o
                 })
                 .collect()
@@ -2247,8 +2284,9 @@ mod sim {
             self.sim.set_input(pin, high)
         }
 
-        /// `{mode: "unused"|"output"|"input", high?, pull?}` for a pin, or
-        /// `undefined` if out of range.
+        /// `{mode: "unused"|"output"|"input"|"ledstrip", high?, pull?,
+        /// handle?}` for a pin (`handle` for the data pin of an open LED
+        /// strip), or `undefined` if out of range.
         pub fn pin(&mut self, pin: u8) -> Option<Object> {
             let o = Object::new();
             match self.sim.pin(pin)? {
@@ -2261,6 +2299,10 @@ mod sim {
                     set(&o, "mode", "input");
                     set(&o, "pull", pull_name(pull));
                     set(&o, "high", level.unwrap_or(pull == Pull::Up));
+                }
+                PinMode::LedStrip(handle) => {
+                    set(&o, "mode", "ledstrip");
+                    set(&o, "handle", handle);
                 }
             }
             Some(o)
@@ -2280,7 +2322,7 @@ mod sim {
     }
 }
 
-// ---- ABI 7 channels and bindings (CH1, BD1, BD5) ----------------------
+// ---- ABI 8 channels and bindings (CH1, BD1, BD5) ----------------------
 
 fn channel_object(c: &middleware::wasm_abi::channels::Channel<'_>) -> Object {
     use middleware::wasm_abi::channels::Direction;
@@ -2302,8 +2344,8 @@ fn channel_object(c: &middleware::wasm_abi::channels::Channel<'_>) -> Object {
     o
 }
 
-/// The channels a payload declares (its `mw.channels` section, ABI 7):
-/// `[{name, dir: "in"|"out", kind: "bytes"|"samples"|"frames" (ABI 8 also
+/// The channels a payload declares (its `mw.channels` section, ABI 8):
+/// `[{name, dir: "in"|"out", kind: "bytes"|"samples"|"frames" (ABI 9 also
 /// "digital"|"position"|"setpoint"|"segments"), sensor:
 /// "imu"|"mic"|null, formats (mask over sample or pixel format codes, 0 =
 /// any), channels (0 = any), rateMin, rateMax, required}]`; empty without
@@ -2336,7 +2378,7 @@ pub fn peer_key(node: &str, what: &str) -> Result<String, JsError> {
         .ok_or_else(|| js_err("peer key too long"))
 }
 
-/// Decodes one page of `sys/manifest/cm` (ABI 8,
+/// Decodes one page of `sys/manifest/cm` (ABI 9,
 /// `middleware::loader::control`): `{pages, page, points: [{name, kind:
 /// "digital"|"position"|"setpoint"|"segments", flow: "in"|"out"|"both",
 /// unit: "none"|"bool"|"um"|"count"|"rpm"|"station"|"um/s", min, max,
@@ -2618,7 +2660,7 @@ fn key_in(s: &str) -> Result<middleware::Key<'_>, JsError> {
 /// `{kind: "local", source: "mic", rateHz, gainDb, mode, units, block}`,
 /// `{kind: "local", source: "imu", rateHz, rangeG, mag, units}`,
 /// `{kind: "local", source: "testPattern"|"camera", cfg}`, `{kind: "key",
-/// key}`, `{kind: "remote", node, key}`, `{kind: "driver", point}` (ABI 8)
+/// key}`, `{kind: "remote", node, key}`, `{kind: "driver", point}` (ABI 9)
 /// or `{kind: "adapted", adapter:
 /// {kind: "pcmToLevels", block}|{kind: "pcmToMuLaw"}|{kind: "decimate",
 /// factor}|{kind: "imuToMagnitude"}, inner}`. Throws for anything the

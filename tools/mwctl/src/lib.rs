@@ -25,6 +25,8 @@
 //! * [`air`] — [`air::AirLink`], an [`link::Endpoint`] that reaches a device
 //!   over ESP-NOW through the bridge with `middleware::rpc` requests:
 //!   unicast, retransmitted with the same id, small chunks.
+//! * [`ecp5`] — the Colorlight 5A-75B's upload: the module compiled on
+//!   the host into the image its gateware installs (`wasm-hdl-ref`).
 //! * [`device`] — the protocol operations (`info`, `upload` signed or not,
 //!   `trust info`, `trust claim`, `start`, `stop`, monitor events) over any
 //!   transport.
@@ -33,10 +35,24 @@
 //!   firmware commit signatures, and the `sys/fw/*` requests.
 //! * [`scout`] — `mwctl scout`: Zenoh scouting, router admin spaces and
 //!   `sys/info` merged into one table of the nodes on the local network.
+//! * [`reflash`] — `mwctl reflash`: an application image to the nRF52
+//!   bootloader over its VCOM port (the MWFW header and the ready/done
+//!   replies; one slot, no A/B).
+//! * [`wire`] — `mwctl wire`: a boolean wiring (digital inputs to channels,
+//!   functions of channels, channels to digital outputs) from statements
+//!   or JSON to a payload, checked against a chip's pin map (`wire-core`).
+//! * [`ready`] — `mwctl probe`: whether the board on the port is ready to
+//!   update (a base firmware answers) or ready to flash, and by which
+//!   bootloader, from `sys/info`, an Espressif ROM `SYNC` and the port's
+//!   USB id.
 //! * [`report`] — human-readable formatting of device info, firmware
 //!   update state and publications.
 //! * [`error`] — [`error::Error`], with context-specific explanations of
 //!   device status codes.
+//!
+//! Built for `wasm32-wasip1` the same binary runs in the web page
+//! (`web/src/mwctl`): `src/webport.rs` replaces [`port`] with the page's Web
+//! Serial port behind host imports, and there are no PKCS#11 tokens.
 //!
 //! The binary (`src/main.rs`, `src/port.rs`) is the shell: it opens the one
 //! serial port it is given with the `serialport` crate, drives the control
@@ -46,19 +62,29 @@
 #![forbid(unsafe_code)]
 
 pub mod air;
+#[cfg(feature = "auth")]
+pub mod auth;
 pub mod bindspec;
 pub mod bridge;
 pub mod cli;
 pub mod device;
+pub mod ecp5;
 pub mod error;
 pub mod fw;
 pub mod link;
+pub mod os;
+#[cfg(not(target_family = "wasm"))]
 pub mod pkcs11;
 pub mod plan;
+#[cfg(not(target_family = "wasm"))]
+pub mod port;
+pub mod ready;
+pub mod reflash;
 pub mod report;
 pub mod scout;
 pub mod sign;
 pub mod udp;
+pub mod wire;
 #[cfg(feature = "zenoh")]
 pub mod zlink;
 

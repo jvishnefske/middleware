@@ -1,5 +1,5 @@
 //! Native drivers: what a node's control-module points are wired to
-//! (ABI 8, design.md PN16–PN19).
+//! (ABI 9, design.md PN16–PN19).
 //!
 //! A machine payload never touches hardware. It declares machine channels
 //! ([`middleware::wasm_abi::channels::DataKind::Digital`] and after) and a
@@ -30,7 +30,6 @@
 //! in the programmable logic or the kernel.
 
 pub mod kd240;
-pub mod sim;
 
 use middleware::loader::binding::{Binding, Target};
 use middleware::loader::control::{self, Flow, Point, Unit};
@@ -61,7 +60,15 @@ pub struct PointSpec {
 impl PointSpec {
     /// A point without a scale.
     pub fn new(name: &str, kind: DataKind, flow: Flow, unit: Unit, min: i32, max: i32) -> Self {
-        PointSpec { name: name.to_owned(), kind, flow, unit, min, max, scale: 0 }
+        PointSpec {
+            name: name.to_owned(),
+            kind,
+            flow,
+            unit,
+            min,
+            max,
+            scale: 0,
+        }
     }
 
     /// A digital input.
@@ -162,14 +169,22 @@ fn wire(points: &[PointSpec]) -> Vec<Point<'_>> {
 pub fn control_summary(points: &[PointSpec]) -> Option<ControlModules> {
     let w = wire(points);
     let pages = control::pages(&w);
-    (pages > 0 && w.len() <= control::MAX_POINTS && w.iter().all(|p| p.check().is_ok()))
-        .then_some(ControlModules { points: w.len() as u8, pages })
+    (pages > 0 && w.len() <= control::MAX_POINTS && w.iter().all(|p| p.check().is_ok())).then_some(
+        ControlModules {
+            points: w.len() as u8,
+            pages,
+        },
+    )
 }
 
 /// `sys/manifest/cm`: the page `body` asks for, into `out`. `NotFound`
 /// past the last page (or with no points), `InvalidRequest` for a body
 /// that is not one page number.
-pub fn serve_page(points: &[PointSpec], body: &[u8], out: &mut [u8]) -> Result<usize, HandlerError> {
+pub fn serve_page(
+    points: &[PointSpec],
+    body: &[u8],
+    out: &mut [u8],
+) -> Result<usize, HandlerError> {
     let page = control::requested_page(body).ok_or(HandlerError::InvalidRequest)?;
     control::encode_page(&wire(points), page, out).ok_or(HandlerError::NotFound)
 }
@@ -177,10 +192,18 @@ pub fn serve_page(points: &[PointSpec], body: &[u8], out: &mut [u8]) -> Result<u
 /// Checks the driver targets of `binding` against `points`: each names a
 /// point, of the channel's kind, flowing the channel's way. `Err` names the
 /// channel and says why.
-pub fn check_binding(decls: &[Decl], binding: Option<&Binding<'_>>, points: &[PointSpec]) -> Result<(), String> {
-    let Some(binding) = binding else { return Ok(()) };
+pub fn check_binding(
+    decls: &[Decl],
+    binding: Option<&Binding<'_>>,
+    points: &[PointSpec],
+) -> Result<(), String> {
+    let Some(binding) = binding else {
+        return Ok(());
+    };
     for d in decls {
-        let Some(Target::Driver(name)) = binding.target(&d.name) else { continue };
+        let Some(Target::Driver(name)) = binding.target(&d.name) else {
+            continue;
+        };
         let Some(p) = points.iter().find(|p| p.name == name) else {
             return Err(format!("channel {}: this node has no point {name}", d.name));
         };
@@ -193,11 +216,19 @@ pub fn check_binding(decls: &[Decl], binding: Option<&Binding<'_>>, points: &[Po
             ));
         }
         if !p.flow.admits(d.dir) {
-            return Err(format!("channel {}: point {name} is {}, the channel {:?}", d.name, p.flow.name(), d.dir));
+            return Err(format!(
+                "channel {}: point {name} is {}, the channel {:?}",
+                d.name,
+                p.flow.name(),
+                d.dir
+            ));
         }
     }
     Ok(())
 }
+
+/// A driver a binary supplies by name: `MW_POSIX_NODE_DRIVER=<name>` selects it.
+pub type NamedDrivers<'a> = &'a [(&'a str, fn() -> Box<dyn Driver>)];
 
 /// Which driver a node runs (`MW_POSIX_NODE_DRIVER`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -205,20 +236,28 @@ pub enum DriverChoice {
     /// [`NoDriver`].
     #[default]
     None,
-    /// [`sim::SimDriver`] with the EMCO PC Turn 50's numbers.
-    Sim,
     /// [`kd240::Kd240Driver`], with its input lines
     /// (`MW_POSIX_NODE_KD240_INPUTS`, [`kd240::parse_inputs`]).
     Kd240(Vec<kd240::InputLine>),
+    /// A driver the embedding binary supplies under this name (see
+    /// [`NamedDrivers`]); for a lathe, its machine model.
+    Named(String),
 }
 
 impl DriverChoice {
-    /// The driver.
-    pub fn open(&self) -> Box<dyn Driver> {
+    /// The driver: `None` and `Kd240` directly; `Named` from `named`, or an
+    /// error when no driver of that name was supplied.
+    pub fn open(&self, named: NamedDrivers<'_>) -> Result<Box<dyn Driver>, String> {
         match self {
-            DriverChoice::None => Box::new(NoDriver),
-            DriverChoice::Sim => Box::new(sim::SimDriver::new(sim::SimConfig::pc_turn_50())),
-            DriverChoice::Kd240(lines) => Box::new(kd240::Kd240Driver::open(lines.clone())),
+            DriverChoice::None => Ok(Box::new(NoDriver)),
+            DriverChoice::Kd240(lines) => Ok(Box::new(kd240::Kd240Driver::open(lines.clone()))),
+            DriverChoice::Named(name) => named
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, make)| make())
+                .ok_or_else(|| {
+                    format!("MW_POSIX_NODE_DRIVER={name}: this binary has no such driver")
+                }),
         }
     }
 }
@@ -243,7 +282,14 @@ mod tests {
     fn points() -> Vec<PointSpec> {
         vec![
             PointSpec::switch("x_home"),
-            PointSpec::new("spindle_rpm", DataKind::Setpoint, Flow::Out, Unit::Rpm, 0, 3000),
+            PointSpec::new(
+                "spindle_rpm",
+                DataKind::Setpoint,
+                Flow::Out,
+                Unit::Rpm,
+                0,
+                3000,
+            ),
             PointSpec::new("motion", DataKind::Segments, Flow::Both, Unit::None, 0, 32),
         ]
     }
@@ -258,14 +304,22 @@ mod tests {
             b.bind("queue", Target::Driver("motion")).unwrap();
             b
         };
-        assert_eq!(check_binding(&decls(), Some(&bind("x_home", "motion")), &pts), Ok(()));
+        assert_eq!(
+            check_binding(&decls(), Some(&bind("x_home", "motion")), &pts),
+            Ok(())
+        );
         assert_eq!(check_binding(&decls(), None, &pts), Ok(()));
         let e = check_binding(&decls(), Some(&bind("z_home", "motion")), &pts).unwrap_err();
         assert!(e.contains("no point z_home"), "{e}");
         let e = check_binding(&decls(), Some(&bind("spindle_rpm", "motion")), &pts).unwrap_err();
         assert!(e.contains("carries setpoint"), "{e}");
         // A digital output channel on a digital input point.
-        let out = [Decl::from_channel(&Channel::machine("lamp", Direction::Out, DataKind::Digital, true))];
+        let out = [Decl::from_channel(&Channel::machine(
+            "lamp",
+            Direction::Out,
+            DataKind::Digital,
+            true,
+        ))];
         let mut b = Binding::new([0; 32], Version(1));
         b.bind("lamp", Target::Driver("x_home")).unwrap();
         let e = check_binding(&out, Some(&b), &pts).unwrap_err();
@@ -275,14 +329,29 @@ mod tests {
     #[test]
     fn pn16_the_points_are_served_in_pages() {
         let pts = points();
-        assert_eq!(control_summary(&pts), Some(ControlModules { points: 3, pages: 1 }));
+        assert_eq!(
+            control_summary(&pts),
+            Some(ControlModules {
+                points: 3,
+                pages: 1
+            })
+        );
         assert_eq!(control_summary(&[]), None);
         let mut out = [0u8; control::PAGE_MAX];
         let n = serve_page(&pts, &[], &mut out).unwrap();
         let page = control::Page::decode(&out[..n]).unwrap();
-        assert_eq!(page.points().map(|p| p.name).collect::<Vec<_>>(), ["x_home", "spindle_rpm", "motion"]);
-        assert_eq!(serve_page(&pts, &[1], &mut out), Err(HandlerError::NotFound));
-        assert_eq!(serve_page(&pts, &[0, 0], &mut out), Err(HandlerError::InvalidRequest));
+        assert_eq!(
+            page.points().map(|p| p.name).collect::<Vec<_>>(),
+            ["x_home", "spindle_rpm", "motion"]
+        );
+        assert_eq!(
+            serve_page(&pts, &[1], &mut out),
+            Err(HandlerError::NotFound)
+        );
+        assert_eq!(
+            serve_page(&pts, &[0, 0], &mut out),
+            Err(HandlerError::InvalidRequest)
+        );
         assert_eq!(serve_page(&[], &[], &mut out), Err(HandlerError::NotFound));
     }
 }

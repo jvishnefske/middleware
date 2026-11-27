@@ -9,7 +9,7 @@
 //! | `MW_POSIX_NODE_MEMORY_BYTES` | `1048576` (1 MiB) | a payload's largest linear memory, decimal bytes, 65536..=67108864 |
 //! | `MW_POSIX_NODE_LOCAL_SERIAL` | none | path of a serial port (a USB gadget's `/dev/ttyGS0`, or a PTY slave such as `/dev/pts/N`: a port without modem lines is accepted, RTS/DTR left alone, mw-gateway RG28) served beside the gateway at 115200 baud, for `mwctl` |
 //! | `MW_POSIX_NODE_FUEL_PER_CALL` | `20000000` | instructions a payload may run per call (`init`, `tick`, a message, a request), 1000000..=1000000000; the microcontrollers' default is a twentieth of this |
-//! | `MW_POSIX_NODE_DRIVER` | `none` | the control-module driver ([`crate::driver`]): `none`, `sim` (a simulated EMCO PC Turn 50) or `kd240` (the KD240's inputs, read only) |
+//! | `MW_POSIX_NODE_DRIVER` | `none` | the control-module driver ([`crate::driver`]): `none`, `kd240` (the KD240's inputs, read only), or a name the binary supplies (`app::main_with_drivers`) |
 //! | `MW_POSIX_NODE_KD240_INPUTS` | none | with `kd240`: `point=chip:offset[:low]`, comma-separated ([`crate::driver::kd240::parse_inputs`]) |
 //! | `MW_POSIX_NODE_ESPNOW_BRIDGE` | none (gateway off) | path of the USB↔ESP-NOW bridge's serial port (`tools/espnow-bridge`, 460800 baud): the node gateways ESP-NOW devices onto Zenoh ([`crate::espnow_gw`]) |
 //! | `MW_POSIX_NODE_ESPNOW_DOWNLINK` | none | with the bridge: `app` keys broadcast to the devices, comma-separated, at most 8; `app/cmd/**` is the key and everything below it, otherwise one key |
@@ -61,6 +61,18 @@ pub const DEFAULT_FUEL_PER_CALL: u64 = 20 * middleware::wasm_abi::FUEL_PER_CALL;
 pub const ENV_DRIVER: &str = "MW_POSIX_NODE_DRIVER";
 /// `MW_POSIX_NODE_KD240_INPUTS`.
 pub const ENV_KD240_INPUTS: &str = "MW_POSIX_NODE_KD240_INPUTS";
+/// `MW_POSIX_NODE_OS_SLOTS`: the two Linux root slots, `a,b` paths.
+pub const ENV_OS_SLOTS: &str = "MW_POSIX_NODE_OS_SLOTS";
+/// `MW_POSIX_NODE_OS_STATE`: the device holding the A/B boot state.
+pub const ENV_OS_STATE: &str = "MW_POSIX_NODE_OS_STATE";
+/// `MW_POSIX_NODE_OS_CMDLINE`: where the running slot is read from.
+pub const ENV_OS_CMDLINE: &str = "MW_POSIX_NODE_OS_CMDLINE";
+/// `MW_POSIX_NODE_OS_REBOOT`: the command that reboots, or `none`.
+pub const ENV_OS_REBOOT: &str = "MW_POSIX_NODE_OS_REBOOT";
+/// The default of [`ENV_OS_CMDLINE`].
+pub const DEFAULT_OS_CMDLINE: &str = "/proc/cmdline";
+/// The default of [`ENV_OS_REBOOT`].
+pub const DEFAULT_OS_REBOOT: &str = "systemctl --no-block reboot";
 
 /// `MW_POSIX_NODE_ESPNOW_BRIDGE`.
 pub const ENV_ESPNOW_BRIDGE: &str = "MW_POSIX_NODE_ESPNOW_BRIDGE";
@@ -156,7 +168,10 @@ impl MdnsMode {
             "on" => Some(MdnsMode::Auto),
             other => {
                 let ip: std::net::Ipv4Addr = other.parse().ok()?;
-                let unicast = !(ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() || ip.is_broadcast());
+                let unicast = !(ip.is_unspecified()
+                    || ip.is_loopback()
+                    || ip.is_multicast()
+                    || ip.is_broadcast());
                 unicast.then_some(MdnsMode::Pinned(ip))
             }
         }
@@ -189,6 +204,21 @@ pub struct PosixNodeConfig {
     /// Old names that were used: `MW_PI_NODE_*` variables, and
     /// [`LEGACY_STATE`] when it was chosen. The binary warns about each.
     pub deprecated: Vec<String>,
+    /// The Linux A/B root, when its slots are configured.
+    pub os: Option<OsConfig>,
+}
+
+/// The Linux A/B root's devices (`crate::os`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OsConfig {
+    /// The two root slots, in slot order (A, B).
+    pub slots: [PathBuf; 2],
+    /// The device (or file) holding the boot state's two copies.
+    pub state: PathBuf,
+    /// Where the running slot is read from (`mw.slot=`).
+    pub cmdline: PathBuf,
+    /// The reboot command; empty: no reboot (a simulation).
+    pub reboot: Vec<String>,
 }
 
 impl Default for PosixNodeConfig {
@@ -198,6 +228,7 @@ impl Default for PosixNodeConfig {
             node_id: NodeIdSource::MachineId(PathBuf::from(DEFAULT_MACHINE_ID)),
             memory_bytes: DEFAULT_MEMORY_BYTES,
             local_serial: None,
+            os: None,
             fuel_per_call: DEFAULT_FUEL_PER_CALL,
             driver: crate::driver::DriverChoice::None,
             espnow_bridge: None,
@@ -256,21 +287,76 @@ impl PosixNodeConfig {
                 .ok_or_else(|| err(ENV_FUEL_PER_CALL, &v, "not 1000000..=1000000000"))?,
             None => d.fuel_per_call,
         };
+        let os = match (set(ENV_OS_SLOTS), set(ENV_OS_STATE)) {
+            (None, None) => None,
+            (Some(v), Some(state)) => {
+                let parts: Vec<&str> = v.split(',').map(str::trim).collect();
+                if parts.len() != 2 || parts.iter().any(|p| p.is_empty()) {
+                    return Err(err(ENV_OS_SLOTS, &v, "not two paths, a,b"));
+                }
+                let reboot = match get(ENV_OS_REBOOT).map(|r| r.trim().to_owned()) {
+                    None => DEFAULT_OS_REBOOT
+                        .split_whitespace()
+                        .map(str::to_owned)
+                        .collect(),
+                    Some(r) if r == "none" => Vec::new(),
+                    Some(r) => r.split_whitespace().map(str::to_owned).collect(),
+                };
+                Some(OsConfig {
+                    slots: [PathBuf::from(parts[0]), PathBuf::from(parts[1])],
+                    state: PathBuf::from(state.trim()),
+                    cmdline: get(ENV_OS_CMDLINE).map_or(PathBuf::from(DEFAULT_OS_CMDLINE), |c| {
+                        PathBuf::from(c.trim())
+                    }),
+                    reboot,
+                })
+            }
+            (Some(v), None) => {
+                return Err(err(
+                    ENV_OS_STATE,
+                    &v,
+                    "required with MW_POSIX_NODE_OS_SLOTS",
+                ));
+            }
+            (None, Some(v)) => {
+                return Err(err(
+                    ENV_OS_SLOTS,
+                    &v,
+                    "required with MW_POSIX_NODE_OS_STATE",
+                ));
+            }
+        };
         let inputs = set(ENV_KD240_INPUTS);
         let driver = match set(ENV_DRIVER).as_deref().map(str::trim) {
             None | Some("none") => {
                 if let Some(v) = inputs {
-                    return Err(err(ENV_KD240_INPUTS, &v, "only with MW_POSIX_NODE_DRIVER=kd240"));
+                    return Err(err(
+                        ENV_KD240_INPUTS,
+                        &v,
+                        "only with MW_POSIX_NODE_DRIVER=kd240",
+                    ));
                 }
                 crate::driver::DriverChoice::None
             }
-            Some("sim") => crate::driver::DriverChoice::Sim,
             Some("kd240") => crate::driver::DriverChoice::Kd240(match inputs {
-                Some(v) => crate::driver::kd240::parse_inputs(&v)
-                    .map_err(|_| err(ENV_KD240_INPUTS, &v, "not point=chip:offset[:low], comma-separated"))?,
+                Some(v) => crate::driver::kd240::parse_inputs(&v).map_err(|_| {
+                    err(
+                        ENV_KD240_INPUTS,
+                        &v,
+                        "not point=chip:offset[:low], comma-separated",
+                    )
+                })?,
                 None => Vec::new(),
             }),
-            Some(other) => return Err(err(ENV_DRIVER, other, "not none, sim or kd240")),
+            Some(name)
+                if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                    && !name.is_empty() =>
+            {
+                crate::driver::DriverChoice::Named(name.to_owned())
+            }
+            Some(other) => {
+                return Err(err(ENV_DRIVER, other, "not none, kd240 or a driver's name"));
+            }
         };
         let espnow_bridge = get(ENV_ESPNOW_BRIDGE).map(|v| v.trim().to_owned());
         let espnow_downlink = match get(ENV_ESPNOW_DOWNLINK) {
@@ -287,7 +373,8 @@ impl PosixNodeConfig {
         };
         let mdns = match set(ENV_MDNS) {
             None => d.mdns,
-            Some(v) => MdnsMode::parse(&v).ok_or_else(|| err(ENV_MDNS, &v, "not off, on or a unicast IPv4 address"))?,
+            Some(v) => MdnsMode::parse(&v)
+                .ok_or_else(|| err(ENV_MDNS, &v, "not off, on or a unicast IPv4 address"))?,
         };
         Ok(PosixNodeConfig {
             state,
@@ -301,6 +388,7 @@ impl PosixNodeConfig {
             zenoh_sys,
             mdns,
             deprecated: used.into_inner(),
+            os,
         })
     }
 
@@ -338,7 +426,11 @@ pub fn parse_downlink(v: &str) -> Result<Vec<DownlinkFilter>, &'static str> {
         if key.as_str() != "app" && !key.as_str().starts_with("app/") {
             return Err("only keys under app are broadcast");
         }
-        out.push(if prefix { Filter::Prefix(key) } else { Filter::Exact(key) });
+        out.push(if prefix {
+            Filter::Prefix(key)
+        } else {
+            Filter::Exact(key)
+        });
     }
     if out.len() > MAX_ESPNOW_DOWNLINK {
         return Err("more than 8 filters");
@@ -365,7 +457,12 @@ mod tests {
     use middleware::SenderId;
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
-        move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| (*v).to_owned())
+        move |k| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| (*v).to_owned())
+        }
     }
 
     #[test]
@@ -373,11 +470,15 @@ mod tests {
         let c = PosixNodeConfig::from_env(&env(&[])).expect("defaults");
         assert_eq!(c, PosixNodeConfig::default());
         assert_eq!(c.state, PathBuf::from("/var/lib/mw-posix-node"));
-        assert_eq!(c.node_id, NodeIdSource::MachineId(PathBuf::from("/etc/machine-id")));
+        assert_eq!(
+            c.node_id,
+            NodeIdSource::MachineId(PathBuf::from("/etc/machine-id"))
+        );
         assert_eq!(c.memory_bytes, 1024 * 1024);
         assert_eq!(c.local_serial, None);
         // Empty is unset.
-        let c = PosixNodeConfig::from_env(&env(&[(ENV_STATE, ""), (ENV_MEMORY_BYTES, " ")])).expect("empty");
+        let c = PosixNodeConfig::from_env(&env(&[(ENV_STATE, ""), (ENV_MEMORY_BYTES, " ")]))
+            .expect("empty");
         assert_eq!(c, PosixNodeConfig::default());
     }
 
@@ -391,7 +492,10 @@ mod tests {
         ]))
         .expect("config");
         assert_eq!(c.state, PathBuf::from("/srv/node"));
-        assert_eq!(c.node_id, NodeIdSource::MachineId(PathBuf::from("/run/machine-id")));
+        assert_eq!(
+            c.node_id,
+            NodeIdSource::MachineId(PathBuf::from("/run/machine-id"))
+        );
         assert_eq!(c.memory_bytes, 65536);
         assert_eq!(c.local_serial.as_deref(), Some("/dev/ttyGS0"));
         // A configured node id wins over the machine id file.
@@ -401,16 +505,28 @@ mod tests {
             (ENV_MEMORY_BYTES, "67108864"),
         ]))
         .expect("config");
-        assert_eq!(c.node_id, NodeIdSource::Configured(SenderId([0, 0, 0, 0, 0, 0, 0, 0xff])));
+        assert_eq!(
+            c.node_id,
+            NodeIdSource::Configured(SenderId([0, 0, 0, 0, 0, 0, 0, 0xff]))
+        );
         assert_eq!(c.memory_bytes, 64 * 1024 * 1024);
     }
 
     #[test]
     fn pn1_the_gateway_state_defaults_under_the_node_state() {
         let node = Path::new("/var/lib/mw-posix-node");
-        assert_eq!(gateway_state_dir(None, node), PathBuf::from("/var/lib/mw-posix-node/gateway"));
-        assert_eq!(gateway_state_dir(Some(" "), node), PathBuf::from("/var/lib/mw-posix-node/gateway"));
-        assert_eq!(gateway_state_dir(Some("/srv/gw"), node), PathBuf::from("/srv/gw"));
+        assert_eq!(
+            gateway_state_dir(None, node),
+            PathBuf::from("/var/lib/mw-posix-node/gateway")
+        );
+        assert_eq!(
+            gateway_state_dir(Some(" "), node),
+            PathBuf::from("/var/lib/mw-posix-node/gateway")
+        );
+        assert_eq!(
+            gateway_state_dir(Some("/srv/gw"), node),
+            PathBuf::from("/srv/gw")
+        );
     }
 
     #[test]
@@ -442,8 +558,16 @@ mod tests {
         assert_eq!(c.memory_bytes, 131072);
         // The new name wins, and only old names actually used are reported.
         assert_eq!(c.local_serial.as_deref(), Some("/dev/ttyGS0"));
-        assert_eq!(c.deprecated, ["MW_PI_NODE_STATE", "MW_PI_NODE_MEMORY_BYTES"]);
-        assert!(PosixNodeConfig::from_env(&env(&[])).unwrap().deprecated.is_empty());
+        assert_eq!(
+            c.deprecated,
+            ["MW_PI_NODE_STATE", "MW_PI_NODE_MEMORY_BYTES"]
+        );
+        assert!(
+            PosixNodeConfig::from_env(&env(&[]))
+                .unwrap()
+                .deprecated
+                .is_empty()
+        );
         // An old name's bad value is still refused.
         assert!(PosixNodeConfig::from_env(&env(&[("MW_PI_NODE_MEMORY_BYTES", "7")])).is_err());
         assert_eq!(legacy_name(ENV_NODE_ID), "MW_PI_NODE_NODE_ID");
@@ -457,26 +581,60 @@ mod tests {
         assert_eq!(c.state, PathBuf::from(LEGACY_STATE));
         assert_eq!(c.deprecated, [LEGACY_STATE]);
         let both = |_: &Path| true;
-        assert_eq!(d.clone().with_legacy_state(both).state, PathBuf::from(DEFAULT_STATE));
+        assert_eq!(
+            d.clone().with_legacy_state(both).state,
+            PathBuf::from(DEFAULT_STATE)
+        );
         let neither = |_: &Path| false;
-        assert_eq!(d.clone().with_legacy_state(neither).state, PathBuf::from(DEFAULT_STATE));
-        let configured = PosixNodeConfig { state: PathBuf::from("/srv/x"), ..d };
-        assert_eq!(configured.with_legacy_state(only_old).state, PathBuf::from("/srv/x"));
+        assert_eq!(
+            d.clone().with_legacy_state(neither).state,
+            PathBuf::from(DEFAULT_STATE)
+        );
+        let configured = PosixNodeConfig {
+            state: PathBuf::from("/srv/x"),
+            ..d
+        };
+        assert_eq!(
+            configured.with_legacy_state(only_old).state,
+            PathBuf::from("/srv/x")
+        );
     }
 
     #[test]
     fn pn19_the_driver_is_chosen_by_name() {
         use crate::driver::DriverChoice;
-        assert_eq!(PosixNodeConfig::from_env(&env(&[])).unwrap().driver, DriverChoice::None);
-        assert_eq!(PosixNodeConfig::from_env(&env(&[(ENV_DRIVER, "sim")])).unwrap().driver, DriverChoice::Sim);
-        let c =
-            PosixNodeConfig::from_env(&env(&[(ENV_DRIVER, "kd240"), (ENV_KD240_INPUTS, "x_home=gpiochip2:12:low")]))
-                .unwrap();
-        let DriverChoice::Kd240(lines) = c.driver else { panic!() };
-        assert_eq!((lines[0].point.as_str(), lines[0].offset, lines[0].active_low), ("x_home", 12, true));
+        assert_eq!(
+            PosixNodeConfig::from_env(&env(&[])).unwrap().driver,
+            DriverChoice::None
+        );
+        assert_eq!(
+            PosixNodeConfig::from_env(&env(&[(ENV_DRIVER, "emco-sim")]))
+                .unwrap()
+                .driver,
+            DriverChoice::Named("emco-sim".into())
+        );
+        let c = PosixNodeConfig::from_env(&env(&[
+            (ENV_DRIVER, "kd240"),
+            (ENV_KD240_INPUTS, "x_home=gpiochip2:12:low"),
+        ]))
+        .unwrap();
+        let DriverChoice::Kd240(lines) = c.driver else {
+            panic!()
+        };
+        assert_eq!(
+            (
+                lines[0].point.as_str(),
+                lines[0].offset,
+                lines[0].active_low
+            ),
+            ("x_home", 12, true)
+        );
         for (pairs, var) in [
-            (&[(ENV_DRIVER, "linuxcnc")][..], ENV_DRIVER),
-            (&[(ENV_DRIVER, "kd240"), (ENV_KD240_INPUTS, "nonsense")][..], ENV_KD240_INPUTS),
+            (&[(ENV_DRIVER, "Bad_Name")][..], ENV_DRIVER),
+            (
+                &[(ENV_DRIVER, "kd240"), (ENV_KD240_INPUTS, "nonsense")][..],
+                ENV_KD240_INPUTS,
+            ),
             (&[(ENV_KD240_INPUTS, "x=c:1")][..], ENV_KD240_INPUTS),
         ] {
             assert_eq!(PosixNodeConfig::from_env(&env(pairs)).unwrap_err().var, var);
@@ -487,7 +645,9 @@ mod tests {
     fn eg11_espnow_defaults_off() {
         let c = PosixNodeConfig::from_env(&env(&[])).unwrap();
         assert_eq!((c.espnow_bridge, c.espnow_downlink), (None, Vec::new()));
-        let c = PosixNodeConfig::from_env(&env(&[(ENV_ESPNOW_BRIDGE, " "), (ENV_ESPNOW_DOWNLINK, "")])).unwrap();
+        let c =
+            PosixNodeConfig::from_env(&env(&[(ENV_ESPNOW_BRIDGE, " "), (ENV_ESPNOW_DOWNLINK, "")]))
+                .unwrap();
         assert_eq!(c, PosixNodeConfig::default());
     }
 
@@ -502,11 +662,18 @@ mod tests {
         assert_eq!(c.espnow_bridge.as_deref(), Some("/dev/ttyUSB0"));
         assert_eq!(
             c.espnow_downlink,
-            [Filter::Prefix(KeyBuf::new("app/cmd").unwrap()), Filter::Exact(KeyBuf::new("app/time").unwrap())]
+            [
+                Filter::Prefix(KeyBuf::new("app/cmd").unwrap()),
+                Filter::Exact(KeyBuf::new("app/time").unwrap())
+            ]
         );
-        assert_eq!(parse_downlink("app/**").unwrap(), [Filter::Prefix(KeyBuf::new("app").unwrap())]);
+        assert_eq!(
+            parse_downlink("app/**").unwrap(),
+            [Filter::Prefix(KeyBuf::new("app").unwrap())]
+        );
         // The old prefix is read too.
-        let c = PosixNodeConfig::from_env(&env(&[("MW_PI_NODE_ESPNOW_BRIDGE", "/dev/ttyUSB1")])).unwrap();
+        let c = PosixNodeConfig::from_env(&env(&[("MW_PI_NODE_ESPNOW_BRIDGE", "/dev/ttyUSB1")]))
+            .unwrap();
         assert_eq!(c.espnow_bridge.as_deref(), Some("/dev/ttyUSB1"));
         assert_eq!(c.deprecated, ["MW_PI_NODE_ESPNOW_BRIDGE"]);
     }
@@ -514,7 +681,14 @@ mod tests {
     #[test]
     fn eg11_bad_downlink_names_the_variable() {
         let nine = ["app/a"; 9].join(",");
-        for bad in ["sys/info", "disc/**", "apple", "app//x", "app/*", nine.as_str()] {
+        for bad in [
+            "sys/info",
+            "disc/**",
+            "apple",
+            "app//x",
+            "app/*",
+            nine.as_str(),
+        ] {
             let e = PosixNodeConfig::from_env(&env(&[(ENV_ESPNOW_DOWNLINK, bad)])).expect_err(bad);
             assert_eq!(e.var, ENV_ESPNOW_DOWNLINK, "{bad}");
             assert_eq!(e.value, bad);
@@ -529,22 +703,43 @@ mod tests {
         assert_eq!(c.fuel_per_call, 5_000_000);
         for bad in ["999999", "2000000000", "lots"] {
             assert_eq!(
-                PosixNodeConfig::from_env(&env(&[(ENV_FUEL_PER_CALL, bad)])).unwrap_err().var,
+                PosixNodeConfig::from_env(&env(&[(ENV_FUEL_PER_CALL, bad)]))
+                    .unwrap_err()
+                    .var,
                 ENV_FUEL_PER_CALL
             );
         }
         assert_eq!(crate::limits(1 << 20).fuel_per_call, DEFAULT_FUEL_PER_CALL);
-        assert_eq!(crate::limits(1 << 20).max_subscriptions as usize, middleware::wasm_abi::SLOT_MAX);
+        assert_eq!(
+            crate::limits(1 << 20).max_subscriptions as usize,
+            middleware::wasm_abi::SLOT_MAX
+        );
     }
 
     #[test]
     fn pn26_zenoh_sys_defaults_on() {
         assert!(PosixNodeConfig::default().zenoh_sys);
         assert!(PosixNodeConfig::from_env(&env(&[])).unwrap().zenoh_sys);
-        assert!(PosixNodeConfig::from_env(&env(&[(ENV_ZENOH_SYS, " ")])).unwrap().zenoh_sys);
-        assert!(PosixNodeConfig::from_env(&env(&[(ENV_ZENOH_SYS, "on")])).unwrap().zenoh_sys);
-        assert!(!PosixNodeConfig::from_env(&env(&[(ENV_ZENOH_SYS, "off")])).unwrap().zenoh_sys);
-        assert!(!PosixNodeConfig::from_env(&env(&[(ENV_ZENOH_SYS, " off ")])).unwrap().zenoh_sys);
+        assert!(
+            PosixNodeConfig::from_env(&env(&[(ENV_ZENOH_SYS, " ")]))
+                .unwrap()
+                .zenoh_sys
+        );
+        assert!(
+            PosixNodeConfig::from_env(&env(&[(ENV_ZENOH_SYS, "on")]))
+                .unwrap()
+                .zenoh_sys
+        );
+        assert!(
+            !PosixNodeConfig::from_env(&env(&[(ENV_ZENOH_SYS, "off")]))
+                .unwrap()
+                .zenoh_sys
+        );
+        assert!(
+            !PosixNodeConfig::from_env(&env(&[(ENV_ZENOH_SYS, " off ")]))
+                .unwrap()
+                .zenoh_sys
+        );
     }
 
     #[test]
@@ -568,7 +763,10 @@ mod tests {
     fn d27_mdns_defaults_off() {
         assert_eq!(MdnsMode::default(), MdnsMode::Off);
         assert_eq!(PosixNodeConfig::default().mdns, MdnsMode::Off);
-        assert_eq!(PosixNodeConfig::from_env(&env(&[])).unwrap().mdns, MdnsMode::Off);
+        assert_eq!(
+            PosixNodeConfig::from_env(&env(&[])).unwrap().mdns,
+            MdnsMode::Off
+        );
         assert_eq!(mdns(""), Ok(MdnsMode::Off));
         assert_eq!(mdns("  "), Ok(MdnsMode::Off));
     }
@@ -579,9 +777,18 @@ mod tests {
         assert_eq!(mdns("off"), Ok(MdnsMode::Off));
         assert_eq!(mdns("on"), Ok(MdnsMode::Auto));
         assert_eq!(mdns(" on "), Ok(MdnsMode::Auto));
-        assert_eq!(mdns("192.168.1.20"), Ok(MdnsMode::Pinned(Ipv4Addr::new(192, 168, 1, 20))));
-        assert_eq!(mdns(" 10.0.0.2 "), Ok(MdnsMode::Pinned(Ipv4Addr::new(10, 0, 0, 2))));
-        assert_eq!(mdns("169.254.3.4"), Ok(MdnsMode::Pinned(Ipv4Addr::new(169, 254, 3, 4))));
+        assert_eq!(
+            mdns("192.168.1.20"),
+            Ok(MdnsMode::Pinned(Ipv4Addr::new(192, 168, 1, 20)))
+        );
+        assert_eq!(
+            mdns(" 10.0.0.2 "),
+            Ok(MdnsMode::Pinned(Ipv4Addr::new(10, 0, 0, 2)))
+        );
+        assert_eq!(
+            mdns("169.254.3.4"),
+            Ok(MdnsMode::Pinned(Ipv4Addr::new(169, 254, 3, 4)))
+        );
     }
 
     #[test]
@@ -615,5 +822,43 @@ mod tests {
         let c = PosixNodeConfig::from_env(&env(&[("MW_PI_NODE_MDNS", "on")])).unwrap();
         assert_eq!(c.mdns, MdnsMode::Off);
         assert!(c.deprecated.is_empty());
+    }
+
+    #[test]
+    fn os_root_is_configured_by_its_slots_and_state_together() {
+        let c = PosixNodeConfig::from_env(&env(&[
+            (ENV_OS_SLOTS, "/dev/a,/dev/b"),
+            (ENV_OS_STATE, "/dev/card"),
+        ]))
+        .unwrap();
+        let os = c.os.expect("configured");
+        assert_eq!(os.slots, [PathBuf::from("/dev/a"), PathBuf::from("/dev/b")]);
+        assert_eq!(os.state, PathBuf::from("/dev/card"));
+        assert_eq!(os.cmdline, PathBuf::from(DEFAULT_OS_CMDLINE));
+        assert_eq!(os.reboot, ["systemctl", "--no-block", "reboot"]);
+        let none = PosixNodeConfig::from_env(&env(&[
+            (ENV_OS_SLOTS, "/dev/a,/dev/b"),
+            (ENV_OS_STATE, "/dev/card"),
+            (ENV_OS_REBOOT, "none"),
+        ]))
+        .unwrap();
+        assert!(none.os.unwrap().reboot.is_empty());
+        assert!(PosixNodeConfig::default().os.is_none());
+    }
+
+    #[test]
+    fn os_root_refuses_a_half_configuration_and_a_bad_slot_list() {
+        let only_slots =
+            PosixNodeConfig::from_env(&env(&[(ENV_OS_SLOTS, "/dev/a,/dev/b")])).expect_err("state");
+        assert_eq!(only_slots.var, ENV_OS_STATE);
+        let only_state =
+            PosixNodeConfig::from_env(&env(&[(ENV_OS_STATE, "/dev/card")])).expect_err("slots");
+        assert_eq!(only_state.var, ENV_OS_SLOTS);
+        let three = PosixNodeConfig::from_env(&env(&[
+            (ENV_OS_SLOTS, "/dev/a,/dev/b,/dev/c"),
+            (ENV_OS_STATE, "/dev/card"),
+        ]))
+        .expect_err("three");
+        assert_eq!(three.var, ENV_OS_SLOTS);
     }
 }

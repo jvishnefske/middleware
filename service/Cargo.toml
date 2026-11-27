@@ -1,6 +1,6 @@
 [package]
 name = "mw-service"
-version = "0.6.0"
+version = "26.11.21"
 edition = "2024"
 rust-version = "1.88"
 description = "Mesh service runner: write a Handler, get a meshed, traced, SPIFFE-authenticated gRPC service with its Kubernetes manifests"
@@ -23,9 +23,13 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json",
 opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "rt-tokio"] }
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "trace"] }
-# The runner's Zenoh client configuration (`zenoh::Config`); the same
-# zenoh as `middleware`'s `zenoh` feature, nothing new in the tree.
+# Zenoh 1.10, the same zenoh as `middleware`'s `zenoh` feature (one zenoh
+# in the tree): the runner's client configuration (`zenoh::Config`) and the
+# router's ACL model (`zenoh_router`), key-expression inclusion exactly as
+# the router evaluates it.
 zenoh = "1.10"
+# Renders the router's config (JSON, which is JSON5) deterministically.
+serde_json = "1"
 
 [dev-dependencies]
 middleware = { path = "..", features = ["grpc", "istio", "dns-sd", "zenoh", "postcard"] }
@@ -38,3 +42,17 @@ opentelemetry-proto = { version = "0.33", default-features = false, features = [
 tokio-stream = { version = "0.1", features = ["net"] }
 bytes = "1"
 http = "1"
+
+# Examples' unit tests run under `cargo test` (design.md MS23 and MS60 cite them);
+# without `test = true` cargo only builds examples.
+[[example]]
+name = "demo_echo"
+test = true
+
+[[example]]
+name = "demo_caller"
+test = true
+
+[[example]]
+name = "zenoh_router_manifests"
+test = true

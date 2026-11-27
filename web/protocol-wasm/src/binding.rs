@@ -17,7 +17,7 @@
 //!   `sys/peers` is known);
 //! * an adapter that does not take its local source, or whose output the
 //!   channel does not take (`middleware::stream::adapt::Adapter::output`);
-//! * ABI 8: a machine channel bound to anything but a key or a driver
+//! * ABI 9: a machine channel bound to anything but a key or a driver
 //!   point, a driver point bound to a channel that is not a machine one,
 //!   or a driver point on a node whose manifest lists no control modules.
 //!   Whether the point exists, and fits, is the node's check (its

@@ -19,7 +19,7 @@
 //! | 2 [`Target::Key`]    | a key (not under `sys/`)                    |
 //! | 3 [`Target::Remote`] | node id (8), then a key                     |
 //! | 4 [`Target::Adapted`] | [`Adapter`] code u8, parameter u16 LE, then an inner target byte and its body (Local, Key or Remote) |
-//! | 5 [`Target::Driver`] (ABI 8) | a control-module point's name ([`crate::loader::control`]; channel-name rules) |
+//! | 5 [`Target::Driver`] (ABI 9) | a control-module point's name ([`crate::loader::control`]; channel-name rules) |
 //!
 //! A driver target binds a machine channel to one of the node's native
 //! drivers: the runtime carries it on the node-internal key `drv/<point>`
@@ -79,7 +79,7 @@ pub mod target {
     pub const REMOTE: u8 = 3;
     /// [`super::Target::Adapted`].
     pub const ADAPTED: u8 = 4;
-    /// [`super::Target::Driver`] (ABI 8).
+    /// [`super::Target::Driver`] (ABI 9).
     pub const DRIVER: u8 = 5;
 }
 
@@ -162,7 +162,7 @@ pub enum Endpoint<'a> {
         /// The key.
         key: Key<'a>,
     },
-    /// A control-module point of one of this node's drivers (ABI 8),
+    /// A control-module point of one of this node's drivers (ABI 9),
     /// carried on [`driver_key`].
     Driver(&'a str),
 }
@@ -188,7 +188,7 @@ pub enum Target<'a> {
         /// The transformation.
         adapter: Adapter,
     },
-    /// A control-module point of one of this node's drivers (ABI 8).
+    /// A control-module point of one of this node's drivers (ABI 9).
     Driver(&'a str),
 }
 

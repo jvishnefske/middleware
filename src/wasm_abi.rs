@@ -86,7 +86,20 @@
 //! A bridge handle (`bridge::BRIDGE_BASE..`) works with `route_stop` and
 //! `route_stat`. A device with one link answers `Unsupported`.
 //!
-//! Added in ABI 7 (logical channels declared in the image's `mw.channels`
+//! Added in ABI 7 (WS2812-style LED strips; arguments, frame layout and
+//! timing in [`ledstrip`]):
+//!
+//! | name             | params                                 | result            |
+//! |------------------|----------------------------------------|-------------------|
+//! | `ledstrip_open`  | `pin, count` (LEDs, `1..=ledstrip::MAX_LEDS`) | handle ≥ 0 or error |
+//! | `ledstrip_write` | `handle, ptr, len` (G, R, B bytes per LED) | 0 (sent) or error |
+//! | `ledstrip_close` | `handle`                               | 0 or error        |
+//!
+//! `ledstrip_write` is synchronous and bounded (about 30 µs per LED plus
+//! the latch gap); the host encodes the pulse train, so the payload never
+//! times a pulse. The data pin passes the same checks as `gpio_output`.
+//!
+//! Added in ABI 8 (logical channels declared in the image's `mw.channels`
 //! custom section and bound by the host; rules in [`channels`]):
 //!
 //! | name              | params                        | result            |
@@ -110,6 +123,23 @@
 //! [`periph::MAX_I2C`] each) before returning; a missing acknowledge or a
 //! bus error is `Transport`. Using a PWM timer or I2C bus before opening it
 //! is `Busy`.
+//!
+//! Added in ABI 10 (the node's manifest; layout in [`crate::loader::manifest`]):
+//!
+//! | name           | params                                   | result            |
+//! |----------------|------------------------------------------|-------------------|
+//! | `manifest`     | `ptr, cap` (writes the encoded manifest) | bytes written or error |
+//!
+//! `manifest` writes the same bytes `sys/manifest` replies with (the node's
+//! [`loader::manifest::Manifest`](crate::loader::manifest::Manifest), its
+//! node id included) at `ptr`, and returns their length. The manifest is at
+//! most [`loader::manifest::MANIFEST_MAX`] (384) bytes. `cap` is the size of
+//! the guest buffer: a `cap` below the manifest's length is `InvalidArgument`
+//! and nothing is written, so a payload never sees a truncated manifest; a
+//! negative `cap` is `InvalidArgument`; a window `ptr..ptr + cap` outside
+//! linear memory is `OutOfBounds`; a device without a manifest answers
+//! `Unsupported`. On an ABI 9 host a payload importing it fails to load with
+//! an unknown-import error.
 //!
 //! # Interrupt model
 //!
@@ -162,6 +192,7 @@
 pub mod bridge;
 pub mod channels;
 pub mod events;
+pub mod ledstrip;
 pub mod machine;
 pub mod periph;
 pub mod route;
@@ -174,14 +205,16 @@ pub mod serve;
 /// added interrupts, timers, SPI and UART DMA; revision 3 added PWM, ADC
 /// and I2C; revision 4 added DMA routes; revision 5 added serving requests
 /// (`serve`, `node_id`, the `on_request` export); revision 6 added
-/// bridging between links (`route_bridge`); revision 7 added logical
-/// channels (`channel_open`, `channel_publish`, the `mw.channels` section);
-/// revision 8 added no imports but the machine channel kinds
+/// bridging between links (`route_bridge`); revision 7 added LED strips
+/// (`ledstrip_open`, `ledstrip_write`, `ledstrip_close`); revision 8 added
+/// logical channels (`channel_open`, `channel_publish`, the `mw.channels`
+/// section); revision 9 added no imports but the machine channel kinds
 /// ([`channels::DataKind::Digital`] to `Segments`, messages in [`machine`])
 /// and bindings to a node's control-module points
 /// ([`crate::loader::binding::Target::Driver`]). A payload that declares a
-/// machine channel needs a host of 8; one that does not loads on 7.
-pub const ABI_VERSION: u16 = 8;
+/// machine channel needs a host of 9; one that does not loads on 8. Revision
+/// 10 added the `manifest` import, so a payload reads the node's manifest.
+pub const ABI_VERSION: u16 = 10;
 
 /// Module name for every host import.
 pub const IMPORT_MODULE: &str = "mw";
@@ -189,7 +222,7 @@ pub const IMPORT_MODULE: &str = "mw";
 /// Maximum concurrent subscriptions per payload.
 pub const MAX_SUBSCRIPTIONS: usize = 8;
 
-/// ABI 8: the most subscriptions any host offers. A host may give a
+/// ABI 9: the most subscriptions any host offers. A host may give a
 /// payload more than [`MAX_SUBSCRIPTIONS`] (a Linux node does; a
 /// microcontroller keeps the default), never more than this: an input
 /// channel's handle is its slot, and slots must stay below the first
@@ -395,6 +428,22 @@ pub const IMPORTS: &[Import] = &[
     },
     // ABI 7
     Import {
+        name: "ledstrip_open",
+        params: 2,
+        returns: true,
+    },
+    Import {
+        name: "ledstrip_write",
+        params: 3,
+        returns: true,
+    },
+    Import {
+        name: "ledstrip_close",
+        params: 1,
+        returns: true,
+    },
+    // ABI 8
+    Import {
         name: "channel_open",
         params: 2,
         returns: true,
@@ -402,6 +451,12 @@ pub const IMPORTS: &[Import] = &[
     Import {
         name: "channel_publish",
         params: 3,
+        returns: true,
+    },
+    // ABI 10
+    Import {
+        name: "manifest",
+        params: 2,
         returns: true,
     },
 ];
@@ -430,8 +485,19 @@ pub const ABI5_IMPORTS: usize = 32;
 pub const ABI6_IMPORTS: usize = 33;
 
 /// Number of imports in ABI 7 (the prefix of [`IMPORTS`] up to
-/// `channel_publish`); ABI 8 has the same.
-pub const ABI7_IMPORTS: usize = 35;
+/// `ledstrip_close`).
+pub const ABI7_IMPORTS: usize = 36;
+
+/// Number of imports in ABI 8 (the prefix of [`IMPORTS`] up to
+/// `channel_publish`).
+pub const ABI8_IMPORTS: usize = 38;
+
+/// Number of imports in ABI 9 (the same as ABI 8: ABI 9 added none).
+pub const ABI9_IMPORTS: usize = 38;
+
+/// Number of imports in ABI 10 (the prefix of [`IMPORTS`] up to `manifest`,
+/// which is all of them).
+pub const ABI10_IMPORTS: usize = 39;
 
 /// The number of imports a host implementing ABI `version` provides (the
 /// prefix of [`IMPORTS`]); `None` for a revision that does not exist.
@@ -444,7 +510,9 @@ pub const fn imports_in(version: u16) -> Option<usize> {
         5 => Some(ABI5_IMPORTS),
         6 => Some(ABI6_IMPORTS),
         7 => Some(ABI7_IMPORTS),
-        8 => Some(IMPORTS.len()),
+        8 => Some(ABI8_IMPORTS),
+        9 => Some(ABI9_IMPORTS),
+        10 => Some(ABI10_IMPORTS),
         _ => None,
     }
 }
@@ -619,26 +687,48 @@ mod tests {
                 .map(|i| (i.name, i.params))
                 .eq([("route_bridge", 4)])
         );
+        let abi7 = [
+            ("ledstrip_open", 2),
+            ("ledstrip_write", 3),
+            ("ledstrip_close", 1),
+        ];
         assert!(
-            IMPORTS[ABI6_IMPORTS..]
+            IMPORTS[ABI6_IMPORTS..ABI7_IMPORTS]
+                .iter()
+                .map(|i| (i.name, i.params))
+                .eq(abi7)
+        );
+        assert!(
+            IMPORTS[ABI7_IMPORTS..ABI8_IMPORTS]
                 .iter()
                 .map(|i| (i.name, i.params))
                 .eq([("channel_open", 2), ("channel_publish", 3)])
         );
+        assert!(IMPORTS[ABI8_IMPORTS..ABI9_IMPORTS].is_empty());
+        assert!(
+            IMPORTS[ABI9_IMPORTS..ABI10_IMPORTS]
+                .iter()
+                .map(|i| (i.name, i.params))
+                .eq([("manifest", 2)])
+        );
         assert!(IMPORTS[ABI2_IMPORTS..].iter().all(|i| i.returns));
-        assert_eq!(ABI7_IMPORTS, IMPORTS.len(), "ABI 8 added no imports");
-        assert_eq!(ABI_VERSION, 8);
+        assert_eq!(ABI9_IMPORTS, ABI8_IMPORTS, "ABI 9 added no imports");
+        assert_eq!(ABI10_IMPORTS, IMPORTS.len(), "ABI 10 adds manifest");
+        assert_eq!(ABI_VERSION, 10);
     }
 
     #[test]
     fn an_abi4_host_does_not_know_the_abi5_imports() {
         assert_eq!(imports_in(ABI_VERSION), Some(IMPORTS.len()));
         assert_eq!(imports_in(0), None);
-        assert_eq!(imports_in(7), imports_in(8));
-        assert_eq!(imports_in(9), None);
+        assert_eq!(imports_in(8), imports_in(9));
+        assert_eq!(imports_in(10), Some(IMPORTS.len()));
+        assert_eq!(imports_in(11), None);
+        assert_eq!(import_in(9, "manifest"), None);
+        assert_eq!(import_in(10, "manifest"), import("manifest"));
         for name in ["channel_open", "channel_publish"] {
-            assert_eq!(import_in(6, name), None, "{name}");
-            assert_eq!(import_in(7, name), import(name));
+            assert_eq!(import_in(7, name), None, "{name}");
+            assert_eq!(import_in(8, name), import(name));
         }
         for name in ["serve", "node_id"] {
             assert_eq!(import_in(4, name), None, "{name}");
@@ -648,8 +738,12 @@ mod tests {
         assert_eq!(import_in(5, "route_bridge"), None);
         assert_eq!(import_in(6, "route_bridge"), import("route_bridge"));
         assert_eq!(import_in(6, "node_id"), import("node_id"));
+        for name in ["ledstrip_open", "ledstrip_write", "ledstrip_close"] {
+            assert_eq!(import_in(6, name), None, "{name}");
+            assert_eq!(import_in(7, name), import(name));
+        }
         assert_eq!(import_in(1, "gpio_irq"), None);
-        assert_eq!(import_in(9, "log"), None);
+        assert_eq!(import_in(11, "log"), None);
     }
 
     #[test]

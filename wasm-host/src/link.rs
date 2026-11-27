@@ -24,23 +24,41 @@
 //! and `node_id` writes the device's id into guest memory after checking
 //! the range.
 //!
-//! The ABI 3 import
+//! The ABI 10 `manifest` import is registered by `link_abi10`: it writes the
+//! device's encoded manifest, and only once the manifest fits the payload's
+//! `cap`.
+//!
+//! The ABI 7 LED-strip imports are registered by `link_abi7`;
+//! `ledstrip_write` copies the frame through a stack buffer of
+//! [`ledstrip::MAX_FRAME`] bytes before the device runs.
+//!
+//! The ABI 3 imports
 //! `i2c_transfer` is synchronous and copies through two stack buffers of
 //! [`periph::MAX_I2C`] bytes: transmit bytes leave guest memory before the
 //! device runs, received bytes enter it only after the device succeeds.
 
+#[cfg(test)]
 use alloc::string::{String, ToString};
+#[cfg(test)]
 use alloc::vec::Vec;
 
+use middleware::loader::manifest::MANIFEST_MAX;
+#[cfg(any(feature = "wasmi", test))]
+use middleware::wasm_abi;
+#[cfg(feature = "wasmi")]
+use middleware::wasm_abi::IMPORT_MODULE;
 use middleware::wasm_abi::bridge;
+use middleware::wasm_abi::ledstrip::{self, LedStripSpec};
 use middleware::wasm_abi::periph::{
     self, I2cConfig, MAX_I2C, PwmDuty, PwmSpec, SpiConfig, TimerSpec, UartConfig,
 };
 use middleware::wasm_abi::route::{self, RouteStat};
-use middleware::wasm_abi::{self, AbiError, IMPORT_MODULE, MAX_MESSAGE, guest_range};
+use middleware::wasm_abi::{AbiError, MAX_MESSAGE, guest_range};
+#[cfg(feature = "wasmi")]
 use wasmi::{Caller, Engine, Extern, Linker, StoreLimits};
 
 use crate::abi::{self, Schedule, Slot};
+use crate::fixed::{Scratch, Serves, Subscriptions, text};
 use crate::{Device, InitLog};
 
 /// Which optional exports the module provides.
@@ -58,42 +76,78 @@ pub struct Exports {
     pub requests: bool,
 }
 
-/// Everything the host keeps per payload, stored as the wasmi store data.
+/// Everything the host keeps per payload (on the `wasmi` backend, the
+/// store data). Its keys, copy buffer, log and channel table are fixed-size
+/// and inline ([`crate::fixed`]): the state allocates nothing.
 pub struct State<D> {
     /// The board the payload drives.
     pub device: D,
     /// Subscribed keys; the index is the slot passed to `on_message`.
-    pub subscriptions: Vec<String>,
+    pub subscriptions: Subscriptions,
     /// The most subscriptions ([`crate::Limits::max_subscriptions`]).
     pub max_subscriptions: usize,
     /// Served keys (ABI 5); the index is the slot passed to `on_request`.
-    /// Its capacity of [`wasm_abi::serve::MAX_SERVES`] is reserved at load.
-    pub serves: Vec<String>,
+    /// At most [`wasm_abi::serve::MAX_SERVES`].
+    pub serves: Serves,
     /// Active `tick` schedule, if any.
     pub schedule: Option<Schedule>,
     /// Optional exports present in the module.
     pub exports: Exports,
-    /// Memory limiter consulted by wasmi on growth.
+    /// Memory limiter consulted by wasmi on growth (the `wasmi` backend
+    /// only; `micro` takes its cap at instantiation).
+    #[cfg(feature = "wasmi")]
     pub limits: StoreLimits,
-    /// Host copy buffer for DMA and UART imports; its capacity of
-    /// [`periph::MAX_DMA`] bytes is reserved at load, so it never
-    /// reallocates.
-    pub scratch: Vec<u8>,
+    /// Host copy buffer for DMA and UART imports, [`periph::MAX_DMA`]
+    /// bytes.
+    pub scratch: Scratch,
     /// While `init` runs, a bounded copy of its log lines (see [`InitLog`]);
     /// `None` at all other times.
     pub init_log: Option<InitLog>,
     /// The I2C devices sampled routes own (SC3): the payload's
     /// `i2c_transfer` to one of them is `Busy` until its route stops.
     pub i2c_owners: route::I2cOwners,
-    /// The declared channels and what they resolved to (ABI 7).
+    /// The declared channels and what they resolved to (ABI 8).
     pub channels: crate::channels::ChannelTable,
 }
 
+impl<D> State<D> {
+    /// The state of a fresh payload: no keys, schedule, routes or channels
+    /// yet. It may hold `max_subscriptions` subscriptions and linear memory
+    /// may grow to `max_memory_bytes`.
+    pub(crate) fn new(
+        device: D,
+        exports: Exports,
+        max_subscriptions: usize,
+        max_memory_bytes: u32,
+    ) -> Self {
+        #[cfg(not(feature = "wasmi"))]
+        let _ = max_memory_bytes;
+        State {
+            device,
+            subscriptions: Subscriptions::new(),
+            max_subscriptions,
+            serves: Serves::new(),
+            schedule: None,
+            exports,
+            #[cfg(feature = "wasmi")]
+            limits: wasmi::StoreLimitsBuilder::new()
+                .memory_size(abi::memory_bytes(max_memory_bytes))
+                .memories(1)
+                .instances(1)
+                .build(),
+            scratch: Scratch::new(),
+            init_log: None,
+            i2c_owners: route::I2cOwners::new(),
+            channels: crate::channels::ChannelTable::default(),
+        }
+    }
+}
+
 /// The first `n` bytes of the scratch buffer (`n <= MAX_DMA`), zeroed.
-fn scratch(buf: &mut Vec<u8>, n: usize) -> &mut [u8] {
-    let n = n.min(periph::MAX_DMA);
+fn scratch(buf: &mut Scratch, n: usize) -> &mut [u8] {
     buf.clear();
-    buf.resize(n, 0);
+    // Cannot fail: `n` is within the capacity.
+    let _ = buf.resize(n.min(periph::MAX_DMA), 0);
     buf.as_mut_slice()
 }
 
@@ -304,7 +358,7 @@ pub fn start_route<D: Device>(
     }
 }
 
-/// `channel_open(name_ptr, name_len)` (ABI 7): the input's subscription
+/// `channel_open(name_ptr, name_len)` (ABI 8): the input's subscription
 /// slot or the output's handle ([`crate::channels::ChannelTable::open`]).
 pub fn channel_open_call<D>(
     mem: &[u8],
@@ -317,7 +371,7 @@ pub fn channel_open_call<D>(
     st.channels.open(name)
 }
 
-/// `channel_publish(handle, data_ptr, data_len)` (ABI 7): publishes on the
+/// `channel_publish(handle, data_ptr, data_len)` (ABI 8): publishes on the
 /// output channel's bound key; `InvalidArgument` for any other handle.
 pub fn channel_publish_call<D: Device>(
     mem: &[u8],
@@ -384,6 +438,35 @@ pub fn route_stat_call<D: Device>(
     Ok(abi::count_code(st.device.route_stat(handle, stat)?))
 }
 
+/// `ledstrip_open(pin, count)` (ABI 7): returns the strip handle.
+pub fn ledstrip_open_call<D: Device>(
+    st: &mut State<D>,
+    (pin, count): (i32, i32),
+) -> Result<i32, AbiError> {
+    let handle = st.device.ledstrip_open(LedStripSpec::parse(pin, count)?)?;
+    abi::ledstrip_handle_code(handle)
+}
+
+/// `ledstrip_write(handle, ptr, len)` (ABI 7): copies the frame out of
+/// guest memory into a stack buffer, then sends it.
+pub fn ledstrip_write_call<D: Device>(
+    mem: &[u8],
+    st: &mut State<D>,
+    (handle, ptr, len): (i32, i32, i32),
+) -> Result<(), AbiError> {
+    let (handle, range) = abi::ledstrip_write(handle, ptr, len, mem.len())?;
+    let src = mem.get(range).ok_or(AbiError::OutOfBounds)?;
+    let mut buf = [0u8; ledstrip::MAX_FRAME];
+    let frame = buf.get_mut(..src.len()).ok_or(AbiError::InvalidArgument)?;
+    frame.copy_from_slice(src);
+    st.device.ledstrip_write(handle, frame)
+}
+
+/// `ledstrip_close(handle)` (ABI 7).
+pub fn ledstrip_close_call<D: Device>(st: &mut State<D>, handle: i32) -> Result<(), AbiError> {
+    st.device.ledstrip_close(ledstrip::ledstrip_handle(handle)?)
+}
+
 /// Copies the first `reported` bytes of `buf` (clamped to its length) into
 /// guest memory at `start`; returns the count copied.
 fn copy_out(mem: &mut [u8], start: usize, buf: &[u8], reported: usize) -> Result<i32, AbiError> {
@@ -441,7 +524,9 @@ pub fn subscribe_call<D>(mem: &[u8], st: &mut State<D>, kp: i32, kl: i32) -> Res
     }
     let slot = abi::subscribe_slot(&st.subscriptions, key.as_str(), st.max_subscriptions)?;
     if let Slot::New(_) = slot {
-        st.subscriptions.push(key.as_str().to_string());
+        st.subscriptions
+            .push(text(key.as_str()))
+            .map_err(|_| AbiError::NoResources)?;
     }
     i32::try_from(slot.index()).map_err(|_| AbiError::NoResources)
 }
@@ -465,8 +550,13 @@ pub fn serve_call<D: Device>(
     }
     let slot = abi::serve_slot(&st.serves, key.as_str())?;
     if let Slot::New(_) = slot {
+        if st.serves.is_full() {
+            return Err(AbiError::NoResources);
+        }
         st.device.serve(key)?;
-        st.serves.push(key.as_str().to_string());
+        st.serves
+            .push(text(key.as_str()))
+            .map_err(|_| AbiError::NoResources)?;
     }
     i32::try_from(slot.index()).map_err(|_| AbiError::NoResources)
 }
@@ -487,6 +577,28 @@ pub fn node_id_call<D: Device>(
     Ok(())
 }
 
+/// `manifest(ptr, cap)` (ABI 10): writes the device's encoded manifest at
+/// `ptr` and returns its length. The window is checked first; the device
+/// encodes into a host buffer, and guest memory is written only once the
+/// manifest is known to fit `cap`, so a short `cap` never leaves a partial
+/// manifest behind.
+pub fn manifest_call<D: Device>(
+    mem: &mut [u8],
+    st: &mut State<D>,
+    ptr: i32,
+    cap: i32,
+) -> Result<i32, AbiError> {
+    let target = abi::manifest_target(ptr, cap, mem.len())?;
+    let mut buf = [0u8; MANIFEST_MAX];
+    let len = st.device.manifest(&mut buf)?;
+    let n = abi::manifest_len(len, target.len())?;
+    let bytes = buf.get(..n).ok_or(AbiError::NoResources)?;
+    mem.get_mut(target.start..target.start + n)
+        .ok_or(AbiError::OutOfBounds)?
+        .copy_from_slice(bytes);
+    i32::try_from(n).map_err(|_| AbiError::NoResources)
+}
+
 /// `set_tick(period_ms)`.
 pub fn set_tick_call<D: Device>(st: &mut State<D>, period: i32) -> Result<(), AbiError> {
     let now = st.device.now_ms();
@@ -494,6 +606,7 @@ pub fn set_tick_call<D: Device>(st: &mut State<D>, period: i32) -> Result<(), Ab
     Ok(())
 }
 
+#[cfg(feature = "wasmi")]
 /// Fetches the payload's exported memory, or `None` if it has none.
 fn memory<D>(caller: &Caller<'_, State<D>>) -> Option<wasmi::Memory> {
     caller
@@ -501,6 +614,7 @@ fn memory<D>(caller: &Caller<'_, State<D>>) -> Option<wasmi::Memory> {
         .and_then(Extern::into_memory)
 }
 
+#[cfg(feature = "wasmi")]
 /// Runs `f` with linear memory and the state, folding errors into codes.
 fn with_memory<D, F>(mut caller: Caller<'_, State<D>>, f: F) -> i32
 where
@@ -516,10 +630,11 @@ where
 }
 
 /// Folds a unit result into `0` or an error code.
-fn ok0(r: Result<(), AbiError>) -> Result<i32, AbiError> {
+pub(crate) fn ok0(r: Result<(), AbiError>) -> Result<i32, AbiError> {
     r.map(|()| 0)
 }
 
+#[cfg(feature = "wasmi")]
 /// Builds a linker providing every import in [`wasm_abi::IMPORTS`].
 pub fn linker<D: Device + 'static>(engine: &Engine) -> Result<Linker<State<D>>, wasmi::Error> {
     let mut l = Linker::<State<D>>::new(engine);
@@ -584,11 +699,27 @@ pub fn linker<D: Device + 'static>(engine: &Engine) -> Result<Linker<State<D>>, 
     link_abi5(&mut l)?;
     link_abi6(&mut l)?;
     link_abi7(&mut l)?;
+    link_abi8(&mut l)?;
+    link_abi10(&mut l)?;
     Ok(l)
 }
 
-/// Registers the ABI 7 imports (channels).
-fn link_abi7<D: Device + 'static>(l: &mut Linker<State<D>>) -> Result<(), wasmi::Error> {
+#[cfg(feature = "wasmi")]
+/// Registers the ABI 10 import (the node's manifest).
+fn link_abi10<D: Device + 'static>(l: &mut Linker<State<D>>) -> Result<(), wasmi::Error> {
+    l.func_wrap(
+        IMPORT_MODULE,
+        "manifest",
+        |c: Caller<'_, State<D>>, ptr: i32, cap: i32| {
+            with_memory(c, |mem, st| manifest_call(mem, st, ptr, cap))
+        },
+    )?;
+    Ok(())
+}
+
+#[cfg(feature = "wasmi")]
+/// Registers the ABI 8 imports (channels).
+fn link_abi8<D: Device + 'static>(l: &mut Linker<State<D>>) -> Result<(), wasmi::Error> {
     let m = IMPORT_MODULE;
     l.func_wrap(
         m,
@@ -607,6 +738,7 @@ fn link_abi7<D: Device + 'static>(l: &mut Linker<State<D>>) -> Result<(), wasmi:
     Ok(())
 }
 
+#[cfg(feature = "wasmi")]
 /// Registers the ABI 6 import (bridging between links).
 fn link_abi6<D: Device + 'static>(l: &mut Linker<State<D>>) -> Result<(), wasmi::Error> {
     l.func_wrap(
@@ -619,6 +751,7 @@ fn link_abi6<D: Device + 'static>(l: &mut Linker<State<D>>) -> Result<(), wasmi:
     Ok(())
 }
 
+#[cfg(feature = "wasmi")]
 /// Registers the ABI 5 imports (serving requests).
 fn link_abi5<D: Device + 'static>(l: &mut Linker<State<D>>) -> Result<(), wasmi::Error> {
     let m = IMPORT_MODULE;
@@ -631,6 +764,7 @@ fn link_abi5<D: Device + 'static>(l: &mut Linker<State<D>>) -> Result<(), wasmi:
     Ok(())
 }
 
+#[cfg(feature = "wasmi")]
 /// Registers the ABI 2 imports (interrupts, timers, SPI and UART DMA).
 fn link_abi2<D: Device + 'static>(l: &mut Linker<State<D>>) -> Result<(), wasmi::Error> {
     let m = IMPORT_MODULE;
@@ -712,6 +846,7 @@ fn link_abi2<D: Device + 'static>(l: &mut Linker<State<D>>) -> Result<(), wasmi:
     Ok(())
 }
 
+#[cfg(feature = "wasmi")]
 /// Registers the ABI 3 imports (PWM, ADC, I2C).
 fn link_abi3<D: Device + 'static>(l: &mut Linker<State<D>>) -> Result<(), wasmi::Error> {
     let m = IMPORT_MODULE;
@@ -759,6 +894,7 @@ fn link_abi3<D: Device + 'static>(l: &mut Linker<State<D>>) -> Result<(), wasmi:
     Ok(())
 }
 
+#[cfg(feature = "wasmi")]
 /// Registers the ABI 4 imports (DMA routes).
 fn link_abi4<D: Device + 'static>(l: &mut Linker<State<D>>) -> Result<(), wasmi::Error> {
     let m = IMPORT_MODULE;
@@ -795,6 +931,36 @@ fn link_abi4<D: Device + 'static>(l: &mut Linker<State<D>>) -> Result<(), wasmi:
     Ok(())
 }
 
+#[cfg(feature = "wasmi")]
+/// Registers the ABI 7 imports (LED strips).
+fn link_abi7<D: Device + 'static>(l: &mut Linker<State<D>>) -> Result<(), wasmi::Error> {
+    let m = IMPORT_MODULE;
+    l.func_wrap(
+        m,
+        "ledstrip_open",
+        |mut c: Caller<'_, State<D>>, pin: i32, count: i32| {
+            abi::result_code(ledstrip_open_call(c.data_mut(), (pin, count)))
+        },
+    )?;
+    l.func_wrap(
+        m,
+        "ledstrip_write",
+        |c: Caller<'_, State<D>>, handle: i32, ptr: i32, len: i32| {
+            with_memory(c, |mem, st| {
+                ok0(ledstrip_write_call(mem, st, (handle, ptr, len)))
+            })
+        },
+    )?;
+    l.func_wrap(
+        m,
+        "ledstrip_close",
+        |mut c: Caller<'_, State<D>>, handle: i32| {
+            abi::result_code(ok0(ledstrip_close_call(c.data_mut(), handle)))
+        },
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -808,6 +974,7 @@ mod tests {
         published: Vec<(String, Vec<u8>)>,
         served: Vec<String>,
         node: Option<middleware::SenderId>,
+        manifest: Option<Vec<u8>>,
     }
 
     /// A board with an IMU at 0x1f on I2C bus 0 and no microphone.
@@ -850,6 +1017,13 @@ mod tests {
         }
         fn node_id(&mut self) -> Result<middleware::SenderId, AbiError> {
             self.node.ok_or(AbiError::Unsupported)
+        }
+        fn manifest(&mut self, out: &mut [u8]) -> Result<usize, AbiError> {
+            let m = self.manifest.as_ref().ok_or(AbiError::Unsupported)?;
+            out.get_mut(..m.len())
+                .ok_or(AbiError::NoResources)?
+                .copy_from_slice(m);
+            Ok(m.len())
         }
     }
 
@@ -970,19 +1144,7 @@ mod tests {
     }
 
     fn state_on<D>(device: D, exports: Exports) -> State<D> {
-        State {
-            device,
-            subscriptions: Vec::new(),
-            max_subscriptions: wasm_abi::MAX_SUBSCRIPTIONS,
-            serves: Vec::new(),
-            schedule: None,
-            exports,
-            limits: wasmi::StoreLimitsBuilder::new().build(),
-            scratch: Vec::new(),
-            init_log: None,
-            i2c_owners: route::I2cOwners::new(),
-            channels: crate::channels::ChannelTable::default(),
-        }
+        State::new(device, exports, wasm_abi::MAX_SUBSCRIPTIONS, u32::MAX)
     }
 
     #[test]
@@ -1025,7 +1187,7 @@ mod tests {
         });
         assert_eq!(subscribe_call(&mem, &mut st, 0, 5), Ok(0));
         assert_eq!(subscribe_call(&mem, &mut st, 0, 5), Ok(0));
-        assert_eq!(st.subscriptions, vec!["a/key".to_string()]);
+        assert_eq!(st.subscriptions, ["a/key"]);
     }
 
     #[test]
@@ -1042,7 +1204,7 @@ mod tests {
         });
         assert_eq!(serve_call(&mem, &mut st, 0, 5), Ok(0));
         assert_eq!(serve_call(&mem, &mut st, 0, 5), Ok(0), "again: same slot");
-        assert_eq!(st.serves, vec!["a/key".to_string()]);
+        assert_eq!(st.serves, ["a/key"]);
         assert_eq!(st.device.served, vec!["a/key".to_string()], "asked once");
         assert_eq!(serve_call(&mem, &mut st, 2, 9), Err(AbiError::OutOfBounds));
         mem[..4].copy_from_slice(b"sys/");
@@ -1072,6 +1234,40 @@ mod tests {
         assert!(mem.iter().all(|&b| b == 0xAA));
         assert_eq!(node_id_call(&mut mem, &mut st, 8), Ok(()));
         assert_eq!(&mem[8..], &[1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn manifest_checks_the_cap_and_the_device() {
+        let mut mem = vec![0xAAu8; 64];
+        let mut st = state(Exports::default());
+        // No manifest on the device: nothing is written.
+        assert_eq!(
+            manifest_call(&mut mem, &mut st, 0, 64),
+            Err(AbiError::Unsupported)
+        );
+        assert!(mem.iter().all(|&b| b == 0xAA));
+        st.device.manifest = Some(vec![7u8; 40]);
+        // A cap below the manifest's length is refused, with no partial write.
+        assert_eq!(
+            manifest_call(&mut mem, &mut st, 0, 39),
+            Err(AbiError::InvalidArgument)
+        );
+        assert!(mem.iter().all(|&b| b == 0xAA));
+        // Negative cap and a window outside memory are refused before the device.
+        assert_eq!(
+            manifest_call(&mut mem, &mut st, 0, -1),
+            Err(AbiError::InvalidArgument)
+        );
+        assert_eq!(
+            manifest_call(&mut mem, &mut st, 40, 40),
+            Err(AbiError::OutOfBounds)
+        );
+        assert!(mem.iter().all(|&b| b == 0xAA));
+        // A cap that fits writes exactly the manifest and returns its length.
+        assert_eq!(manifest_call(&mut mem, &mut st, 8, 48), Ok(40));
+        assert!(mem[..8].iter().all(|&b| b == 0xAA));
+        assert!(mem[8..48].iter().all(|&b| b == 7));
+        assert!(mem[48..].iter().all(|&b| b == 0xAA));
     }
 
     #[test]

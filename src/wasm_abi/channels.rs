@@ -1,4 +1,4 @@
-//! ABI 7: a payload's logical channels, declared in its image (CH1–CH6).
+//! ABI 8: a payload's logical channels, declared in its image (CH1–CH6).
 //!
 //! A payload names the data it reads and writes ("accel", "audio", "cmd")
 //! instead of choosing route kinds and keys itself. The declarations live
@@ -18,7 +18,7 @@
 //! | 1     | name length, `1..=MAX_NAME`                                    |
 //! | …     | name: `a-z`, `0-9`, `_`                                        |
 //! | 1     | [`Direction`]: 0 in, 1 out                                     |
-//! | 1     | [`DataKind`]: 0 bytes, 1 samples, 2 frames; ABI 8: 3 digital, 4 position, 5 setpoint, 6 segments |
+//! | 1     | [`DataKind`]: 0 bytes, 1 samples, 2 frames; ABI 9: 3 digital, 4 position, 5 setpoint, 6 segments |
 //! | 1     | sensor: a [`SensorKind`] code, or [`ANY`] (always for bytes and frames) |
 //! | 1     | formats: mask over [`SampleFormat`] codes (samples) or [`PixelFormat`](super::route::PixelFormat) codes (frames); 0 = any; 0 for bytes |
 //! | 1     | channels per unit, 0 = any                                    |
@@ -26,11 +26,11 @@
 //! | 4     | highest rate, Hz, `>=` the lowest; `0, u32::MAX` = any         |
 //! | 1     | flags: bit 0 required; other bits 0                           |
 //!
-//! The machine kinds of ABI 8 ([`DataKind::Digital`] to
+//! The machine kinds of ABI 9 ([`DataKind::Digital`] to
 //! [`DataKind::Segments`], their messages in [`super::machine`]) take no
 //! sensor, formats or channel count, like bytes; they are bound to a
 //! node's control-module points ([`crate::loader::binding::Target::Driver`])
-//! or to keys. A host of ABI 7 refuses a section with them (an unknown
+//! or to keys. A host of ABI 8 refuses a section with them (an unknown
 //! kind is a [`ChannelError::Field`]), so a machine payload never starts on
 //! a node that cannot serve it.
 //!
@@ -61,7 +61,7 @@ pub const SECTION: &str = "mw.channels";
 /// The section format version.
 pub const VERSION: u8 = 1;
 
-/// Most channels a payload declares: 8 before ABI 8, 16 since (a machine
+/// Most channels a payload declares: 8 before ABI 9, 16 since (a machine
 /// payload's axes, switches, spindle, turret and queue).
 pub const MAX_CHANNELS: usize = 16;
 
@@ -98,16 +98,16 @@ pub enum DataKind {
     Samples = 1,
     /// [`crate::stream`] frame chunks.
     Frames = 2,
-    /// ABI 8: a switch or other two-state signal (limit and home switches,
+    /// ABI 9: a switch or other two-state signal (limit and home switches,
     /// the e-stop chain, turret in position): [`super::machine::Digital`].
     Digital = 3,
-    /// ABI 8: a measured position, encoder or step counts with a time
+    /// ABI 9: a measured position, encoder or step counts with a time
     /// stamp: [`super::machine::Position`].
     Position = 4,
-    /// ABI 8: a commanded value (spindle speed, turret station):
+    /// ABI 9: a commanded value (spindle speed, turret station):
     /// [`super::machine::Setpoint`].
     Setpoint = 5,
-    /// ABI 8: motion segments to a bounded queue (out), or the queue's
+    /// ABI 9: motion segments to a bounded queue (out), or the queue's
     /// state (in): [`super::machine::Segment`],
     /// [`super::machine::QueueState`].
     Segments = 6,
@@ -141,7 +141,7 @@ impl DataKind {
         }
     }
 
-    /// One of the machine kinds of ABI 8.
+    /// One of the machine kinds of ABI 9.
     pub const fn is_machine(self) -> bool {
         (self as u8) >= DataKind::Digital as u8
     }

@@ -1,4 +1,4 @@
-// ABI 8 (MC, CM) in the browser: machine channel kinds, driver binding
+// ABI 9 (MC, CM) in the browser: machine channel kinds, driver binding
 // targets, the manifest's control-module record and sys/manifest/cm pages.
 
 import { describe, expect, it } from "vitest";
@@ -18,7 +18,7 @@ function point(name: string, kind: number, flow: number, unit: number, min: numb
   return [name.length, ...new TextEncoder().encode(name), kind, flow, unit, ...new Uint8Array(b.buffer)];
 }
 
-describe("ABI 8 machine channels", () => {
+describe("ABI 9 machine channels", () => {
   it("declares machine kinds in a section and reads them back", () => {
     const decls: ChannelDecl[] = (["digital", "position", "setpoint", "segments"] as const).map((kind, i) => ({
       name: `m${i}`,

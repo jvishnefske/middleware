@@ -1,4 +1,4 @@
-//! ABI 8: the messages of the machine channel kinds (MC1–MC4).
+//! ABI 9: the messages of the machine channel kinds (MC1–MC4).
 //!
 //! A machine payload (a physical model: axes, a spindle, switches, a
 //! turret, the e-stop) declares channels of these kinds

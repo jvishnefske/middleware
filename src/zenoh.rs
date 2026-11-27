@@ -41,10 +41,22 @@
 //! the id is not detected, and [`Reply::sender`] in a gather,
 //! [`RequestMeta::sender`](crate::transport::RequestMeta) at a responder
 //! and [`SampleMeta::sender`](crate::transport::SampleMeta) are the
-//! sender's claim, not a verified fact. Authenticated identity needs Zenoh
-//! access control and authentication (router ACLs on `@mw/node/**`,
-//! `@mw/svc/**` and the application keys, with TLS or user/password
-//! authentication), which this backend does not configure.
+//! sender's claim, not a verified fact.
+//!
+//! That is the model for sessions that meet as peers. Authentication and
+//! authorisation are the router's job, and this backend configures
+//! neither: deployed behind the zenohd that `mw-service`'s `zenoh_router`
+//! renders (design.md Z19–Z22), every session is a `client` of one router
+//! that refuses links without valid user/password credentials and checks
+//! every message against rules derived from the service's spec (default
+//! deny). There a peer is an **authenticated connection with an authorised
+//! key space**: it publishes, subscribes, answers, queries and announces
+//! only what its principal declares, so it cannot answer for a kind it does
+//! not serve, announce another service's `@mw/svc/<kind>/*` or touch keys
+//! outside its grants (`sys/**` included). Still self-asserted even then:
+//! the Zenoh id and the [`SenderId`] in attachments (zenoh's ACL cannot
+//! bind a username to a Zenoh id, so per-node keys are granted for any
+//! node), and which instance of an allowed kind a principal announces.
 //!
 //! # Publish / subscribe
 //!
@@ -140,9 +152,13 @@
 //! queries between declarations inside that one session.
 
 pub mod discovery;
+#[cfg(feature = "zenoh-otel")]
+pub mod otel;
 pub mod responder;
 pub mod subscriber;
 pub mod wire;
+#[cfg(feature = "zenoh-ws")]
+pub mod wsbridge;
 
 pub use discovery::ZenohDiscovery;
 pub use responder::ZenohResponder;
@@ -163,7 +179,7 @@ use crate::dedup::Sequence;
 use crate::key::{Key, KeyError, KeyFilter, MAX_KEY_LEN};
 use crate::transport::{
     Flow, Gather, HandlerError, Limits, Publisher, Reply, RequestOptions, Requester, SenderId,
-    Subscribe, Target, copy_into,
+    Subscribe, Target, TraceParent, copy_into,
 };
 
 #[cfg(doc)]
@@ -246,6 +262,26 @@ pub enum ZenohError {
     /// Peers answered a record fetch with different records for one
     /// service, so none is trusted and no event is reported for it.
     ConflictingRecords,
+}
+
+#[cfg(feature = "zenoh-otel")]
+impl ZenohError {
+    /// A short stable name for span attributes and metric labels.
+    pub fn name(&self) -> &'static str {
+        match self {
+            ZenohError::Zenoh(_) => "zenoh",
+            ZenohError::BufferTooSmall { .. } => "buffer_too_small",
+            ZenohError::InvalidKey(_) => "invalid_key",
+            ZenohError::Handler(e) => otel::handler_name(*e),
+            ZenohError::NoReply => "no_reply",
+            ZenohError::Closed => "closed",
+            ZenohError::InvalidEndpoint => "invalid_endpoint",
+            ZenohError::InvalidInstance => "invalid_instance",
+            ZenohError::Record(_) => "record",
+            ZenohError::NotBrowsing => "not_browsing",
+            ZenohError::ConflictingRecords => "conflicting_records",
+        }
+    }
 }
 
 impl core::fmt::Display for ZenohError {
@@ -371,6 +407,21 @@ pub struct SessionConfig {
     connect: Vec<String>,
     mode: Mode,
     tls: Option<TlsFiles>,
+    client_tls: Option<ClientTls>,
+    answer_scouts: bool,
+}
+
+/// The client side of mutual TLS on a `tls/` connection: the root CA the
+/// router's certificate must chain to, and this session's own certificate
+/// and key (PEM files). The router checks the client certificate too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientTls {
+    /// The CA certificate (PEM).
+    pub ca: std::path::PathBuf,
+    /// This client's certificate chain (PEM).
+    pub cert: std::path::PathBuf,
+    /// This client's private key (PEM).
+    pub key: std::path::PathBuf,
 }
 
 impl SessionConfig {
@@ -409,14 +460,58 @@ impl SessionConfig {
         self
     }
 
+    /// Answers multicast scouts (UDP 224.0.0.224:7446), so `mwctl scout` and
+    /// other scouting peers find this session by the locators it listens on.
+    /// It only answers: the session never connects to what it hears (no
+    /// autoconnect), so the endpoints stay exactly those added here. Off by
+    /// default.
+    pub fn answer_scouts(mut self) -> Self {
+        self.answer_scouts = true;
+        self
+    }
+
+    /// Presents `tls`'s certificate on `tls/` connections and verifies the
+    /// peer against its CA (mutual TLS, name verified).
+    pub fn client_tls(mut self, tls: ClientTls) -> Self {
+        self.client_tls = Some(tls);
+        self
+    }
+
     /// Produces the Zenoh configuration. It reads no files.
     pub fn build(&self) -> Result<::zenoh::Config, ZenohError> {
         let mut config = ::zenoh::Config::default();
         config.insert_json5("mode", self.mode.json())?;
-        config.insert_json5("scouting/multicast/enabled", "false")?;
+        if self.answer_scouts {
+            config.insert_json5("scouting/multicast/enabled", "true")?;
+            // Answer scouts, never act on them: an empty autoconnect set.
+            config.insert_json5(
+                "scouting/multicast/autoconnect",
+                r#"{ router: [], peer: [], client: [] }"#,
+            )?;
+        } else {
+            config.insert_json5("scouting/multicast/enabled", "false")?;
+        }
         config.insert_json5("scouting/gossip/enabled", "false")?;
         config.insert_json5("listen/endpoints", &json_array(&self.listen)?)?;
-        config.insert_json5("connect/endpoints", &json_array(&self.connect)?)?;
+        // `client_tls`: a tls/ client reads its certificates from the
+        // endpoint's own config (`tls/host:port#key=value;...`), so they go
+        // on each tls/ endpoint.
+        if let Some(t) = &self.client_tls {
+            // Refused whatever the endpoints: a bad path is a bad config.
+            for p in [&t.ca, &t.cert, &t.key] {
+                tls_path(p)?;
+            }
+        }
+        let connect: Vec<String> = match &self.client_tls {
+            None => self.connect.clone(),
+            Some(t) => self
+                .connect
+                .iter()
+                .map(|e| tls_endpoint(e, t))
+                .collect::<Result<_, _>>()?,
+        };
+        config.insert_json5("connect/endpoints", &json_array(&connect)?)?;
+        // `tls`: the transport-level identity (see [mTLS](Self#mtls)).
         if let Some(files) = &self.tls {
             let tls = "transport/link/tls";
             for (item, path) in [
@@ -441,6 +536,33 @@ fn json_string(s: &str) -> Option<String> {
         return None;
     }
     Some(format!("\"{s}\""))
+}
+
+/// `endpoint` with `tls`'s client certificate parameters, when it is a `tls/`
+/// endpoint with none of its own (other endpoints are returned as they are).
+/// A tls/ client reads its certificates from its endpoint's config
+/// (`tls/host:port#key=value;...`), so this is how a session presents them.
+pub fn tls_endpoint(endpoint: &str, tls: &ClientTls) -> Result<String, ZenohError> {
+    if !endpoint.starts_with("tls/") || endpoint.contains('#') {
+        return Ok(endpoint.to_owned());
+    }
+    let params = format!(
+        "root_ca_certificate_file={};connect_certificate_file={};connect_private_key_file={};enable_mtls=true;verify_name_on_connect=true",
+        tls_path(&tls.ca)?,
+        tls_path(&tls.cert)?,
+        tls_path(&tls.key)?
+    );
+    Ok(format!("{endpoint}#{params}"))
+}
+
+/// A TLS file path as an endpoint parameter value: refused when it holds a
+/// character the endpoint syntax reads (`#`, `;`, `=`, `|`) or a quote.
+fn tls_path(p: &std::path::Path) -> Result<String, ZenohError> {
+    let text = p.to_str().ok_or(ZenohError::InvalidEndpoint)?;
+    if text.contains(['#', ';', '=', '|', '"', '\\']) {
+        return Err(ZenohError::InvalidEndpoint);
+    }
+    Ok(text.to_owned())
 }
 
 /// Renders endpoint strings as a JSON5 array, refusing characters that would
@@ -475,6 +597,8 @@ pub struct ZenohTransport {
     origin: u32,
     streams: BTreeMap<String, Sequence>,
     local_delivery: bool,
+    #[cfg(feature = "zenoh-otel")]
+    trace_context: bool,
 }
 
 impl Clone for ZenohTransport {
@@ -487,6 +611,8 @@ impl Clone for ZenohTransport {
             origin: next_origin(),
             streams: BTreeMap::new(),
             local_delivery: self.local_delivery,
+            #[cfg(feature = "zenoh-otel")]
+            trace_context: self.trace_context,
         }
     }
 }
@@ -504,7 +630,19 @@ impl ZenohTransport {
             origin: next_origin(),
             streams: BTreeMap::new(),
             local_delivery: false,
+            #[cfg(feature = "zenoh-otel")]
+            trace_context: false,
         }
+    }
+
+    /// The node id this session answers and publishes as: its per-node
+    /// queryables (`@mw/node/<id>/...`) are declared under `sender`, instead of
+    /// the hash of its Zenoh id. A device whose `sys/info` names `sender` as
+    /// its node is then the one `Target::Node(sender)` reaches. Call it before
+    /// the first responder is declared.
+    pub fn with_sender(mut self, sender: SenderId) -> Self {
+        self.sender = sender;
+        self
     }
 
     /// Opens a session from `config` and wraps it.
@@ -534,6 +672,19 @@ impl ZenohTransport {
     pub fn with_local_delivery(self, local_delivery: bool) -> Self {
         Self {
             local_delivery,
+            ..self
+        }
+    }
+
+    /// Returns a transport that puts its span's trace context on its
+    /// publications (attachment kind 3, see [`wire`]) and queries (the
+    /// query trace extension, in place of `RequestOptions::trace`), so
+    /// subscribers and responders continue the trace. Off by default: kind 3
+    /// is only for networks whose nodes all decode it. Feature `zenoh-otel`.
+    #[cfg(feature = "zenoh-otel")]
+    pub fn with_trace_context(self, trace_context: bool) -> Self {
+        Self {
+            trace_context,
             ..self
         }
     }
@@ -592,13 +743,18 @@ impl ZenohTransport {
         ZenohDiscovery::new(self.session.clone()).with_timeout(self.timeout)
     }
 
-    /// Sends the query for `key` per `options` with `target` routing.
+    /// Sends the query for `key` per `options` with `target` routing. The
+    /// attachment's trace extension carries `trace` (the caller passes
+    /// `options.trace`, or the request span's context with
+    /// [`with_trace_context`](Self::with_trace_context)) and
+    /// `options.request_id`.
     fn query(
         &self,
         key: Key<'_>,
         request: &[u8],
         options: &RequestOptions<'_>,
         target: QueryTarget,
+        trace: Option<TraceParent>,
     ) -> Result<FifoChannelHandler<ZenohReply>, ZenohError> {
         use ::zenoh::Wait;
         let timeout = options.timeout.unwrap_or(self.timeout);
@@ -611,8 +767,7 @@ impl ZenohTransport {
             Target::Node(id) => wire::node_key(id, key),
         };
         let attachment =
-            wire::encode_query(self.sender, deadline_ms, options.trace, options.request_id)
-                .to_vec();
+            wire::encode_query(self.sender, deadline_ms, trace, options.request_id).to_vec();
         let replies = self
             .session
             .get(selector)
@@ -638,13 +793,27 @@ impl Publisher for ZenohTransport {
     async fn publish(&mut self, key: Key<'_>, payload: &[u8]) -> Result<(), ZenohError> {
         let seq = self.streams.get(key.as_str()).copied().unwrap_or_default();
         self.streams.insert(key.as_str().to_owned(), seq.next());
-        let attachment = wire::encode_pub(self.sender, seq, wire::stream_id(self.origin, key));
-        self.session
+        let stream = wire::stream_id(self.origin, key);
+        #[cfg(feature = "zenoh-otel")]
+        let op = otel::Op::publish(key.as_str(), self.sender, seq.get(), stream, payload.len());
+        #[cfg(feature = "zenoh-otel")]
+        let trace = op.trace().filter(|_| self.trace_context);
+        #[cfg(not(feature = "zenoh-otel"))]
+        let trace: Option<TraceParent> = None;
+        let attachment = match trace {
+            Some(t) => wire::encode_pub_traced(self.sender, seq, stream, &t).to_vec(),
+            None => wire::encode_pub(self.sender, seq, stream).to_vec(),
+        };
+        let result = self
+            .session
             .put(key.as_str(), payload)
-            .attachment(attachment.to_vec())
+            .attachment(attachment)
             .congestion_control(CongestionControl::Block)
-            .await?;
-        Ok(())
+            .await
+            .map_err(ZenohError::from);
+        #[cfg(feature = "zenoh-otel")]
+        op.end(payload.len(), result.as_ref().err().map(ZenohError::name));
+        result
     }
 }
 
@@ -684,7 +853,33 @@ impl Requester for ZenohTransport {
         response: &'b mut [u8],
         options: &RequestOptions<'_>,
     ) -> Result<&'b [u8], ZenohError> {
-        let replies = self.query(key, request, options, QueryTarget::BestMatching)?;
+        #[cfg(feature = "zenoh-otel")]
+        {
+            let op = otel::Op::request(key.as_str(), options.target, request.len(), options.trace);
+            let trace = op.trace().filter(|_| self.trace_context).or(options.trace);
+            let result = self
+                .request_best(key, request, response, options, trace)
+                .await;
+            op.end(0, result.as_ref().err().map(ZenohError::name));
+            result
+        }
+        #[cfg(not(feature = "zenoh-otel"))]
+        self.request_best(key, request, response, options, options.trace)
+            .await
+    }
+}
+
+impl ZenohTransport {
+    /// `request_with`'s body: the first successful reply wins.
+    async fn request_best<'b>(
+        &self,
+        key: Key<'_>,
+        request: &[u8],
+        response: &'b mut [u8],
+        options: &RequestOptions<'_>,
+        trace: Option<TraceParent>,
+    ) -> Result<&'b [u8], ZenohError> {
+        let replies = self.query(key, request, options, QueryTarget::BestMatching, trace)?;
         let mut last_error = None;
         // The channel closes once every responder has answered or the
         // timeout elapses, so this loop is bounded by the timeout.
@@ -773,7 +968,20 @@ impl Gather for ZenohTransport {
         if max_replies == 0 {
             return Ok(0);
         }
-        let replies = self.query(key, request, options, QueryTarget::All)?;
+        #[cfg(feature = "zenoh-otel")]
+        let op = otel::Op::request(key.as_str(), options.target, request.len(), options.trace);
+        #[cfg(feature = "zenoh-otel")]
+        let trace = op.trace().filter(|_| self.trace_context).or(options.trace);
+        #[cfg(not(feature = "zenoh-otel"))]
+        let trace = options.trace;
+        let replies = match self.query(key, request, options, QueryTarget::All, trace) {
+            Ok(r) => r,
+            Err(e) => {
+                #[cfg(feature = "zenoh-otel")]
+                op.end(0, Some(e.name()));
+                return Err(e);
+            }
+        };
         let mut seen = 0;
         // Bounded by `max_replies` and by the query timeout, after which
         // Zenoh closes the channel.
@@ -791,6 +999,8 @@ impl Gather for ZenohTransport {
                 break;
             }
         }
+        #[cfg(feature = "zenoh-otel")]
+        op.end(0, None);
         Ok(seen)
     }
 }
@@ -950,5 +1160,116 @@ mod tests {
             <ZenohTransport as Publisher>::LIMITS,
             Limits::new(MAX_KEY_LEN, MAX_PAYLOAD)
         );
+    }
+}
+
+#[cfg(all(test, feature = "zenoh"))]
+mod client_tls_tests {
+    use super::*;
+
+    #[test]
+    fn a_client_session_is_in_client_mode_and_the_default_is_a_peer() {
+        let peer = SessionConfig::new().build().unwrap();
+        assert_eq!(peer.get_json("mode").unwrap(), r#""peer""#);
+        let client = SessionConfig::new()
+            .client()
+            .connect("tls/10.0.0.1:7447")
+            .build()
+            .unwrap();
+        assert_eq!(client.get_json("mode").unwrap(), r#""client""#);
+        assert!(
+            client
+                .get_json("connect/endpoints")
+                .unwrap()
+                .contains("10.0.0.1:7447")
+        );
+    }
+
+    #[test]
+    fn answering_scouts_enables_multicast_without_autoconnect() {
+        let off = SessionConfig::new().build().unwrap();
+        assert_eq!(off.get_json("scouting/multicast/enabled").unwrap(), "false");
+        let on = SessionConfig::new()
+            .listen("tcp/0.0.0.0:7447")
+            .answer_scouts()
+            .build()
+            .unwrap();
+        assert_eq!(on.get_json("scouting/multicast/enabled").unwrap(), "true");
+        let auto = on.get_json("scouting/multicast/autoconnect").unwrap();
+        assert!(
+            !auto.contains("router|") && !auto.contains("peer|"),
+            "{auto}"
+        );
+        assert_eq!(on.get_json("scouting/gossip/enabled").unwrap(), "false");
+    }
+
+    #[test]
+    fn client_tls_sets_mutual_tls_with_the_given_files() {
+        let tls = ClientTls {
+            ca: "/etc/mesh/tls/ca".into(),
+            cert: "/etc/mesh/tls/cert".into(),
+            key: "/etc/mesh/tls/key".into(),
+        };
+        let c = SessionConfig::new()
+            .connect("tls/mesh.updates.example:443")
+            .client_tls(tls)
+            .build()
+            .unwrap();
+        // The tls/ connect endpoint carries the parameters its link reads.
+        let eps = c.get_json("connect/endpoints").unwrap();
+        assert!(eps.contains("tls/mesh.updates.example:443#"), "{eps}");
+        assert!(
+            eps.contains("root_ca_certificate_file=/etc/mesh/tls/ca"),
+            "{eps}"
+        );
+        assert!(
+            eps.contains("connect_certificate_file=/etc/mesh/tls/cert"),
+            "{eps}"
+        );
+        assert!(
+            eps.contains("connect_private_key_file=/etc/mesh/tls/key"),
+            "{eps}"
+        );
+        assert!(eps.contains("enable_mtls=true"), "{eps}");
+    }
+
+    #[test]
+    fn no_client_tls_leaves_the_defaults_alone() {
+        let c = SessionConfig::new()
+            .connect("tcp/127.0.0.1:7447")
+            .build()
+            .unwrap();
+        assert_ne!(
+            c.get_json("transport/link/tls/enable_mtls").unwrap(),
+            "true"
+        );
+    }
+
+    #[test]
+    fn tcp_endpoints_get_no_tls_parameters() {
+        let tls = ClientTls {
+            ca: "/a".into(),
+            cert: "/c".into(),
+            key: "/k".into(),
+        };
+        let c = SessionConfig::new()
+            .connect("tcp/127.0.0.1:7447")
+            .client_tls(tls)
+            .build()
+            .unwrap();
+        assert_eq!(
+            c.get_json("connect/endpoints").unwrap(),
+            "[\"tcp/127.0.0.1:7447\"]"
+        );
+    }
+
+    #[test]
+    fn a_path_that_needs_escaping_is_refused() {
+        let tls = ClientTls {
+            ca: "/x\"y".into(),
+            cert: "/c".into(),
+            key: "/k".into(),
+        };
+        assert!(SessionConfig::new().client_tls(tls).build().is_err());
     }
 }

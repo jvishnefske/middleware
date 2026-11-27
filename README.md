@@ -8,7 +8,9 @@ request/response behind one set of traits, with pluggable transports.
 | `ble`      | BLE GATT and BLE advertising                      | `no_std`, no heap (RP2040)   |
 | `serial`   | COBS-framed link over any byte stream             | `no_std`, no heap            |
 | `espnow`   | ESP-NOW broadcast pub/sub                         | `no_std`, no heap            |
+| `smbus`    | SMBus multi-master message passing over I2C       | `no_std`, no heap (embedded-hal 1.0) |
 | `zenoh`    | Zenoh pub/sub, get/queryable, liveliness discovery | `std` + tokio               |
+| `zenoh-otel` | OpenTelemetry spans and metrics of the Zenoh backend, optional W3C trace context on the wire (off unless enabled) | `zenoh` + `opentelemetry` API |
 | `grpc`     | gRPC unary calls, a bus service, health           | `std` + tokio + tonic        |
 | `istio`    | Istio mesh helpers and `grpc::mesh` for `grpc`    | `std`                        |
 | `mdns`     | mDNS browse (`MdnsSocket`) and announce (`MdnsAnnouncer`) | `std` + tokio        |
@@ -40,6 +42,7 @@ The rustdoc of each backend is the authority; this is a summary of it.
 | `grpc` (`GrpcTransport`, `GrpcResponder`) | yes (bus service) | drop oldest, per-sender order | `grpc-timeout` plus local deadline | no (`UnsupportedTarget`) | no | `mw-client` id / SPIFFE ID from the sidecar's XFCC (`istio`, opt-in) | `GrpcAnnouncer` (health `SERVING`) | `MeshBrowse` (wraps a DNS-SD browser, checks health) | reported |
 | `grpc::mesh::MeshClient` (`istio`) | no | — | `grpc-timeout`, default 5 s | yes, if the directory record names the node | yes | client id / as above | — | — | — |
 | `serial::link` | yes | drop newest (inbox), per-sender order | no clock: caller bounds the call | ignored (one peer) | no | configured peer / none | `PubSubDiscovery` beacons | `PubSubDiscovery` | none |
+| `smbus` | yes (broadcast, general call) | drop newest (inbox), per-sender order | honoured (node clock), default 1 s; deadline carried | yes (SMBus address) | no | node address / none | `PubSubDiscovery` beacons | `PubSubDiscovery` | reported, per sender |
 | `espnow` | yes | drop newest, per-sender order | — (no request/response) | — | no | MAC / none | `PubSubDiscovery` beacons | `PubSubDiscovery` | none |
 | `ble` GATT | server notifies, client subscribes | drop newest, per-sender order | no clock: caller bounds the call | ignored (one peer) | no | server sees the link's peer / none | — | — | none |
 | `ble::advert` | yes | drop newest, no per-sender order | — | — | no | advertiser address / none | `PubSubDiscovery` beacons | `PubSubDiscovery` | none |
@@ -58,9 +61,9 @@ BLE carry neither; their handlers see `None`.
 The workspace crate `mw-service` (in `service/`) is the mesh service
 runner being built for 0.6: a service is declared with
 `Service::builder(name)`, and the same declaration is meant to produce its
-Kubernetes manifests. Its API and pure parts are in place; serving and
-manifest rendering are not implemented yet (see design.md, "Mesh service
-runner").
+Kubernetes manifests (`--print-manifests`). Its API, the runner and the
+manifest rendering are implemented; the CLI and the end-to-end run on the
+lab cluster are not yet (see design.md, "Mesh service runner").
 
 `examples/discover_and_call.rs` puts it together on loopback: one service
 kind announced over Zenoh, mDNS and a stub cluster DNS, every event fed
@@ -389,6 +392,47 @@ to. A PTY has no modem lines; the node leaves RTS and DTR alone on one
 documented, not covered by the tests, which run the node, the gateway
 and Zenoh in one process on loopback.
 
+## Ops with `mw`
+
+`tools/mw` (run it as `cargo run -p mw -- <command>`; `--help` lists the
+commands and options) takes an `mw-service` binary from source to the lab
+cluster and back. `mw build` builds the binary and its container image
+with nix into `target/mw/bin/` and `target/mw/images/`. `mw load` copies
+each image to every lab node and imports it into k3s's containerd, and
+`mw apply` renders the binary's own manifests for the locally loaded image
+(pull policy `Never`) and applies them, optionally scaling the Deployment.
+`mw status`, `mw logs` (every pod, the application and its `istio-proxy`
+sidecar) and `mw down` find what apply created by its
+`app.kubernetes.io/managed-by=mw-service` and `app.kubernetes.io/name`
+labels. `mw trace` takes a trace id or an `x-request-id`, asks Tempo
+through a temporary port-forward (or `MW_TEMPO_URL`), and prints the spans
+as a tree.
+
+Two commands provision identity. `mw zenoh apply <svc>…` gives each
+service its own Zenoh user with a password drawn from the operating
+system's random source; the passwords go straight to cluster Secrets (the
+router's dictionary `zenohd-auth` and one `zenoh-<svc>` per service, in
+`mw-service`'s credentials format) and are never written to disk. The
+dictionary and the router's ACL are rendered from the services named, so
+name every Zenoh service of the namespace each time.
+`mw robot enroll <name>` asks the lab's SPIRE server for a single-use join
+token and installs it, the trust bundle and a `robot.env` with the server
+and gateway addresses where the robot VM reads them (`/var/lib/mw-robot`;
+`robot.env` is replaced whole): a shared folder (`--robot-dir`),
+the VM itself over ssh (`--robot-host`), or a staging directory under
+`target/mw/robot/`.
+
+Every command is planned before anything runs, and `--dry-run` prints the
+plan instead of running it. Each step is one program with its argument
+vector, never a shell line, and the first failing step stops the run. The
+defaults follow the lab: nodes 192.168.66.11 and .12, the `apps`
+namespace, and the lab repository in `~/src/k8s-logstash-logging`, whose
+kubeconfig is fetched once into `target/mw/lab.yaml`. `MW_REPO`,
+`MW_LAB_DIR`, `MW_LAB_NODES`, `MW_KUBECONFIG`, `MW_TEMPO_URL`,
+`MW_IMAGE_TAG` and `MW_SSH_USER` override them. SSH to lab nodes never
+prompts and, like the lab's own scripts, does not pin host keys, because
+the VMs are rebuilt on an isolated bridge.
+
 ## Device platform
 
 | path                 | what                                                         |
@@ -403,6 +447,7 @@ and Zenoh in one process on loopback.
 | `keys/`              | public halves of the release keys (`mw-release.pub`: P-256 in the release workstation's TPM) |
 | `tools/espnow-bridge/` | ESP8266 USB↔ESP-NOW bridge sketch for `mwctl --espnow` (`check.sh`: codec test and build; upload with `arduino-cli upload --fqbn esp8266:esp8266:generic -p <port>`) |
 | `wasm-host/`         | WASM payload runtime (wasmi) implementing `wasm_abi`          |
+| `tools/mw-otel/`     | OTLP export for running middleware: `init()` for host services, `mw-otel-bridge` (boards' `sys/log` as logs, `sys/info` as `mw.node.up`, traffic as spans and metrics; `cargo run -p mw-otel -- --listen tcp/0.0.0.0:7447`), a Grafana dashboard (`grafana/`) and a collector config (`deploy/`) |
 | `tools/payload-sim/` | run a payload on the desktop: `cargo run -p payload-sim -- x.wasm` |
 | `tools/jpeg-fixtures/` | regenerate (or `--check`) the fake camera's baked JPEG frames in `fixtures/cam/` (8 frames at 240×240 and 120×120, baseline 4:2:0): `cargo run -p jpeg-fixtures` |
 | `payloads/`          | Rust payload SDK, examples, WAT and AssemblyScript templates |
@@ -435,7 +480,7 @@ magnetometer; its microphone at 8–48 kHz), its links and limits
 (`mwctl manifest`, the web Device page; design.md MF1–MF5). The `sys/info`
 capability bits are derived from it.
 
-Payloads (ABI 7) can name their data instead of keys and routes: they
+Payloads (ABI 8) can name their data instead of keys and routes: they
 declare channels in the image (`mw_payload::channels!`) and open them by
 name, and a separately signed binding decides what each channel is on a
 given node (a local source such as the microphone at 16 kHz levels, a key,

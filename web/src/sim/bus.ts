@@ -144,7 +144,7 @@ export class SimBus {
         // board's own listeners already.
         if (m.node === undefined) for (const f of [...this.listeners]) f(m.from, m.key, m.data);
         // The sender's node id, so a unit's channel bound to a remote node
-        // takes that node's publications only (ABI 7).
+        // takes that node's publications only (ABI 8).
         const node = m.node ?? this.unit(m.from)?.session.nodeId;
         for (const u of this.units) {
           if (u.id !== m.from && u.online && !u.session.trapped) u.session.deliver(m.key, m.data, node);

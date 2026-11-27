@@ -1,4 +1,4 @@
-;; ABI 7 channels (BD5, BD6): opens `audio` (an input) and `level` (an
+;; ABI 8 channels (BD5, BD6): opens `audio` (an input) and `level` (an
 ;; output) by name and republishes every `audio` message on `level`. The
 ;; `mw.channels` section is appended by the test (protocol-wasm
 ;; `withChannels`), since the WAT has no section syntax the browser's wabt

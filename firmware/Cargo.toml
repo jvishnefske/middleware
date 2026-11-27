@@ -1,6 +1,6 @@
 [package]
 name = "esp-base"
-version = "0.6.0"
+version = "26.11.21"
 edition = "2024"
 # The library (the pure core) builds with 1.91, so host crates in the
 # parent workspace (`posix-node/`, default toolchain) can depend on it. The
@@ -14,9 +14,12 @@ license = "MIT OR Apache-2.0"
 [workspace]
 
 [lib]
-# The pure core (`esp_base`): request dispatch, image layout, chip tables.
-# No ESP dependencies; unit tested on the host with `cargo test --lib`.
-path = "src/lib.rs"
+# The pure core (`esp_base`): request dispatch, image layout, chip tables,
+# board profiles. No ESP dependencies; unit tested on the host with
+# `cargo test --lib`. With a chip feature it also holds the imperative shell
+# (`esp_base::shell`), which a board crate runs with its own
+# `esp_base::board::Board`: depend on this package with e.g.
+# `default-features = false, features = ["esp32s3"]` (or `esp32`, `esp32c3`).
 
 [[bin]]
 name = "esp-base"
@@ -31,7 +34,7 @@ required-features = ["shell"]
 [features]
 # `trust` is on by default so `cargo test --lib` covers signed payloads; the
 # ESP8266 crate depends on this one with default features off.
-default = ["trust"]
+default = ["trust", "wasm-host?/wasmi"]
 # Signed payload updates: the dispatcher keeps the pinned key and checks
 # signed commits (middleware's `trust`: SHA-256 + Ed25519 verify).
 trust = ["middleware/trust"]
@@ -83,6 +86,13 @@ esp32c3 = [
 # the firmware still serves sys/info, the loader and flash storage, reports
 # firmware version `<ver>+no-wasm`, and refuses sys/payload/start.
 wasm = ["dep:wasm-host"]
+# The interpreter under the runtime. wasmi is the default wherever `wasm` is
+# on (`wasm-host?/wasmi` in `default`: it only takes effect once `wasm` has
+# enabled wasm-host). For the small one build with `--no-default-features`
+# and add `wasm-micro` to the chip feature (and `trust`); with both enabled wasmi wins.
+# `wasm-micro` runs modules in place without validating them (see the
+# wasm-micro crate docs) and builds for chips without CAS atomics.
+wasm-micro = ["wasm", "wasm-host/micro"]
 # ESP-NOW transport (esp-radio, Wi-Fi station on a fixed channel) and the
 # ABI 4 DMA routes that stream over it. On for the Xtensa chips; it needs the
 # payload runtime, so not for esp32c3 (no `wasm` there). Costs heap for the
@@ -92,7 +102,9 @@ espnow = ["wasm", "dep:esp-radio", "esp-rtos/esp-radio"]
 # 240×240 and 120×120 frames (middleware `cam-fixtures`, about 53 KB of
 # flash). On for the ESP32 and ESP32-S3 builds.
 cam-fixtures = ["middleware/cam-fixtures"]
-# Internal: the imperative shell's dependencies, pulled in by a chip feature.
+# The imperative shell (`esp_base::shell`) and its dependencies, pulled in
+# by a chip feature; on its own (without a chip feature) it is a
+# compile error.
 shell = [
   "dep:esp-hal",
   "dep:esp-rtos",
@@ -121,7 +133,7 @@ board-pins = { path = "../board-pins" }
 heapless = { version = "0.9", default-features = false }
 embedded-storage = "0.3.2"
 
-wasm-host = { path = "../wasm-host", optional = true }
+wasm-host = { path = "../wasm-host", optional = true, default-features = false }
 
 esp-hal = { version = "~1.2.2", features = ["unstable"], optional = true }
 esp-rtos = { version = "0.4.0", features = ["embassy", "esp-alloc"], optional = true }

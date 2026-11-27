@@ -110,19 +110,19 @@ export interface Manifest {
   limits?: { routes: number; subscriptions: number; channels: number; maxMessage: number };
   /** The board's model (a Linux node's device tree `model`), when sent. */
   board?: string;
-  /** ABI 8: the node lists control-module points at `sys/manifest/cm`. */
+  /** ABI 9: the node lists control-module points at `sys/manifest/cm`. */
   controlModules?: { points: number; pages: number };
   /** The `sys/info` capability bits the manifest implies, and their names. */
   caps: number;
   capNames: string[];
 }
 
-/** What a channel carries: ABI 7's kinds, and ABI 8's machine kinds. */
+/** What a channel carries: ABI 8's kinds, and ABI 9's machine kinds. */
 export type ChannelKind = "bytes" | "samples" | "frames" | MachineKind;
-/** ABI 8: a switch, a measured position, a commanded value, a segment queue. */
+/** ABI 9: a switch, a measured position, a commanded value, a segment queue. */
 export type MachineKind = "digital" | "position" | "setpoint" | "segments";
 
-/** One control-module point a node's driver exposes (ABI 8, `sys/manifest/cm`). */
+/** One control-module point a node's driver exposes (ABI 9, `sys/manifest/cm`). */
 export interface ControlPoint {
   name: string;
   kind: MachineKind;
@@ -142,7 +142,7 @@ export interface ControlPage {
   points: ControlPoint[];
 }
 
-/** A channel a payload declares in its `mw.channels` section (ABI 7). */
+/** A channel a payload declares in its `mw.channels` section (ABI 8). */
 export interface ChannelDecl {
   name: string;
   dir: "in" | "out";
@@ -176,7 +176,7 @@ export type Endpoint =
   | LocalSource
   | { kind: "key"; key: string }
   | { kind: "remote"; node: string; key: string }
-  /** ABI 8: a control-module point of the node's driver. */
+  /** ABI 9: a control-module point of the node's driver. */
   | { kind: "driver"; point: string };
 export type BindingTarget = Endpoint | { kind: "adapted"; adapter: Adapter; inner: Endpoint };
 
@@ -345,6 +345,10 @@ export type SimEvent =
   | { kind: "pwmSet"; timer: number; channel: number; duty: number }
   | { kind: "pwmStop"; timer: number }
   | { kind: "serve"; key: string }
+  | { kind: "ledstripOpen"; handle: number; pin: number; count: number }
+  /** A frame sent to an LED strip: G, R, B bytes per LED, nearest the pin first. */
+  | { kind: "ledstrip"; handle: number; pin: number; grb: Uint8Array }
+  | { kind: "ledstripClose"; handle: number; pin: number }
   | IrqEvent;
 
 /** What a served request came back with (ABI 5): the reply, or the
@@ -352,9 +356,20 @@ export type SimEvent =
 export type RequestResult = { ok: true; reply: Uint8Array } | { ok: false; error: string };
 
 export interface PinState {
-  mode: "unused" | "output" | "input";
+  mode: "unused" | "output" | "input" | "ledstrip";
   high?: boolean;
   pull?: "none" | "up" | "down";
+  /** The LED strip whose data pin this is (mode "ledstrip"). */
+  handle?: number;
+}
+
+/** An open LED strip (ABI 7) and the colours its LEDs last received. */
+export interface LedStripState {
+  handle: number;
+  pin: number;
+  count: number;
+  /** G, R, B bytes per LED (`count * 3`). */
+  grb: Uint8Array;
 }
 
 /** A payload running in wasm-host against a virtual device. */
@@ -372,6 +387,7 @@ export interface Simulator {
   setAdc(pin: number, value: number): void;
   /** Open PWM timers. */
   pwm(): PwmState[];
+  ledstrips(): LedStripState[];
   /** Events dropped from the full queue since load. */
   readonly dropped: number;
   readonly pending: number;
@@ -486,7 +502,7 @@ export interface Protocol {
   encodeDeviceInfo(info: Omit<DeviceInfo, "statusName" | "caps" | "capNames" | "serves"> & { caps?: number }): Uint8Array;
   decodeBoardInfo(data: Uint8Array): BoardInfo | undefined;
   decodeManifest(data: Uint8Array): Manifest | undefined;
-  /** One page of `sys/manifest/cm` (ABI 8); undefined when malformed. */
+  /** One page of `sys/manifest/cm` (ABI 9); undefined when malformed. */
   decodeControlPage(data: Uint8Array): ControlPage | undefined;
   /** The request body for page `page` of `sys/manifest/cm`. */
   controlPageRequest(page: number): Uint8Array;

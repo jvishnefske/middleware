@@ -42,7 +42,7 @@
 //!   and log lines, the service's notes on `sys/log` and every status
 //!   change on `sys/payload/status`, oldest first, in a bounded outbox.
 //!
-//! * ABI 8 drivers ([`crate::driver`]): what the payload publishes on a
+//! * ABI 9 drivers ([`crate::driver`]): what the payload publishes on a
 //!   driver point's `drv/<point>` key goes to [`Driver::write`], never to
 //!   the outbox; what [`Driver::poll`] reads is delivered on `drv/<point>`
 //!   when the payload subscribed (its binding put it there), with a
@@ -108,6 +108,8 @@ pub struct Controller<F, C: Clock + 'static> {
     driver: Box<dyn Driver>,
     /// The gateway's control counter store, shared with `gw/sys`.
     shared: Option<ControlStore>,
+    os: Option<crate::os::OsUpdates>,
+    certs: Option<crate::cert::CertStore>,
 }
 
 impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
@@ -119,7 +121,13 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
 
     /// [`Controller::open`] with `driver`'s control-module points (the
     /// manifest names them when `facts` does: [`crate::facts_with_driver`]).
-    pub fn open_with_driver(flash: F, facts: Facts, limits: Limits, clock: C, driver: Box<dyn Driver>) -> (Self, Boot) {
+    pub fn open_with_driver(
+        flash: F,
+        facts: Facts,
+        limits: Limits,
+        clock: C,
+        driver: Box<dyn Driver>,
+    ) -> (Self, Boot) {
         let (svc, boot) = Service::open(flash, facts);
         let ctl = Controller {
             svc,
@@ -131,6 +139,8 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
             events_dropped: 0,
             driver,
             shared: None,
+            os: None,
+            certs: None,
         };
         (ctl, boot)
     }
@@ -151,7 +161,9 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
         };
         self.outbox.log(&installed);
         match boot.trust {
-            None => self.outbox.log("trust: record unreadable; installs refused"),
+            None => self
+                .outbox
+                .log("trust: record unreadable; installs refused"),
             Some(p) => self.outbox.log(&format!("trust: {:?}", p.trust)),
         }
         if self.svc.state().startable() {
@@ -199,7 +211,9 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
     /// when the store cannot be read (fail closed), `Internal` when it
     /// cannot be saved. Without a shared store, nothing to claim.
     fn claim_shared(&self, counter: ControlCounter) -> Result<(), HandlerError> {
-        let Some(store) = self.shared.as_ref() else { return Ok(()) };
+        let Some(store) = self.shared.as_ref() else {
+            return Ok(());
+        };
         match store.load() {
             Persisted::Unreadable => return Err(HandlerError::Unavailable),
             Persisted::At(c) if c >= counter => return Err(HandlerError::Denied),
@@ -211,14 +225,45 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
         })
     }
 
-    /// Handles one request from a serial link: the reply body or the
-    /// error.
-    pub fn request(&mut self, key: Key<'_>, body: &[u8], meta: &RequestMeta<'_>) -> Result<Vec<u8>, HandlerError> {
-        self.request_as(Origin::Serial, key, body, meta)
+    /// The Linux A/B root's update state; without one `sys/os/*` is
+    /// `NotFound`.
+    pub fn set_os(&mut self, os: crate::os::OsUpdates) {
+        self.os = Some(os);
+    }
+
+    /// The board's certificate store (`sys/cert/*`).
+    pub fn set_certs(&mut self, certs: crate::cert::CertStore) {
+        self.certs = Some(certs);
+    }
+
+    /// Handles one request from the network over a serial link (the
+    /// gateway's Zenoh link): the reply body or the error.
+    pub fn request(
+        &mut self,
+        key: Key<'_>,
+        body: &[u8],
+        meta: &RequestMeta<'_>,
+    ) -> Result<Vec<u8>, HandlerError> {
+        self.request_from(Origin::Serial, true, key, body, meta)
+    }
+
+    /// A request from a serial link: `network` is true for the gateway's
+    /// Zenoh link, false for the local serial port (`sys/os/*` and
+    /// `sys/cert/*` control requests need a signature only from the
+    /// network, see [`crate::os`]).
+    pub fn request_on(
+        &mut self,
+        key: Key<'_>,
+        body: &[u8],
+        meta: &RequestMeta<'_>,
+        network: bool,
+    ) -> Result<Vec<u8>, HandlerError> {
+        self.request_from(Origin::Serial, network, key, body, meta)
     }
 
     /// Handles one request that came over Zenoh from the requester whose
-    /// query named `sender` (module docs, [`crate::mesh_gate`]).
+    /// query named `sender` (module docs, [`crate::mesh_gate`]). It is a
+    /// network request.
     pub fn mesh_request(
         &mut self,
         key: Key<'_>,
@@ -227,14 +272,20 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
     ) -> Result<Vec<u8>, HandlerError> {
         let state = self.svc.state();
         let own = mesh_gate::address(self.svc.node());
-        let facts = mesh_gate::Facts { trust: state.trust(), control: state.control(), own };
+        let facts = mesh_gate::Facts {
+            trust: state.trust(),
+            control: state.control(),
+            own,
+        };
         let from = mesh_gate::requester(sender, own);
         match mesh_gate::admit(&facts, self.svc.loader_owner(), from, key, body) {
             Err(r) => {
                 tracing::info!(target: "mw_posix_node::mesh", key = key.as_str(), "refused: {}", r.reason());
                 Err(r.error())
             }
-            Ok(Admission::Dispatch) => self.request_as(from, key, body, &RequestMeta::NONE),
+            Ok(Admission::Dispatch) => {
+                self.request_from(from, true, key, body, &RequestMeta::NONE)
+            }
             Ok(Admission::Control { counter }) => match self.claim_shared(counter) {
                 Err(e) => {
                     tracing::info!(target: "mw_posix_node::mesh", key = key.as_str(), "refused: control counter {e:?} against gw/sys");
@@ -247,27 +298,60 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
 
     /// A Zenoh start or stop whose counter the shared store took: persisted
     /// in the trust record too, then dispatched with an empty body.
-    fn accept_claimed(&mut self, from: Origin, key: Key<'_>, counter: ControlCounter) -> Result<Vec<u8>, HandlerError> {
+    fn accept_claimed(
+        &mut self,
+        from: Origin,
+        key: Key<'_>,
+        counter: ControlCounter,
+    ) -> Result<Vec<u8>, HandlerError> {
         match self.svc.accept_control(counter) {
-            Ok(()) => self.request_as(from, key, &[], &RequestMeta::NONE),
+            Ok(()) => self.request_from(from, true, key, &[], &RequestMeta::NONE),
             Err(e) => {
-                self.outbox.log(&format!("trust: control counter not saved: {e}"));
+                self.outbox
+                    .log(&format!("trust: control counter not saved: {e}"));
                 self.settle();
                 Err(HandlerError::Internal)
             }
         }
     }
 
-    /// Handles one request as `origin`.
-    fn request_as(
+    /// Handles one request as `origin`; `network` as in
+    /// [`Self::request_on`].
+    fn request_from(
         &mut self,
         origin: Origin,
+        network: bool,
         key: Key<'_>,
         body: &[u8],
         meta: &RequestMeta<'_>,
     ) -> Result<Vec<u8>, HandlerError> {
         self.svc.set_origin(origin);
         let mut out = vec![0u8; MAX_RAW_FRAME];
+        if key.as_str().starts_with("sys/cert/") {
+            let trust = self.svc.trust_state();
+            let r = match self.certs.as_ref() {
+                Some(c) => c.handle(key, body, trust.as_ref(), network, &mut out),
+                None => Err(HandlerError::NotFound),
+            };
+            return r.and_then(|n| {
+                out.get(..n)
+                    .map(<[u8]>::to_vec)
+                    .ok_or(HandlerError::BufferTooSmall)
+            });
+        }
+        if key.as_str().starts_with("sys/os/") {
+            let trust = self.svc.trust_state();
+            let chips = crate::os::cert_targets(crate::service::CHIP, None);
+            let r = match self.os.as_mut() {
+                Some(os) => os.handle(key, body, trust.as_ref(), &chips, network, &mut out),
+                None => Err(HandlerError::NotFound),
+            };
+            return r.and_then(|n| {
+                out.get(..n)
+                    .map(<[u8]>::to_vec)
+                    .ok_or(HandlerError::BufferTooSmall)
+            });
+        }
         if key == keys::CONTROL_MODULES {
             let n = crate::driver::serve_page(self.driver.points(), body, &mut out)?;
             out.truncate(n);
@@ -284,7 +368,11 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
             Route::System | Route::Payload => self.ask_service(key, body, &mut out),
         };
         self.settle();
-        result.and_then(|n| out.get(..n).map(<[u8]>::to_vec).ok_or(HandlerError::BufferTooSmall))
+        result.and_then(|n| {
+            out.get(..n)
+                .map(<[u8]>::to_vec)
+                .ok_or(HandlerError::BufferTooSmall)
+        })
     }
 
     /// A request on a key the running payload serves.
@@ -295,14 +383,19 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
         meta: &RequestMeta<'_>,
         out: &mut [u8],
     ) -> Result<usize, HandlerError> {
-        let Some(p) = self.payload.as_mut() else { return Err(HandlerError::NotFound) };
+        let Some(p) = self.payload.as_mut() else {
+            return Err(HandlerError::NotFound);
+        };
         let cap = out.len().min(REPLY_CAPACITY);
         let result = p.request(key, body, meta, out.get_mut(..cap).unwrap_or_default());
         let trap = result.as_ref().err().cloned();
         let answered = payload_reply(result);
         if answered.trapped {
             let what = trap.map_or_else(|| "poisoned".to_owned(), |t| t.to_string());
-            self.outbox.log(&format!("payload trapped on request {}: {what}", key.as_str()));
+            self.outbox.log(&format!(
+                "payload trapped on request {}: {what}",
+                key.as_str()
+            ));
             self.svc.trapped();
             self.end_run();
         }
@@ -310,7 +403,12 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
     }
 
     /// A request for the service (`sys/...`, or a key nothing serves).
-    fn ask_service(&mut self, key: Key<'_>, body: &[u8], out: &mut [u8]) -> Result<usize, HandlerError> {
+    fn ask_service(
+        &mut self,
+        key: Key<'_>,
+        body: &[u8],
+        out: &mut [u8],
+    ) -> Result<usize, HandlerError> {
         let Handled { reply, stop, notes } = self.svc.handle(key, body, out);
         // A Zenoh request's notes go to the process's log only: the gate
         // passes anything that looks signed, so a refused junk signature
@@ -338,7 +436,9 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
     pub fn publication(&mut self, key: Key<'_>, body: &[u8]) {
         let state = self.svc.state();
         let delivered = match self.payload.as_mut() {
-            Some(p) if route_publication(&state, key, p.subscriptions()) => p.deliver(key, body).map(|_| ()),
+            Some(p) if route_publication(&state, key, p.subscriptions()) => {
+                p.deliver(key, body).map(|_| ())
+            }
             _ => Ok(()),
         };
         if let Err(trap) = delivered {
@@ -362,10 +462,17 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
         self.settle();
     }
 
-    fn run_due(p: &mut Payload<PiDevice<C>>, clock: &C, dropped: &mut u32, outbox: &mut Outbox) -> Result<(), Trap> {
+    fn run_due(
+        p: &mut Payload<PiDevice<C>>,
+        clock: &C,
+        dropped: &mut u32,
+        outbox: &mut Outbox,
+    ) -> Result<(), Trap> {
         p.device().fire_timers();
         for _ in 0..MAX_EVENTS {
-            let Some(event) = p.device().pop_event() else { break };
+            let Some(event) = p.device().pop_event() else {
+                break;
+            };
             p.dispatch(event)?;
         }
         let overflow = p.device().overflow();
@@ -379,13 +486,20 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
     /// Delivers driver readings on their points' keys, to a payload bound
     /// to them.
     fn deliver_driver(&mut self, readings: Vec<(usize, Vec<u8>)>) {
-        let Some(p) = self.payload.as_mut() else { return };
+        let Some(p) = self.payload.as_mut() else {
+            return;
+        };
         let mut trap = None;
         for (i, msg) in readings {
-            let Some(point) = self.driver.points().get(i) else { continue };
-            let key = wasm_host::channels::driver_key(&point.name);
+            let Some(point) = self.driver.points().get(i) else {
+                continue;
+            };
+            // A point whose key would be too long is carried nowhere.
+            let Some(key) = wasm_host::channels::driver_key(&point.name) else {
+                continue;
+            };
             let Ok(k) = Key::new(&key) else { continue };
-            if !p.subscriptions().any(|s| s == key) {
+            if !p.subscriptions().any(|s| s == key.as_str()) {
                 continue;
             }
             if let Err(t) = p.deliver(k, &msg) {
@@ -406,7 +520,9 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
             return;
         }
         // Never to a link, even for a point this driver does not have.
-        let point = Key::new(&o.key).ok().and_then(|k| middleware::loader::binding::driver_point(k).map(str::to_owned));
+        let point = Key::new(&o.key)
+            .ok()
+            .and_then(|k| middleware::loader::binding::driver_point(k).map(str::to_owned));
         let index = point.as_deref().and_then(|p| index_of(driver.points(), p));
         let result = match index {
             Some(i) => driver.write(i, &o.payload, now_us),
@@ -425,8 +541,9 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
         // Without a payload nobody reads the driver: it catches up (it
         // integrates from the clock) when one starts.
         let p = self.payload.as_mut()?;
-        let tick =
-            p.next_tick().map(|due| now_us.saturating_add(u64::from(tick_delay(self.clock.now_ms(), due)) * 1000));
+        let tick = p.next_tick().map(|due| {
+            now_us.saturating_add(u64::from(tick_delay(self.clock.now_ms(), due)) * 1000)
+        });
         let alarm = p.device().next_alarm_us();
         [tick, alarm, driver].into_iter().flatten().min()
     }
@@ -438,7 +555,10 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
 
     /// Publications dropped because the outboxes were full.
     pub fn dropped(&mut self) -> u32 {
-        let device = self.payload.as_mut().map_or(0, |p| p.device().outbox().dropped());
+        let device = self
+            .payload
+            .as_mut()
+            .map_or(0, |p| p.device().outbox().dropped());
         self.outbox.dropped().saturating_add(device)
     }
 
@@ -476,8 +596,13 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
 
     fn load(&mut self) -> Result<(Payload<PiDevice<C>>, u32), StartError> {
         let node = self.svc.node();
-        let store = self.svc.store_mut().ok_or(StartError::Store(StoreError::NoImage))?;
-        let header = store.header().ok_or(StartError::Store(StoreError::NoImage))?;
+        let store = self
+            .svc
+            .store_mut()
+            .ok_or(StartError::Store(StoreError::NoImage))?;
+        let header = store
+            .header()
+            .ok_or(StartError::Store(StoreError::NoImage))?;
         let mut image = vec![0u8; header.len as usize];
         store.load(header, &mut image).map_err(StartError::Store)?;
         // The stored binding, if it is for this image (BD4).
@@ -486,7 +611,8 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
             Some(n) => match esp_base::binding_store::for_image(&record[..n], &image) {
                 Ok(b) => Some(b),
                 Err(why) => {
-                    self.outbox.log(&format!("payload: stored binding ignored ({why:?})"));
+                    self.outbox
+                        .log(&format!("payload: stored binding ignored ({why:?})"));
                     None
                 }
             },
@@ -494,9 +620,11 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
         };
         let compiled = Compiled::new(&image, self.limits).map_err(StartError::Load)?;
         drop(image);
-        check_binding(compiled.channels(), binding.as_ref(), self.driver.points()).map_err(StartError::Driver)?;
+        check_binding(compiled.channels(), binding.as_ref(), self.driver.points())
+            .map_err(StartError::Driver)?;
         let device = PiDevice::new(self.clock.clone(), node);
-        let payload = Payload::instantiate_bound(compiled, device, binding.as_ref()).map_err(StartError::Load)?;
+        let payload = Payload::instantiate_bound(compiled, device, binding.as_ref())
+            .map_err(StartError::Load)?;
         Ok((payload, header.len))
     }
 

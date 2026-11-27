@@ -7,8 +7,11 @@ use rp_base::chip::Profile;
 use rp_base::flash::Sectored;
 
 /// The chip's profile.
-#[cfg(all(feature = "rp2040", not(feature = "w5500")))]
+#[cfg(all(feature = "rp2040", not(feature = "w5500"), not(feature = "wasm")))]
 pub const PROFILE: Profile = rp_base::chip::RP2040;
+/// The chip's profile.
+#[cfg(all(feature = "rp2040", not(feature = "w5500"), feature = "wasm"))]
+pub const PROFILE: Profile = rp_base::chip::RP2040_RUNTIME;
 /// The chip's profile.
 #[cfg(all(feature = "rp2350", not(feature = "w5500")))]
 pub const PROFILE: Profile = rp_base::chip::RP2350;
@@ -54,7 +57,11 @@ pub fn store_flash(flash: FlashDriver) -> StoreFlash {
 #[cfg(feature = "rp2350")]
 pub fn store_flash(flash: FlashDriver) -> StoreFlash {
     super::rom::map_untranslated_window();
-    Sectored(rp_base::flash::Window::new(flash, FLASH_SIZE as u32, FLASH_SIZE as u32))
+    Sectored(rp_base::flash::Window::new(
+        flash,
+        FLASH_SIZE as u32,
+        FLASH_SIZE as u32,
+    ))
 }
 
 /// Firmware version reported in `sys/info`: the image's `major.minor`
@@ -85,7 +92,9 @@ pub fn unique_id(flash: &mut FlashDriver) -> [u8; 8] {
 /// The chip's 64-bit unique id: the OTP chip id on the RP2350.
 #[cfg(feature = "rp2350")]
 pub fn unique_id(_flash: &mut FlashDriver) -> [u8; 8] {
-    embassy_rp::otp::get_chipid().map(u64::to_be_bytes).unwrap_or([0; 8])
+    embassy_rp::otp::get_chipid()
+        .map(u64::to_be_bytes)
+        .unwrap_or([0; 8])
 }
 
 #[cfg(all(feature = "net", feature = "rp2350"))]

@@ -91,7 +91,17 @@
 //! * [`serve::node_id`] — the device's 8-byte node id ([`serve::node_hex`]
 //!   formats it for keys).
 //!
-//! Added with ABI 7 (requires firmware implementing [`ABI_VERSION`] 7):
+//! Added with ABI 7 (requires firmware implementing [`ABI_VERSION`] 7; ABI
+//! 6, `route_bridge`, has no SDK wrapper):
+//!
+//! * [`ledstrip::LedStrip`] — WS2812-style one-wire RGB LED chains:
+//!   [`ledstrip::LedStrip::open`] names the data pin and the chain length,
+//!   [`ledstrip::LedStrip::write`] sends a frame of [`ledstrip::Rgb`]
+//!   colours (encoded to the wire's G, R, B order in a fixed stack buffer
+//!   by [`ledstrip::encode`]). The host generates the pulse train; strips
+//!   raise no events.
+//!
+//! Added with ABI 8 (requires firmware implementing [`ABI_VERSION`] 8):
 //!
 //! * [`channels!`] declares named channels in the image's `mw.channels`
 //!   section; [`channel::Channel::open`] returns what the node's binding
@@ -99,6 +109,12 @@
 //!   [`channel::Output::publish`] on. Write payload logic against
 //!   [`channel::Input`], [`channel::SampleInput`] and [`channel::Output`]
 //!   so it runs the same on boards, simulators and in host tests.
+//!
+//! Added with ABI 10 (requires firmware implementing [`ABI_VERSION`] 10):
+//!
+//! * [`manifest::manifest`] decodes the node's manifest (its import groups,
+//!   SPI buses, largest sink frame, links and limits);
+//!   [`manifest::manifest_bytes`] copies the encoded bytes instead.
 //!
 //! Received messages are copied by the host into one fixed receive buffer of
 //! [`MAX_MESSAGE`] bytes that `mw_alloc` hands out; there is no heap.
@@ -117,10 +133,11 @@
 //!    never writes into guest memory during those calls (`spi_transfer` and
 //!    `uart_write` copy into firmware-owned DMA buffers; the ABI 4 route
 //!    imports copy the key and config out and move frames in host memory
-//!    only).
-//! 2. Four `unsafe { }` call sites, for the ABI 2 imports `dma_read` and
-//!    `uart_read`, the ABI 3 import `i2c_transfer` and the ABI 5 import
-//!    `node_id`, which *write* into
+//!    only; the ABI 7 `ledstrip_write` copies the frame into a host buffer
+//!    before sending it).
+//! 2. Five `unsafe { }` call sites, for the ABI 2 imports `dma_read` and
+//!    `uart_read`, the ABI 3 import `i2c_transfer`, the ABI 5 import
+//!    `node_id` and the ABI 10 import `manifest`, which *write* into
 //!    guest memory and are therefore declared without `safe`. Each sits in a
 //!    private wrapper that takes the destination as `&mut [u8]` and passes
 //!    exactly that slice's pointer and length, so the host can only write
@@ -159,7 +176,9 @@ pub mod dma;
 pub mod gpio;
 pub mod i2c;
 pub mod irq;
+pub mod ledstrip;
 mod logline;
+pub mod manifest;
 #[cfg(all(feature = "panic-handler", target_arch = "wasm32", not(test)))]
 mod panic;
 pub mod pwm;
@@ -246,7 +265,7 @@ pub struct Slot(u8);
 
 impl Slot {
     /// Parses a host-provided slot; `None` unless `0 <= raw < SLOT_MAX`
-    /// (a host may give more than [`MAX_SUBSCRIPTIONS`] since ABI 8).
+    /// (a host may give more than [`MAX_SUBSCRIPTIONS`] since ABI 9).
     pub fn from_raw(raw: i32) -> Option<Self> {
         let idx = usize::try_from(raw).ok()?;
         if idx < middleware::wasm_abi::SLOT_MAX {

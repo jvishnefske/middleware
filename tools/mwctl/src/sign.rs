@@ -2,12 +2,13 @@
 //! signed commits.
 //!
 //! A [`Signer`] holds one private key and signs messages for the device's
-//! pinned key kind. Two exist: a key file ([`Seed`]: the raw 32-byte
-//! Ed25519 seed, RFC 8032 private key, nothing else) and a key inside a
+//! pinned key kind. Three exist: a key file ([`Seed`]: the raw 32-byte
+//! Ed25519 seed, RFC 8032 private key, nothing else), a key inside a
 //! PKCS#11 token ([`crate::pkcs11::Pkcs11Signer`]: a TPM 2.0 through
 //! tpm2-pkcs11, a smart card through OpenSC, SoftHSM2 in tests), which
 //! signs P-256 (or Ed25519 where the token has it) without the private key
-//! ever leaving the token. [`sign_commit`] signs the device's 54-byte message
+//! ever leaving the token, and an in-memory P-256 key ([`P256Key`]) for
+//! tests and fixtures of the P-256 path (no command line reads one). [`sign_commit`] signs the device's 54-byte message
 //! [`signed_message`] (`b"mw-payload-v1\0" || len || version || sha256`)
 //! for one image and returns the [`SignedCommit`] that becomes the 68-byte
 //! `sys/loader/commit` body. The default version is the current Unix time
@@ -113,6 +114,46 @@ impl Signer for Seed {
 
     fn sign(&self, message: &[u8]) -> Result<Signature, SignError> {
         Ok(Signature(self.signer().sign(message).to_bytes()))
+    }
+}
+
+/// An ECDSA P-256 private key in memory: the software counterpart of a
+/// token key, for tests and fixtures of P-256-claimed devices (release
+/// keys stay in their token). Signs SHA-256 / raw `r || s`, as the token
+/// does.
+#[derive(Clone)]
+pub struct P256Key(p256::ecdsa::SigningKey);
+
+impl fmt::Debug for P256Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("P256Key(..)")
+    }
+}
+
+impl P256Key {
+    /// The key with this secret scalar (big endian); `None` unless it is
+    /// in `1..n`.
+    pub fn from_scalar(scalar: &[u8; 32]) -> Option<Self> {
+        p256::ecdsa::SigningKey::from_bytes(&(*scalar).into())
+            .ok()
+            .map(P256Key)
+    }
+}
+
+impl Signer for P256Key {
+    fn public_key(&self) -> PublicKey {
+        let point = self.0.verifying_key().to_encoded_point(true);
+        let mut k = [0u8; middleware::loader::trust::P256_KEY_LEN];
+        k.copy_from_slice(point.as_bytes());
+        PublicKey::P256(k)
+    }
+
+    fn sign(&self, message: &[u8]) -> Result<Signature, SignError> {
+        use p256::ecdsa::signature::Signer as _;
+        let sig: p256::ecdsa::Signature = self.0.sign(message);
+        let mut out = [0u8; middleware::loader::trust::SIGNATURE_LEN];
+        out.copy_from_slice(&sig.to_bytes());
+        Ok(Signature(out))
     }
 }
 
@@ -338,6 +379,18 @@ pub(crate) mod tests {
         );
         let json = std::fs::read_to_string(path).unwrap();
         assert!(json.contains(P256_PUBLIC_KEY) && json.contains(P256_COMMIT_BODY));
+    }
+
+    #[test]
+    fn a_p256_key_signs_what_the_device_check_accepts() {
+        // The OpenSSL vector's key: scalar 32 bytes of 0x20.
+        let k = P256Key::from_scalar(&[0x20; 32]).unwrap();
+        assert_eq!(k.public_key().as_bytes(), &unhex(P256_PUBLIC_KEY)[..]);
+        let c = sign_commit(&vector_image(), &k, Version(7)).unwrap();
+        let m = signed_message(1000, Version(7), &image_sha256(&vector_image()));
+        assert!(verify(&k.public_key(), &m, &c.signature));
+        assert!(P256Key::from_scalar(&[0; 32]).is_none());
+        assert_eq!(format!("{k:?}"), "P256Key(..)");
     }
 
     #[test]

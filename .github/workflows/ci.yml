@@ -43,6 +43,14 @@ jobs:
         env:
           MWCTL_REQUIRE_SOFTHSM: "1"
 
+  no-fuse-writes:
+    # NF1-NF3: nothing here may burn eFuses or OTP (design.md).
+    name: No fuse or OTP writes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/check-no-fuse-writes.sh
+
   features:
     name: Feature isolation (check-features.sh)
     runs-on: ubuntu-latest
@@ -102,7 +110,7 @@ jobs:
       - if: steps.present.outputs.web == 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown
+          targets: wasm32-unknown-unknown, wasm32-wasip1
       - if: steps.present.outputs.web == 'true'
         uses: Swatinem/rust-cache@v2
       - if: steps.present.outputs.web == 'true'
@@ -112,7 +120,8 @@ jobs:
       - if: steps.present.outputs.web == 'true'
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          # Node 24: the mwctl.wasm tests need JSPI (web/vite.config.ts).
+          node-version: 24
           cache: npm
           cache-dependency-path: web/package-lock.json
       - if: steps.present.outputs.web == 'true'

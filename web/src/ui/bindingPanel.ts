@@ -107,7 +107,7 @@ export function bindingPanel(proto: Protocol, deps: BindingPanelDeps): { el: HTM
       decls = proto.readChannels(p.wasm);
       if (!decls.length) {
         record = null;
-        msg.textContent = `${p.name} declares no channels (ABI 7): nothing to bind.`;
+        msg.textContent = `${p.name} declares no channels (ABI 8): nothing to bind.`;
         render();
         return;
       }

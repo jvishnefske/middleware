@@ -34,7 +34,12 @@
 //!   bus and the config length, then the key and config pointers, parsing
 //!   with the shared [`wasm_abi::route`] parsers; [`route_handle_code`]
 //!   checks the handle a device hands back.
+//! * ABI 7: [`ledstrip_write`] validates the strip handle and frame length
+//!   with [`wasm_abi::ledstrip`] before the pointer;
+//!   [`ledstrip_handle_code`] checks the handle a device hands back.
 //!
+//! * ABI 10: [`manifest_target`] bounds the window `manifest` may write and
+//!   [`manifest_len`] refuses a manifest that does not fit it.
 //! * ABI 5: [`serve_slot`] places a served key in the table of at most
 //!   [`serve::MAX_SERVES`]; [`node_id_target`] bounds `node_id`'s write;
 //!   [`request_ranges`] places one request's meta block, body and reply
@@ -45,7 +50,9 @@
 //! before the pointer: a bad port, bus, address or length is
 //! `InvalidArgument` even when the pointer is also out of range.
 
-use alloc::string::{String, ToString};
+#[cfg(test)]
+use alloc::string::String;
+use alloc::string::ToString;
 
 use core::ops::Range;
 use middleware::Key;
@@ -53,6 +60,7 @@ use middleware::Key;
 #[cfg(test)]
 use middleware::wasm_abi::MAX_SUBSCRIPTIONS;
 use middleware::wasm_abi::events::DmaChannel;
+use middleware::wasm_abi::ledstrip;
 use middleware::wasm_abi::periph::{self, Edge, I2cTransfer};
 use middleware::wasm_abi::route::{
     self, SampleSource, SinkConfig, Source, SourceConfig, SourceKind,
@@ -323,8 +331,8 @@ pub fn payload_key(bytes: &[u8]) -> Result<Key<'_>, AbiError> {
     let text = core::str::from_utf8(bytes).map_err(|_| AbiError::InvalidKey)?;
     let key = Key::new(text).map_err(|_| AbiError::InvalidKey)?;
     // `sys/...` is the system's, `ch/...` the runtime's (a local source
-    // bound to a channel publishes there, ABI 7), `drv/...` the node's
-    // drivers' (ABI 8): only a binding reaches a driver point, through the
+    // bound to a channel publishes there, ABI 8), `drv/...` the node's
+    // drivers' (ABI 9): only a binding reaches a driver point, through the
     // channel table, never a payload naming the key itself.
     if matches!(key.segments().next(), Some("sys" | "ch" | "drv")) {
         return Err(AbiError::InvalidKey);
@@ -383,17 +391,21 @@ impl Slot {
 /// Decides the slot for subscribing to `key`: re-subscribing returns the
 /// existing slot, otherwise a new one unless `max` (the host's limit,
 /// [`MAX_SUBSCRIPTIONS`] by default) are taken.
-pub fn subscribe_slot(subscriptions: &[String], key: &str, max: usize) -> Result<Slot, AbiError> {
+pub fn subscribe_slot<S: AsRef<str>>(
+    subscriptions: &[S],
+    key: &str,
+    max: usize,
+) -> Result<Slot, AbiError> {
     table_slot(subscriptions, key, max.min(wasm_abi::SLOT_MAX))
 }
 
 /// Decides the slot for serving `key` (ABI 5): serving a key again returns
 /// its slot, otherwise a new one unless [`serve::MAX_SERVES`] are taken.
-pub fn serve_slot(serves: &[String], key: &str) -> Result<Slot, AbiError> {
+pub fn serve_slot<S: AsRef<str>>(serves: &[S], key: &str) -> Result<Slot, AbiError> {
     table_slot(serves, key, serve::MAX_SERVES)
 }
 
-fn table_slot(table: &[String], key: &str, max: usize) -> Result<Slot, AbiError> {
+fn table_slot<S: AsRef<str>>(table: &[S], key: &str, max: usize) -> Result<Slot, AbiError> {
     if let Some(i) = slot_for(table, key) {
         Ok(Slot::Existing(i))
     } else if table.len() >= max {
@@ -407,6 +419,27 @@ fn table_slot(table: &[String], key: &str, max: usize) -> Result<Slot, AbiError>
 /// bytes at `ptr`, which must lie in linear memory.
 pub fn node_id_target(ptr: i32, mem_len: usize) -> Result<Range<usize>, AbiError> {
     wasm_abi::guest_range(ptr, serve::NODE_ID_LEN as i32, mem_len)
+}
+
+/// The guest window `manifest(ptr, cap)` may write (ABI 10): `cap` bytes at
+/// `ptr`, which must lie in linear memory. A negative `cap` is
+/// `InvalidArgument`, checked before the pointer.
+pub fn manifest_target(ptr: i32, cap: i32, mem_len: usize) -> Result<Range<usize>, AbiError> {
+    if cap < 0 {
+        return Err(AbiError::InvalidArgument);
+    }
+    wasm_abi::guest_range(ptr, cap, mem_len)
+}
+
+/// The bytes `manifest` writes: the encoded manifest's `len`, provided it
+/// fits the window's `cap`. A manifest longer than `cap` is
+/// `InvalidArgument`, and nothing is written.
+pub fn manifest_len(len: usize, cap: usize) -> Result<usize, AbiError> {
+    if len <= cap {
+        Ok(len)
+    } else {
+        Err(AbiError::InvalidArgument)
+    }
 }
 
 /// Where one request goes in guest memory (ABI 5), from the buffer
@@ -456,8 +489,8 @@ impl RequestRanges {
 }
 
 /// The slot whose key matches `key` exactly.
-pub fn slot_for(subscriptions: &[String], key: &str) -> Option<usize> {
-    subscriptions.iter().position(|s| s == key)
+pub fn slot_for<S: AsRef<str>>(subscriptions: &[S], key: &str) -> Option<usize> {
+    subscriptions.iter().position(|s| s.as_ref() == key)
 }
 
 /// A periodic `tick`: the period and the absolute `now_ms` it is next due.
@@ -737,6 +770,31 @@ pub fn route_handle_code(handle: u8) -> Result<i32, AbiError> {
     }
 }
 
+/// Plans `ledstrip_write(handle, ptr, len)` (ABI 7) against `mem_len`
+/// bytes of linear memory: the handle and frame length first, then the
+/// pointer. Returns the handle and the frame's guest range.
+pub fn ledstrip_write(
+    handle: i32,
+    ptr: i32,
+    len: i32,
+    mem_len: usize,
+) -> Result<(u8, Range<usize>), AbiError> {
+    let handle = ledstrip::ledstrip_handle(handle)?;
+    ledstrip::frame_len(len)?;
+    Ok((handle, wasm_abi::guest_range(ptr, len, mem_len)?))
+}
+
+/// The import result for a strip handle a device returned (ABI 7): the
+/// handle, or `NoResources` if the device answered outside
+/// `0..MAX_LEDSTRIPS`.
+pub fn ledstrip_handle_code(handle: u8) -> Result<i32, AbiError> {
+    if usize::from(handle) < ledstrip::MAX_LEDSTRIPS {
+        Ok(i32::from(handle))
+    } else {
+        Err(AbiError::NoResources)
+    }
+}
+
 /// The guest range a read import (`dma_read`, `uart_read`) may fill: the
 /// whole `(ptr, len)` must lie in memory, and at most `cap` bytes (the host
 /// buffer size) are written from its start.
@@ -822,6 +880,14 @@ mod tests {
         assert_eq!(node_id_target(8, 16), Ok(8..16));
         assert_eq!(node_id_target(9, 16), Err(AbiError::OutOfBounds));
         assert_eq!(node_id_target(-1, 16), Err(AbiError::OutOfBounds));
+        assert_eq!(manifest_target(4, 12, 16), Ok(4..16));
+        assert_eq!(manifest_target(4, 0, 16), Ok(4..4));
+        assert_eq!(manifest_target(4, -1, 16), Err(AbiError::InvalidArgument));
+        assert_eq!(manifest_target(-1, 4, 16), Err(AbiError::OutOfBounds));
+        assert_eq!(manifest_target(12, 5, 16), Err(AbiError::OutOfBounds));
+        assert_eq!(manifest_len(384, 384), Ok(384), "a cap that fits");
+        assert_eq!(manifest_len(40, 39), Err(AbiError::InvalidArgument));
+        assert_eq!(manifest_len(0, 0), Ok(0));
 
         let l = serve::layout(3, 8).unwrap();
         let r = request_ranges(100, &l, 1000).unwrap();
@@ -1137,10 +1203,10 @@ mod tests {
         );
         assert_eq!(payload_key(b"sys/log"), Err(AbiError::InvalidKey));
         assert_eq!(payload_key(b"sys"), Err(AbiError::InvalidKey));
-        // `ch/...` belongs to the runtime's channel sources (ABI 7).
+        // `ch/...` belongs to the runtime's channel sources (ABI 8).
         assert_eq!(payload_key(b"ch/audio"), Err(AbiError::InvalidKey));
         assert_eq!(payload_key(b"chat/x").map(|k| k.as_str()), Ok("chat/x"));
-        // `drv/...` belongs to the node's drivers (ABI 8).
+        // `drv/...` belongs to the node's drivers (ABI 9).
         assert_eq!(payload_key(b"drv/x_pos"), Err(AbiError::InvalidKey));
         assert_eq!(payload_key(b"drive/x").map(|k| k.as_str()), Ok("drive/x"));
         assert_eq!(payload_key(b"a//b"), Err(AbiError::InvalidKey));
@@ -1183,7 +1249,7 @@ mod tests {
         assert_eq!(subscribe_slot(&subs, "a", M), Ok(Slot::Existing(0)));
         assert_eq!(slot_for(&subs, "k3"), Some(3));
         assert_eq!(slot_for(&subs, "k"), None);
-        // A host that gives more takes more (ABI 8), never past SLOT_MAX.
+        // A host that gives more takes more (ABI 9), never past SLOT_MAX.
         assert_eq!(subscribe_slot(&subs, "z", 16), Ok(Slot::New(M)));
         let full: Vec<String> = (0..wasm_abi::SLOT_MAX)
             .map(|i| alloc::format!("k{i}"))
@@ -1405,6 +1471,23 @@ mod tests {
         );
         assert_eq!(route_handle_code(3), Ok(3));
         assert_eq!(route_handle_code(4), Err(AbiError::NoResources));
+    }
+
+    #[test]
+    fn ls2_ledstrip_write_checks_arguments_before_pointer() {
+        let mem = 1024;
+        assert_eq!(ledstrip_write(0, 16, 24, mem), Ok((0, 16..40)));
+        assert_eq!(ledstrip_write(1, 0, 192, mem), Ok((1, 0..192)));
+        let bad = Err(AbiError::InvalidArgument);
+        assert_eq!(ledstrip_write(2, 5000, 24, mem), bad, "handle first");
+        assert_eq!(ledstrip_write(-1, 0, 24, mem), bad);
+        assert_eq!(ledstrip_write(0, 5000, 25, mem), bad, "length first");
+        assert_eq!(ledstrip_write(0, 0, 0, mem), bad, "empty frame");
+        assert_eq!(ledstrip_write(0, 0, 195, mem), bad, "over MAX_FRAME");
+        assert_eq!(ledstrip_write(0, 1020, 24, mem), Err(AbiError::OutOfBounds));
+        assert_eq!(ledstrip_write(0, -1, 24, mem), Err(AbiError::OutOfBounds));
+        assert_eq!(ledstrip_handle_code(1), Ok(1));
+        assert_eq!(ledstrip_handle_code(2), Err(AbiError::NoResources));
     }
 
     #[test]
