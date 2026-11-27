@@ -5,6 +5,8 @@
 use std::process::ExitCode;
 
 use crate::config::{NodeIdSource, gateway_state_dir};
+use crate::espnow_gw::{self, GwConfig};
+use crate::zenoh_sys;
 use crate::{
     DeviceParts, GatewayParts, PosixNodeConfig, control_floor, node_id, open_state_flash, start,
     wall_clock_ms,
@@ -175,6 +177,14 @@ async fn run(
             gateway.state_dir.display()
         );
     }
+    // The mesh link: the node's own sys keys over Zenoh (`zenoh_sys`).
+    let (mesh_node, mesh_sys) = match node.zenoh_sys {
+        true => {
+            let (node_end, sys_end) = io::pair();
+            (Some(node_end), Some(sys_end))
+        }
+        false => (None, None),
+    };
     let driver = node.driver.open(named)?;
     // The Linux A/B root (MW_POSIX_NODE_OS_*): the slots and the boot state
     // are opened now, the record of the floor is read from the state
@@ -209,6 +219,8 @@ async fn run(
         facts: crate::facts_with_driver(id, driver.as_ref()),
         limits: crate::limits_with_fuel(node.memory_bytes, node.fuel_per_call),
         local,
+        mesh: mesh_node,
+        shared_control: Some(store.clone()),
         driver,
         os,
         certs: Some(crate::cert::CertStore::from_env(
@@ -226,20 +238,50 @@ async fn run(
     let (mut pi, sys) = start(device, parts, session)
         .await
         .map_err(|e| e.to_string())?;
-    // The node's own sys keys (`sys/info`...) per node id, for `mwctl --zenoh
-    // --node` and the HIL discovery: the gateway's allowlist, forwarded to
-    // the device.
+    // The node's own sys keys per node id, for `mwctl --zenoh --node`, the
+    // HIL discovery and `mwctl scout`. With `MW_POSIX_NODE_ZENOH_SYS` on
+    // (the default) the description, loader and payload keys go over the
+    // mesh link, where signed requests are admitted (`zenoh_sys`,
+    // `mesh_gate`); the gateway's other allowlisted keys (`sys/log`,
+    // `sys/os/info`, the certificate enrolment keys) stay with `sysnode`,
+    // anonymous under the gateway's rules. Off: `sysnode` serves the whole
+    // allowlist.
+    let own_session = ZenohTransport::new(raw_session).with_sender(id);
     let mut sys_keys = Vec::new();
     for k in gateway.sys_allow.keys() {
-        sys_keys.push(k.as_str().to_owned());
+        let over_mesh = mesh_sys.is_some() && zenoh_sys::SERVED.iter().any(|s| s.as_str() == k.as_str());
+        if !over_mesh {
+            sys_keys.push(k.as_str().to_owned());
+        }
     }
-    let sys_tasks = crate::sysnode::serve(
-        &ZenohTransport::new(raw_session).with_sender(id),
-        &sys,
-        &pi.direct(),
-        sys_keys,
-    )
-    .await?;
+    let sys_tasks = crate::sysnode::serve(&own_session, &sys, &pi.direct(), sys_keys.clone()).await?;
+    // Its failure is not the node's.
+    let (stop_zsys, zsys_stopped) = tokio::sync::oneshot::channel::<()>();
+    let mut zsys = mesh_sys.map(|io| {
+        eprintln!(
+            "mw-posix-node: sys over zenoh on {}",
+            zenoh_sys::expression(own_session.sender_id())
+        );
+        let opts = zenoh_sys::Options { elsewhere: sys_keys, ..zenoh_sys::Options::default() };
+        tokio::spawn(zenoh_sys::run(io, own_session.clone(), opts, async {
+            let _ = zsys_stopped.await;
+        }))
+    });
+    // The ESP-NOW gateway, when a bridge is configured; its failure is not
+    // the node's.
+    let (stop_espnow, espnow_stopped) = tokio::sync::oneshot::channel::<()>();
+    let mut espnow = match &node.espnow_bridge {
+        Some(tty) => {
+            let io = io::open_serial(tty, middleware::radio_bridge::BAUD)
+                .map_err(|e| format!("espnow bridge {tty}: {e}"))?;
+            let cfg = GwConfig { downlink: node.espnow_downlink.clone(), ..GwConfig::default() };
+            eprintln!("mw-posix-node: espnow gateway on {tty}");
+            Some(tokio::spawn(espnow_gw::run(io, own_session.clone(), cfg, async {
+                let _ = espnow_stopped.await;
+            })))
+        }
+        None => None,
+    };
     let svc = service(&gateway, sys).map_err(|e| e.to_string())?;
     let (stop_runner, runner_stopped) = tokio::sync::oneshot::channel::<()>();
     let mut runner = tokio::spawn(svc.run_with(runner_config, async {
@@ -286,16 +328,50 @@ async fn run(
         }
         None => None,
     };
-    let outcome = tokio::select! {
-        _ = terminate_signal() => Ok(()),
-        _ = pi.device_ended() => Err("the device thread ended".to_owned()),
-        r = &mut runner => Err(match r {
-            Ok(Ok(())) => "the runner stopped".to_owned(),
-            Ok(Err(e)) => format!("runner: {e}"),
-            Err(e) => format!("runner: {e}"),
-        }),
+    let outcome = loop {
+        tokio::select! {
+            _ = terminate_signal() => break Ok(()),
+            _ = pi.device_ended() => break Err("the device thread ended".to_owned()),
+            r = &mut runner => break Err(match r {
+                Ok(Ok(())) => "the runner stopped".to_owned(),
+                Ok(Err(e)) => format!("runner: {e}"),
+                Err(e) => format!("runner: {e}"),
+            }),
+            r = async { zsys.as_mut().expect("guarded").await }, if zsys.is_some() => {
+                zsys = None;
+                match r {
+                    Ok(Ok(report)) => eprintln!("mw-posix-node: sys over zenoh stopped: {report:?}"),
+                    Ok(Err(e)) => eprintln!("mw-posix-node: sys over zenoh: {e}"),
+                    Err(e) => eprintln!("mw-posix-node: sys over zenoh: {e}"),
+                }
+            }
+            r = async { espnow.as_mut().expect("guarded").await }, if espnow.is_some() => {
+                espnow = None;
+                match r {
+                    Ok(Ok(report)) => eprintln!("mw-posix-node: espnow gateway stopped: {report:?}"),
+                    Ok(Err(e)) => eprintln!("mw-posix-node: espnow gateway: {e}"),
+                    Err(e) => eprintln!("mw-posix-node: espnow gateway: {e}"),
+                }
+            }
+        }
     };
     let _ = stop_runner.send(());
+    let _ = stop_zsys.send(());
+    if let Some(task) = zsys {
+        match task.await {
+            Ok(Ok(report)) => eprintln!("mw-posix-node: sys over zenoh {report:?}"),
+            Ok(Err(e)) => eprintln!("mw-posix-node: sys over zenoh: {e}"),
+            Err(e) => eprintln!("mw-posix-node: sys over zenoh: {e}"),
+        }
+    }
+    let _ = stop_espnow.send(());
+    if let Some(gw) = espnow {
+        match gw.await {
+            Ok(Ok(report)) => eprintln!("mw-posix-node: espnow {report:?}"),
+            Ok(Err(e)) => eprintln!("mw-posix-node: espnow gateway: {e}"),
+            Err(e) => eprintln!("mw-posix-node: espnow gateway: {e}"),
+        }
+    }
     for t in sys_tasks {
         t.abort();
     }

@@ -59,6 +59,7 @@ pub mod node_id;
 pub mod os;
 pub mod service;
 pub mod shell;
+pub mod sysnode;
 pub mod zenoh_sys;
 
 use std::io;

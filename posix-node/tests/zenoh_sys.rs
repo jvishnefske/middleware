@@ -91,6 +91,8 @@ async fn node_with_sys(state: &Path, session: ZenohTransport) -> (PosixNode, Lin
         mesh: Some(mesh_node),
         shared_control: Some(store.clone()),
         driver: Box::new(driver),
+        os: None,
+        certs: None,
     };
     let gateway = GatewayParts { bridge: config.bridge_with_floor(floor), options: config.shell_options(), store };
     let (pi, sys) = start(device, gateway, session).await.expect("start");

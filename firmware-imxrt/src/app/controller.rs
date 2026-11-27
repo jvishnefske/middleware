@@ -35,8 +35,8 @@ use middleware::loader::binding::is_internal_key;
 use middleware::transport::HandlerError;
 
 use super::bus::{Bus, Forward, Inbound, Kind, MAX_REPLY, Reply};
-use middleware::loader::{keys, peers};
 use super::reset;
+use middleware::loader::{keys, peers};
 
 #[cfg(not(feature = "wasm"))]
 use esp_base::serve::Route;
@@ -310,7 +310,13 @@ impl Controller {
         let Ok(key) = Key::new(&msg.key) else {
             return false;
         };
-        let answer = |result| self.bus.reply(Reply { link: msg.link, id, result });
+        let answer = |result| {
+            self.bus.reply(Reply {
+                link: msg.link,
+                id,
+                result,
+            })
+        };
         if key == keys::PEERS {
             let mut out = [0u8; peers::PEERS_MAX];
             let n = self.bus.peers().encode(&mut out).unwrap_or(0);
@@ -320,7 +326,16 @@ impl Controller {
         let Some((node, path)) = peers::forwardable(key, self.svc.node()) else {
             return false;
         };
-        if self.bus.forward(Forward { link: msg.link, id, node, key: path }).is_err() {
+        if self
+            .bus
+            .forward(Forward {
+                link: msg.link,
+                id,
+                node,
+                key: path,
+            })
+            .is_err()
+        {
             answer(Err(HandlerError::Unavailable));
         }
         true
@@ -381,7 +396,8 @@ impl Controller {
             Some(n) => match esp_base::binding_store::for_image(&record[..n], &image) {
                 Ok(b) => Some(b),
                 Err(why) => {
-                    self.bus.log(format_args!("payload: stored binding ignored ({why:?})"));
+                    self.bus
+                        .log(format_args!("payload: stored binding ignored ({why:?})"));
                     None
                 }
             },
@@ -391,8 +407,8 @@ impl Controller {
         drop(image);
         let device =
             RtDevice::new(self.bus, &RT1050, self.svc.node()).ok_or(StartError::NoHardware)?;
-        let payload =
-            Payload::instantiate_bound(compiled, device, binding.as_ref()).map_err(StartError::Load)?;
+        let payload = Payload::instantiate_bound(compiled, device, binding.as_ref())
+            .map_err(StartError::Load)?;
         self.bus.log(format_args!(
             "payload loaded ({} bytes): heap {} B free, needed at most {needed} B",
             header.len,
@@ -499,7 +515,8 @@ impl Controller {
                         // A local channel source's batches come back on
                         // LOCAL; `ch/...` from any real link is dropped.
                         let local = msg.link == LinkId::LOCAL && is_internal_key(key);
-                        if (local || route_publication(&self.svc.state(), key, payload.subscriptions()))
+                        if (local
+                            || route_publication(&self.svc.state(), key, payload.subscriptions()))
                             && let Err(trap) = payload.deliver_from(key, &msg.body, msg.peer)
                         {
                             self.trapped(&trap);

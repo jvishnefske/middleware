@@ -368,17 +368,6 @@ impl<F: NorFlash> Controller<F> {
         }
     }
 
-    /// `state` with the trust record on flash adopted.
-    fn adopt_persisted(&self, state: State) -> State {
-        match self.trust.as_ref() {
-            Some(ts) => {
-                let p = ts.persisted();
-                state.with_trust(p.trust).with_control(p.control)
-            }
-            None => state,
-        }
-    }
-
     fn set_state(&mut self, next: State, out: &mut impl Outbound) {
         if next.status() != self.state.status() {
             publish_status(out, next.status());

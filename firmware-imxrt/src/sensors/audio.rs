@@ -188,4 +188,3 @@ mod tests {
         assert_eq!(isqrt(u64::MAX), u64::from(u32::MAX));
     }
 }
-

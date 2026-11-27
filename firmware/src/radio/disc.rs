@@ -45,7 +45,9 @@
 
 use core::fmt;
 
-use middleware::discovery::beacon::{BeaconError, beacon_key, decode, encode, kind_of, reannounce_after_ms};
+use middleware::discovery::beacon::{
+    BeaconError, beacon_key, decode, encode, kind_of, reannounce_after_ms,
+};
 use middleware::discovery::{Change, Directory, Endpoint, Event, Service, ServiceKind};
 use middleware::espnow::{MAX_KEY, Mac};
 use middleware::{Key, SenderId};
@@ -146,10 +148,18 @@ impl CamBeacon {
     pub const fn step(self, camera: bool, now_ms: u64) -> (Self, BeaconStep) {
         let interval = reannounce_after_ms(BEACON_TTL_S);
         match (camera, self.last_ms) {
-            (true, None) => (CamBeacon { last_ms: Some(now_ms) }, BeaconStep::Announce),
-            (true, Some(t)) if now_ms >= t.saturating_add(interval) => {
-                (CamBeacon { last_ms: Some(now_ms) }, BeaconStep::Announce)
-            }
+            (true, None) => (
+                CamBeacon {
+                    last_ms: Some(now_ms),
+                },
+                BeaconStep::Announce,
+            ),
+            (true, Some(t)) if now_ms >= t.saturating_add(interval) => (
+                CamBeacon {
+                    last_ms: Some(now_ms),
+                },
+                BeaconStep::Announce,
+            ),
             (true, Some(_)) => (self, BeaconStep::Wait),
             (false, Some(_)) => (CamBeacon { last_ms: None }, BeaconStep::Goodbye),
             (false, None) => (self, BeaconStep::Wait),
@@ -160,7 +170,10 @@ impl CamBeacon {
     /// to do, or `None` while nothing is announced and no camera runs.
     pub const fn due_in(&self, camera: bool, now_ms: u64) -> Option<u64> {
         match (camera, self.last_ms) {
-            (true, Some(t)) => Some(t.saturating_add(reannounce_after_ms(BEACON_TTL_S)).saturating_sub(now_ms)),
+            (true, Some(t)) => Some(
+                t.saturating_add(reannounce_after_ms(BEACON_TTL_S))
+                    .saturating_sub(now_ms),
+            ),
             (true, None) | (false, Some(_)) => Some(0),
             (false, None) => None,
         }
@@ -202,7 +215,11 @@ impl fmt::Display for Heard<'_> {
         match self.change {
             Change::Removed => write!(f, "disc: down {kind} {instance} (goodbye, {known} known)"),
             change => {
-                let verb = if change == Change::Added { "up" } else { "updated" };
+                let verb = if change == Change::Added {
+                    "up"
+                } else {
+                    "updated"
+                };
                 write!(f, "disc: {verb} {kind} {instance}")?;
                 if let Some(node) = self.node {
                     write!(f, " node {}", Hex(node))?;
@@ -242,7 +259,12 @@ pub struct Expired<'a> {
 
 impl fmt::Display for Expired<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "disc: down {} {} (expired)", Safe(self.kind.as_str()), Safe(self.instance))
+        write!(
+            f,
+            "disc: down {} {} (expired)",
+            Safe(self.kind.as_str()),
+            Safe(self.instance)
+        )
     }
 }
 
@@ -260,7 +282,10 @@ pub struct Neighbours {
 impl Neighbours {
     /// Nothing heard.
     pub const fn new() -> Self {
-        Neighbours { dir: Directory::new(), refused: 0 }
+        Neighbours {
+            dir: Directory::new(),
+            refused: 0,
+        }
     }
 
     /// Beacons refused so far (wrong node, someone else's record, the
@@ -270,7 +295,10 @@ impl Neighbours {
     }
 
     fn refuse(self) -> Self {
-        Neighbours { refused: self.refused.saturating_add(1), ..self }
+        Neighbours {
+            refused: self.refused.saturating_add(1),
+            ..self
+        }
     }
 
     /// Records held by `node`.
@@ -321,30 +349,39 @@ impl Neighbours {
             return (Neighbours { dir, refused }.refuse(), None);
         }
         let known = dir.len();
-        let heard = matches!(change, Change::Added | Change::Updated | Change::Removed).then_some(Heard {
-            change,
-            kind: service.kind,
-            instance: service.instance,
-            node: service.node,
-            ttl_s: service.ttl_s,
-            known,
-        });
+        let heard =
+            matches!(change, Change::Added | Change::Updated | Change::Removed).then_some(Heard {
+                change,
+                kind: service.kind,
+                instance: service.instance,
+                node: service.node,
+                ttl_s: service.ttl_s,
+                known,
+            });
         (Neighbours { dir, refused }, heard)
     }
 
     /// The records whose TTL has run out at `now_ms`, for the log.
     pub fn expired(&self, now_ms: u64) -> impl Iterator<Item = Expired<'_>> {
-        self.dir.expired(now_ms).map(|s| Expired { kind: s.kind, instance: s.instance })
+        self.dir.expired(now_ms).map(|s| Expired {
+            kind: s.kind,
+            instance: s.instance,
+        })
     }
 
     /// The directory without the records expired at `now_ms`.
     pub fn expire(self, now_ms: u64) -> Self {
-        Neighbours { dir: self.dir.expire(now_ms).0, ..self }
+        Neighbours {
+            dir: self.dir.expire(now_ms).0,
+            ..self
+        }
     }
 
     /// Milliseconds from `now_ms` until the next record expires.
     pub fn expires_in(&self, now_ms: u64) -> Option<u64> {
-        self.dir.next_expiry(now_ms).map(|t| t.saturating_sub(now_ms))
+        self.dir
+            .next_expiry(now_ms)
+            .map(|t| t.saturating_sub(now_ms))
     }
 
     /// The services known.
@@ -430,7 +467,10 @@ mod tests {
         let (d, heard) = Neighbours::new().hear(key, &out[..n], cam, 1_000);
         let heard = heard.expect("new record");
         assert_eq!(heard.change, Change::Added);
-        assert_eq!(heard.to_string(), "disc: up cam/jpeg cam-aabbcc node 246f28aabbcc0000 ttl 30 s (1 known)");
+        assert_eq!(
+            heard.to_string(),
+            "disc: up cam/jpeg cam-aabbcc node 246f28aabbcc0000 ttl 30 s (1 known)"
+        );
         // A refresh is silent and restarts the TTL.
         let (d, heard) = d.hear(key, &out[..n], cam, 20_000);
         assert_eq!(heard, None);
@@ -445,7 +485,10 @@ mod tests {
         let (d, _) = d.hear(key, &out[..n], None, 60_000);
         let (bye_key, bye, bk, bn) = beacon(None);
         let (d, heard) = d.hear(key_of(&bye_key, bk), &bye[..bn], None, 61_000);
-        assert_eq!(heard.expect("removed").to_string(), "disc: down cam/jpeg cam-aabbcc (goodbye, 0 known)");
+        assert_eq!(
+            heard.expect("removed").to_string(),
+            "disc: down cam/jpeg cam-aabbcc (goodbye, 0 known)"
+        );
         assert_eq!(d.services().count(), 0);
     }
 
@@ -466,7 +509,10 @@ mod tests {
         let (d, heard) = Neighbours::new().hear(k, &out[..n], Some(BADGE), 0);
         let heard = heard.unwrap();
         assert_eq!(heard.node, Some(BADGE));
-        assert_eq!(heard.to_string(), "disc: up led/sync b1 node 0201020304050000 ttl 10 s (1 known)");
+        assert_eq!(
+            heard.to_string(),
+            "disc: up led/sync b1 node 0201020304050000 ttl 10 s (1 known)"
+        );
         // Not a beacon key, or a malformed beacon: nothing.
         let (d, heard) = d.hear(Key::from_static("app/x"), &out[..n], None, 0);
         assert_eq!(heard, None);
@@ -481,7 +527,14 @@ mod tests {
 
     /// A beacon for `instance` of [`CAM_KIND`] declaring `node`.
     fn svc_beacon(instance: &str, node: Option<SenderId>, ttl_s: u32, out: &mut [u8; 64]) -> usize {
-        let svc = Service { kind: CAM_KIND, instance, node, endpoint: Endpoint::Local, txt: &[], ttl_s };
+        let svc = Service {
+            kind: CAM_KIND,
+            instance,
+            node,
+            endpoint: Endpoint::Local,
+            txt: &[],
+            ttl_s,
+        };
         encode(&svc, out).unwrap()
     }
 
@@ -553,6 +606,9 @@ mod tests {
         );
         assert!(line.bytes().all(|b| (0x20..=0x7E).contains(&b)));
         let expired: std::vec::Vec<_> = d.expired(30_000).map(|e| e.to_string()).collect();
-        assert_eq!(expired, ["disc: down cam/jpeg x\\x1b[2J\\x0d\\x0adisc: up \\x5c \\xc3\\xa9 (expired)"]);
+        assert_eq!(
+            expired,
+            ["disc: down cam/jpeg x\\x1b[2J\\x0d\\x0adisc: up \\x5c \\xc3\\xa9 (expired)"]
+        );
     }
 }

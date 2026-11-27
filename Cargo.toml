@@ -60,8 +60,7 @@ cam-fixtures = []
 secure-chip = []
 
 # Cloud / host transports (std, tokio)
-# `sha2`: the posix-node session id (`zenoh_wire::posix_zenoh_id`).
-zenoh = ["std", "dep:zenoh", "dep:tokio", "dep:sha2"]
+zenoh = ["std", "dep:zenoh", "dep:tokio"]
 # Spans and metrics of the Zenoh backend through the OpenTelemetry API
 # (`zenoh::otel`). OFF by default and never implied by another feature:
 # without it nothing of OpenTelemetry is compiled in. The application

@@ -214,7 +214,10 @@ mod tests {
         v.write(bd + SECTOR, &[5, 6]).unwrap();
         v.read(bd + SECTOR, &mut b).unwrap();
         assert_eq!(b, [5, 6]);
-        assert_eq!(v.write(bd + BINDING_LEN, &[0, 0]), Err(ViewError::OutOfBounds));
+        assert_eq!(
+            v.write(bd + BINDING_LEN, &[0, 0]),
+            Err(ViewError::OutOfBounds)
+        );
         assert_eq!(f.bytes((bd + BLOCK) as usize, 2), [5, 6]);
     }
 }

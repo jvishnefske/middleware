@@ -135,13 +135,6 @@ async fn publish(link: &mut UsbLink, key: middleware::Key<'_>, payload: &[u8]) -
     )
 }
 
-/// Publishes through the link's `Publisher`; `false` when it timed out or
-/// failed. A cancelled publish leaves the rest of its frame for the next
-/// send, so the host never sees a torn frame.
-async fn publish(link: &mut UsbLink, key: middleware::Key<'_>, payload: &[u8]) -> bool {
-    matches!(with_timeout(SEND_TIMEOUT, Publisher::publish(link, key, payload)).await, Ok(Ok(())))
-}
-
 /// Runs the protocol on the CDC port forever.
 pub async fn serve(mut link: UsbLink, bus: &'static Bus) {
     let Some(mut outbound) = bus.subscribe() else {

@@ -276,6 +276,7 @@ impl ZenohError {
             ZenohError::NoReply => "no_reply",
             ZenohError::Closed => "closed",
             ZenohError::InvalidEndpoint => "invalid_endpoint",
+            ZenohError::InvalidTlsPath => "invalid_tls_path",
             ZenohError::InvalidInstance => "invalid_instance",
             ZenohError::Record(_) => "record",
             ZenohError::NotBrowsing => "not_browsing",

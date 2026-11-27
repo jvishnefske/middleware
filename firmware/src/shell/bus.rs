@@ -26,7 +26,6 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::pubsub::{PubSubChannel, Subscriber};
 use embassy_sync::signal::Signal;
-use esp_base::ota::Origin;
 use heapless::{String, Vec};
 use middleware::Key;
 use middleware::key::MAX_KEY_LEN;

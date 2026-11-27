@@ -101,7 +101,6 @@ compile_error!("enable exactly one chip feature: esp32, esp32s3 or esp32c3");
 #[cfg(feature = "shell")]
 extern crate alloc;
 
-pub mod binding_store;
 pub mod board;
 pub mod camera;
 pub mod chip;

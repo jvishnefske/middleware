@@ -442,6 +442,8 @@ async fn pn18_sys_info_is_served_per_node_over_zenoh() {
         local: Some(local_node),
         driver: Box::new(mw_posix_node::driver::NoDriver),
         os: None,
+        mesh: None,
+        shared_control: None,
     };
     let gateway = GatewayParts {
         bridge: config.bridge_with_floor(floor),
@@ -538,6 +540,8 @@ async fn pn19_a_chain_larger_than_a_frame_installs_over_zenoh() {
         local: Some(local_node),
         driver: Box::new(mw_posix_node::driver::NoDriver),
         os: None,
+        mesh: None,
+        shared_control: None,
     };
     let gateway = GatewayParts {
         bridge: config.bridge_with_floor(floor),

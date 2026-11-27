@@ -78,15 +78,30 @@ pub const QUERY_QUEUE: usize = 32;
 pub const REQUEST_CAP: Duration = Duration::from_secs(10);
 
 /// The worker's settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
     /// The bound on one forward ([`REQUEST_CAP`]).
     pub request_cap: Duration,
+    /// Keys of this node that something else on the session answers
+    /// ([`crate::sysnode`]: the gateway's allowlisted keys this module does
+    /// not serve, such as `sys/log`, `sys/os/info` and the certificate
+    /// enrolment keys): a query on one is left to it, not answered
+    /// `Denied` here. A key in [`SERVED`] is never left.
+    pub elsewhere: Vec<String>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { request_cap: REQUEST_CAP }
+        Options { request_cap: REQUEST_CAP, elsewhere: Vec::new() }
+    }
+}
+
+/// True if a query on `expr` is for a key of the node `own` that
+/// `elsewhere` lists and this module does not serve. Pure.
+pub fn left_to_another(expr: &str, own: SenderId, elsewhere: &[String]) -> bool {
+    match wire::parse_node_key(expr) {
+        Some((id, key)) if id == own => !SERVED.contains(&key) && elsewhere.iter().any(|k| k == key.as_str()),
+        _ => false,
     }
 }
 
@@ -269,6 +284,9 @@ pub async fn run(
             },
         };
         let expr = query.key_expr().as_str().to_owned();
+        if left_to_another(&expr, own, &opts.elsewhere) {
+            continue;
+        }
         let key = match plan(&expr, own) {
             Plan::Ignore => continue,
             Plan::Refuse(e) => {

@@ -30,6 +30,11 @@
 //! in the programmable logic or the kernel.
 
 pub mod kd240;
+/// A two-axis turning machine in software: a fixture for this crate's
+/// tests (the mesh gate, the web probe's wire fixtures). Not selectable by
+/// `MW_POSIX_NODE_DRIVER`; an embedding binary may name it
+/// ([`NamedDrivers`]).
+pub mod sim;
 
 use middleware::loader::binding::{Binding, Target};
 use middleware::loader::control::{self, Flow, Point, Unit};
