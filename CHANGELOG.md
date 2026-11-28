@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### mw-key: HSM and PKCS#11 keys through a WebCrypto-shaped trait (TK9)
+- New crate `tools/mw-key` (library and binary) and `just key`: `SubtleCrypto` with WebCrypto's `generate_key`, `derive_key`, `import_key`, `export_key`, `wrap_key`, `unwrap_key`, `encrypt`, `decrypt`, `sign`, `verify` (same arguments, synchronous), `CryptoKey` (`kind`, `algorithm`, `extractable`, `usages`, token label), `KeyUsage`, `KeyFormat` (raw, spki, pkcs8; no JWK) and errors named after the DOMExceptions. ECDSA P-256 (SHA-256, low S), Ed25519, ECDH P-256, AES-GCM and AES-KW (128/256), HMAC-SHA-256, HKDF-SHA-256.
+- Backends `soft::SoftCrypto` (RustCrypto, secrets zeroed on drop) and `pkcs11::Pkcs11Crypto` (`cryptoki`: `CKA_EXTRACTABLE`/`CKA_SENSITIVE`, usage flags and `CKA_ALLOWED_MECHANISMS`; `C_WrapKey`/`C_UnwrapKey` where the token can, else WebCrypto's export + encrypt; a missing mechanism is `NotSupportedError`). WebCrypto's checks (usages, key types, extractability, parameters) are shared by both (`rules`).
+- CLI: `list`, `generate`, `derive`, `import`, `export`, `wrap`, `unwrap`, `encrypt`, `decrypt`, `sign`, `verify`, `delete` (needs `--yes`; `mw-release` also `--force`), `init-token` (uninitialised tokens only). Keys by label; PINs from `PKCS11_PIN`/`PKCS11_SO_PIN` or `~/.env`, never the command line.
+- Tests: one conformance suite over `T: SubtleCrypto` on both backends (SoftHSM2 in child processes; `MW_KEY_REQUIRE_SOFTHSM` in CI), plus cross-backend interop. On SoftHSM 2.6 HKDF derivation is `NotSupportedError` (no `CKM_HKDF_DERIVE`) and AES-KW cannot wrap an Ed25519 private key.
+
 ### STM32 base firmware: BigTreeTech EBB42 CAN (STM32G0B1) (ST1–ST12, NF5)
 - New crate `firmware-stm32/` (`stm32-base`, standalone workspace, `thumbv6m-none-eabi`): serves `sys/info` (chip `stm32g0b1`, `+no-wasm`, node id from the UID), `sys/board` and `sys/manifest` on the USB-C port (CDC-ACM, pid.codes VID 0x1209 / test PID 0x0001, product `stm32-base`). No payload runtime yet. About 20 KB of flash.
 - The pure core `stm32_base` is tested on the host (`cargo host-test`, 10 tests, including a host `SerialLink` against the device loop). `requests::Node` puts an application's keys beside the system ones; `sys/` keys never reach the application.

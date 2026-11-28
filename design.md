@@ -5717,6 +5717,32 @@ trusts a hardware key.
   ready: `fw_ota` verifies both key kinds (TK1), mwctl signs with the TPM
   (TK4) and drives `fw update` over any endpoint, ESP-NOW included once
   the CLI's refusal is lifted for a board that has the updater.
+- [x] TK9 Key management beyond signing: `tools/mw-key` (`just key`) puts
+  any token key behind WebCrypto's `SubtleCrypto` — `generate_key`,
+  `derive_key`, `import_key`, `export_key`, `wrap_key`, `unwrap_key`,
+  `encrypt`, `decrypt`, `sign`, `verify`, synchronous (a browser backend
+  would wrap them in `async`), with `CryptoKey` `type`, `algorithm`,
+  `extractable` and `usages`. Algorithms: ECDSA P-256 (SHA-256), Ed25519,
+  ECDH P-256, AES-GCM and AES-KW (128/256), HMAC-SHA-256, HKDF-SHA-256.
+  Two backends, `soft::SoftCrypto` (RustCrypto, zeroed on drop) and
+  `pkcs11::Pkcs11Crypto` (`cryptoki`; `extractable` is `CKA_EXTRACTABLE`
+  and `!CKA_SENSITIVE`, usages are the `CKA_SIGN`… flags, the algorithm
+  also `CKA_ALLOWED_MECHANISMS`; ECDSA hashes on the host, normalises to
+  low S and verifies before returning, as TK4), go through one set of
+  checks (`rules`), so both refuse the same calls with the same
+  DOMException names (`SyntaxError`, `InvalidAccessError`,
+  `NotSupportedError`, `DataError`, `OperationError`). The CLI addresses
+  token keys by label and takes its PINs as mwctl does; `delete` needs
+  `--yes`, and `--force` for `mw-release`; `init-token` initialises only an
+  uninitialised token — `tests/conformance.rs`: one suite over
+  `T: SubtleCrypto` (RFC 4231, 5869 and 3394 and GCM vectors, round trips,
+  refusals) run on `SoftCrypto` and on SoftHSM2, plus interop (a signature,
+  an ECDH secret and wrapped keys made in one backend and used in the
+  other) and labelled token keys found, listed and deleted. SoftHSM 2.6
+  lacks `CKM_HKDF_DERIVE` (HKDF is `NotSupportedError` there), cannot
+  `C_WrapKey` with AES-GCM (WebCrypto's export + encrypt is used, so an
+  AES-GCM wrapping key also carries `CKA_ENCRYPT`/`CKA_DECRYPT`) nor wrap
+  an Ed25519 private key with AES-KW. Not run against the TPM.
 
 ### No fuse or OTP writes (NF…)
 
