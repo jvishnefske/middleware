@@ -27,6 +27,17 @@
   networking.hostName = "mw-robot-pi";
   nixpkgs.hostPlatform = "aarch64-linux";
 
+  # U-Boot for the firmware partition (sd-image-aarch64's
+  # populateFirmwareCommands) also comes from the native set: it is a
+  # cache.nixos.org substitute, and cross building it locally fails under
+  # Determinate Nix 2.33 ("path ... is too large ...; limit is 52 bytes",
+  # its empty structured-attrs outputChecks read as a size limit).
+  nixpkgs.overlays = lib.mkIf (nativePkgs != null) [
+    (_: _: {
+      inherit (nativePkgs) ubootRaspberryPi3_64bit ubootRaspberryPi4_64bit;
+    })
+  ];
+
   hardware.enableRedistributableFirmware = lib.mkForce false;
   hardware.firmware = [ pkgs.raspberrypiWirelessFirmware ];
 
