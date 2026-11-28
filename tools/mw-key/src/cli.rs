@@ -3,7 +3,7 @@
 
 use crate::rules;
 use crate::types::{ImportAlgorithm, KeyAlgorithm, KeyFormat, KeyType, KeyUsage, KeyUsages};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The help text.
 pub const USAGE: &str = "\
@@ -61,6 +61,8 @@ ALG: ecdsa-p256 ecdh-p256 ed25519 aes-gcm-128 aes-gcm-256 aes-kw-128
 USAGES (WebCrypto names): encrypt decrypt sign verify deriveKey deriveBits
      wrapKey unwrapKey; the default is every usage the algorithm allows.
 Data is read from --in FILE or stdin and written to --out FILE or stdout.
+An --out file is created new with mode 0600 (it may hold a key or
+plaintext); an existing one is refused unless --overwrite is given.
 
 EXIT STATUS: 0 success, 1 failure (or a signature that does not verify),
 2 usage error.
@@ -131,6 +133,8 @@ pub enum Cmd {
         format: KeyFormat,
         /// Output (binary); hex on stdout when `None`.
         output: Option<PathBuf>,
+        /// `--overwrite`: replace an existing `--out` file.
+        overwrite: bool,
     },
     /// `derive`
     Derive {
@@ -159,6 +163,8 @@ pub enum Cmd {
         aad: Vec<u8>,
         /// Output (binary); hex on stdout when `None`.
         output: Option<PathBuf>,
+        /// `--overwrite`: replace an existing `--out` file.
+        overwrite: bool,
     },
     /// `unwrap`
     Unwrap {
@@ -195,6 +201,8 @@ pub enum Cmd {
         input: Option<PathBuf>,
         /// Output.
         output: Option<PathBuf>,
+        /// `--overwrite`: replace an existing `--out` file.
+        overwrite: bool,
     },
     /// `sign`
     Sign {
@@ -226,6 +234,29 @@ pub enum Cmd {
         /// The new token's label.
         token: String,
     },
+}
+
+/// Creates the `--out` file `path` for writing: a new file, mode 0600 on
+/// Unix (exported keys, wrapped keys and plaintext land here). An existing
+/// file is refused unless `overwrite`, and then removed first, so the new
+/// file never inherits its mode and a symlink there is replaced, not
+/// followed.
+pub fn create_output(path: &Path, overwrite: bool) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    match o.open(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && overwrite => {
+            std::fs::remove_file(path)?;
+            o.open(path)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(std::io::Error::new(
+            e.kind(),
+            "the file exists; pass --overwrite to replace it",
+        )),
+        r => r,
+    }
 }
 
 /// Parses an algorithm name for `generate`, `derive` and `unwrap`.
@@ -402,6 +433,7 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
             label: a.positional("LABEL")?,
             format: format(&a.positional("FORMAT")?)?,
             output: a.path("--out")?,
+            overwrite: a.flag("--overwrite"),
         },
         "derive" => {
             let label = a.positional("LABEL")?;
@@ -433,6 +465,7 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
             iv: a.hex("--iv")?,
             aad: a.hex("--aad")?.unwrap_or_default(),
             output: a.path("--out")?,
+            overwrite: a.flag("--overwrite"),
         },
         "unwrap" => {
             let label = a.positional("LABEL")?;
@@ -462,6 +495,7 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
             aad: a.hex("--aad")?.unwrap_or_default(),
             input: a.path("--in")?,
             output: a.path("--out")?,
+            overwrite: a.flag("--overwrite"),
         },
         "sign" => Cmd::Sign {
             label: a.positional("LABEL")?,
@@ -629,6 +663,52 @@ mod tests {
                 force: false
             }
         );
+    }
+
+    #[test]
+    fn output_files_are_new_and_private() {
+        use std::io::Write as _;
+        let dir = std::env::temp_dir().join(format!("mw-key-out-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("key.der");
+        create_output(&f, false).unwrap().write_all(b"one").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let e = create_output(&f, false).unwrap_err();
+        assert!(e.to_string().contains("--overwrite"), "{e}");
+        assert_eq!(std::fs::read(&f).unwrap(), b"one", "left as it was");
+        // A wider-mode file is replaced by a 0600 one.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+            create_output(&f, true).unwrap().write_all(b"two").unwrap();
+            assert_eq!(
+                std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            // A symlink at the path is replaced, not written through.
+            let target = dir.join("target");
+            std::fs::write(&target, b"keep").unwrap();
+            let link = dir.join("link");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(create_output(&link, false).is_err());
+            create_output(&link, true).unwrap().write_all(b"x").unwrap();
+            assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+        }
+        assert_eq!(std::fs::read(&f).unwrap(), b"two");
+        let Cmd::Export { overwrite, .. } = p("export k raw --out f --overwrite").unwrap() else {
+            panic!()
+        };
+        assert!(overwrite);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -617,7 +617,9 @@ fn wrap_unwrap<T: SubtleCrypto>(c: &T, strict: bool) {
         strict,
         KeyAlgorithm::AesGcm { length: 256 },
         false,
-        &[WrapKey, UnwrapKey],
+        // encrypt/decrypt too: a token without native AES-GCM wrapping
+        // wraps by export + C_Encrypt (see gcm_wrap_only_keys).
+        &[Encrypt, Decrypt, WrapKey, UnwrapKey],
     )
     .unwrap();
     let p = pair(c, strict, KeyAlgorithm::ECDSA_P256, true, &[Sign, Verify]).unwrap();
@@ -873,6 +875,53 @@ fn refusals<T: SubtleCrypto>(c: &T, strict: bool) {
     );
 }
 
+/// A wrap-only AES-GCM key either wraps (software; a token with native
+/// `CKM_AES_GCM` wrapping) or is refused with `NotSupportedError` (a token
+/// that would need `CKA_ENCRYPT` for it): never a key whose token flags
+/// allow more than its usages.
+fn gcm_wrap_only_keys<T: SubtleCrypto>(c: &T, strict: bool) {
+    let alg = KeyAlgorithm::AesGcm { length: 256 };
+    match c.generate_key(&alg, false, &[WrapKey, UnwrapKey]) {
+        Ok(k) => {
+            let k = k.into_key().unwrap();
+            assert_eq!(k.usages(), KeyUsages::of(&[WrapKey, UnwrapKey]));
+            assert_eq!(name(c.encrypt(&gcm(&IV), &k, b"x")), "InvalidAccessError");
+            let data = secret(
+                c,
+                strict,
+                KeyAlgorithm::AesKw { length: 128 },
+                true,
+                &[WrapKey],
+            )
+            .unwrap();
+            let wa = WrapAlgorithm::AesGcm(AesGcmParams::new(&IV));
+            let w = c.wrap_key(KeyFormat::Raw, &data, &k, &wa).unwrap();
+            c.unwrap_key(
+                KeyFormat::Raw,
+                &w,
+                &k,
+                &wa,
+                &ImportAlgorithm::AesKw,
+                false,
+                &[WrapKey],
+            )
+            .unwrap();
+        }
+        Err(Error::NotSupportedError(m)) if !strict => {
+            println!("NOT SUPPORTED: a wrap-only AES-GCM key: {m}");
+        }
+        Err(e) => panic!("wrap-only AES-GCM key: {e}"),
+    }
+    for u in [&[WrapKey][..], &[UnwrapKey], &[Encrypt, UnwrapKey]] {
+        let r = c.import_key(KeyFormat::Raw, &[1; 16], &ImportAlgorithm::AesGcm, false, u);
+        if strict {
+            r.unwrap();
+        } else if let Err(e) = r {
+            assert_eq!(e.name(), "NotSupportedError", "{u:?}: {e}");
+        }
+    }
+}
+
 macro_rules! suite {
     ($($name:ident),* $(,)?) => {$(
         mod $name {
@@ -894,6 +943,7 @@ macro_rules! suite {
 }
 
 suite!(
+    gcm_wrap_only_keys,
     ecdsa,
     ed25519,
     hmac,
@@ -1160,7 +1210,7 @@ fn interop(soft: &SoftCrypto, hsm: &Pkcs11Crypto) {
             &soft.export_key(KeyFormat::Raw, &gk_s).unwrap(),
             &ImportAlgorithm::AesGcm,
             false,
-            &[WrapKey, UnwrapKey],
+            &[Encrypt, Decrypt, WrapKey, UnwrapKey],
         )
         .unwrap();
     let galg = WrapAlgorithm::AesGcm(AesGcmParams::new(&IV));
@@ -1278,7 +1328,52 @@ fn softhsm_labelled_keys_child() {
     let e = t2.find("mw-key-ecdh").unwrap().into_pair().unwrap();
     assert_eq!(e.private_key.algorithm(), KeyAlgorithm::ECDH_P256);
     assert!(e.public_key.usages().is_empty());
+    assert_eq!(
+        e.private_key.usages(),
+        KeyUsages::of(&[DeriveKey]),
+        "read back with the usages it was made with, no more"
+    );
     assert_eq!(t2.find("nope").unwrap_err().name(), "NotFoundError");
+
+    // No usage escalation through the token's flags: a wrap-only AES-GCM
+    // key is refused where wrapping would need CKA_ENCRYPT, or else reads
+    // back without encrypt/decrypt; a key with encrypt and wrapKey reads
+    // back with exactly those.
+    let gcm_alg = KeyAlgorithm::AesGcm { length: 256 };
+    match t
+        .with_label("mw-key-gcm-wrap")
+        .generate_key(&gcm_alg, false, &[WrapKey, UnwrapKey])
+    {
+        Err(e) => {
+            assert_eq!(e.name(), "NotSupportedError", "{e}");
+            assert_eq!(
+                token_again().find("mw-key-gcm-wrap").unwrap_err().name(),
+                "NotFoundError",
+                "nothing was left on the token"
+            );
+        }
+        Ok(_) => {
+            let k = token_again()
+                .find("mw-key-gcm-wrap")
+                .unwrap()
+                .into_key()
+                .unwrap();
+            assert_eq!(k.usages(), KeyUsages::of(&[WrapKey, UnwrapKey]));
+        }
+    }
+    t.with_label("mw-key-gcm-ew")
+        .generate_key(&gcm_alg, false, &[Encrypt, WrapKey])
+        .unwrap();
+    let k = token_again()
+        .find("mw-key-gcm-ew")
+        .unwrap()
+        .into_key()
+        .unwrap();
+    assert_eq!(k.usages(), KeyUsages::of(&[Encrypt, WrapKey]));
+    assert_eq!(
+        name(token_again().decrypt(&gcm(&IV), &k, &[0; 32])),
+        "InvalidAccessError"
+    );
 
     let labels: Vec<String> = t2
         .list()
