@@ -5740,9 +5740,14 @@ trusts a hardware key.
   an ECDH secret and wrapped keys made in one backend and used in the
   other) and labelled token keys found, listed and deleted. SoftHSM 2.6
   lacks `CKM_HKDF_DERIVE` (HKDF is `NotSupportedError` there), cannot
-  `C_WrapKey` with AES-GCM (WebCrypto's export + encrypt is used, so an
-  AES-GCM wrapping key also carries `CKA_ENCRYPT`/`CKA_DECRYPT`) nor wrap
-  an Ed25519 private key with AES-KW. Not run against the TPM.
+  `C_WrapKey` with AES-GCM (WebCrypto's export + `C_Encrypt` is used
+  instead, so there an AES-GCM key with `wrapKey`/`unwrapKey` must also
+  have `encrypt`/`decrypt`; a wrap-only one is `NotSupportedError`, never
+  a key whose token flags allow more than its usages) nor wrap an Ed25519
+  private key with AES-KW. Token flags are exactly the key's usages and
+  are read back as nothing more (`CKA_DERIVE` is `deriveKey` only). `--out`
+  files are created new, mode 0600; `--overwrite` replaces one. Not run
+  against the TPM.
 
 ### No fuse or OTP writes (NF…)
 

@@ -88,9 +88,10 @@ fn binary_or_hex(bytes: Vec<u8>) -> Vec<u8> {
     bytes
 }
 
-fn write_output(path: Option<&Path>, bytes: &[u8]) -> Result<(), Fail> {
+fn write_output(path: Option<&Path>, overwrite: bool, bytes: &[u8]) -> Result<(), Fail> {
     match path {
-        Some(p) => std::fs::write(p, bytes)
+        Some(p) => cli::create_output(p, overwrite)
+            .and_then(|mut f| f.write_all(bytes))
             .map_err(|e| Fail(format!("writing {}: {e}", p.display()), false)),
         None => {
             let mut out = std::io::stdout().lock();
@@ -102,9 +103,9 @@ fn write_output(path: Option<&Path>, bytes: &[u8]) -> Result<(), Fail> {
 }
 
 /// Binary to `path`, or a hex line on stdout.
-fn write_hex_or_file(path: Option<&Path>, bytes: &[u8]) -> Result<(), Fail> {
+fn write_hex_or_file(path: Option<&Path>, overwrite: bool, bytes: &[u8]) -> Result<(), Fail> {
     match path {
-        Some(_) => write_output(path, bytes),
+        Some(_) => write_output(path, overwrite, bytes),
         None => {
             println!("{}", hex(bytes));
             Ok(())
@@ -245,6 +246,7 @@ fn run(cmd: Cmd) -> Result<bool, Fail> {
             label,
             format,
             output,
+            overwrite,
         } => {
             let t = open()?;
             let kind = match format {
@@ -253,7 +255,7 @@ fn run(cmd: Cmd) -> Result<bool, Fail> {
             };
             let key = pick(&label, t.find(&label)?, kind)?;
             let bytes = t.export_key(format, &key)?;
-            write_hex_or_file(output.as_deref(), &bytes)?;
+            write_hex_or_file(output.as_deref(), overwrite, &bytes)?;
         }
         Cmd::Derive {
             label,
@@ -307,6 +309,7 @@ fn run(cmd: Cmd) -> Result<bool, Fail> {
             iv,
             aad,
             output,
+            overwrite,
         } => {
             let t = open()?;
             let kek = pick(&with, t.find(&with)?, KeyType::Secret)?;
@@ -322,7 +325,7 @@ fn run(cmd: Cmd) -> Result<bool, Fail> {
             };
             let key = pick(&label, found, kind)?;
             let wrapped = t.wrap_key(format, &key, &kek, &wrap_algorithm(&kek, &iv, &aad)?)?;
-            write_hex_or_file(output.as_deref(), &wrapped)?;
+            write_hex_or_file(output.as_deref(), overwrite, &wrapped)?;
         }
         Cmd::Unwrap {
             label,
@@ -369,6 +372,7 @@ fn run(cmd: Cmd) -> Result<bool, Fail> {
             aad,
             input,
             output,
+            overwrite,
         } => {
             let data = read_input(input.as_deref())?;
             let t = open()?;
@@ -383,7 +387,7 @@ fn run(cmd: Cmd) -> Result<bool, Fail> {
             } else {
                 Zeroizing::new(t.decrypt(&alg, &key, &data)?).to_vec()
             };
-            write_output(output.as_deref(), &out)?;
+            write_output(output.as_deref(), overwrite, &out)?;
         }
         Cmd::Sign { label, input } => {
             let data = read_input(input.as_deref())?;

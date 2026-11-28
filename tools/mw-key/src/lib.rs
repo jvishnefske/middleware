@@ -39,13 +39,14 @@
 //! | `deriveKey` ECDH | `p256::ecdh` | `CKM_ECDH1_DERIVE`, `CKD_NULL`, `CKA_VALUE_LEN` |
 //! | `deriveKey` HKDF SHA-256 | `hkdf` | `CKM_HKDF_DERIVE` (where the token has it) |
 //! | `wrapKey`/`unwrapKey` AES-KW | `aes-kw` (RFC 3394) | `C_WrapKey`/`C_UnwrapKey` with `CKM_AES_KEY_WRAP` |
-//! | `wrapKey`/`unwrapKey` AES-GCM | export + `aes-gcm` | `C_WrapKey`/`C_UnwrapKey` with `CKM_AES_GCM`, else (as WebCrypto defines it) export + `C_Encrypt`, `C_Decrypt` + import |
+//! | `wrapKey`/`unwrapKey` AES-GCM | export + `aes-gcm` | `C_WrapKey`/`C_UnwrapKey` with `CKM_AES_GCM`, else (as WebCrypto defines it) export + `C_Encrypt`, `C_Decrypt` + import, for a key that also has `encrypt`/`decrypt`: a wrap-only AES-GCM key is `NotSupportedError` on such a token |
 //! | `importKey`/`exportKey` raw, spki, pkcs8 | `p256`, `ed25519-dalek`, `pkcs8` | `C_CreateObject`; export reads `CKA_EC_POINT` or `CKA_VALUE` and encodes on the host |
 //!
 //! Key properties map to attributes: `extractable` is `CKA_EXTRACTABLE`
 //! (and `CKA_SENSITIVE` is its negation); the usages are `CKA_ENCRYPT`,
 //! `CKA_DECRYPT`, `CKA_SIGN`, `CKA_VERIFY`, `CKA_WRAP`, `CKA_UNWRAP` and
-//! `CKA_DERIVE` (for both `deriveKey` and `deriveBits`); the algorithm is
+//! `CKA_DERIVE` (for `deriveKey`), set to exactly the key's usages and
+//! read back (by label) as no more than those; the algorithm is
 //! also kept as `CKA_ALLOWED_MECHANISMS` where the token takes it, so a
 //! token reads an AES-KW key back as AES-KW. A token mechanism that is
 //! missing is a `NotSupportedError`, never a panic.

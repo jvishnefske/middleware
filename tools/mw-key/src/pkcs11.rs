@@ -362,8 +362,11 @@ fn allowed_mechanisms(name: &str) -> Vec<MechanismType> {
     }
 }
 
+/// `CKA_DERIVE`: set for `deriveKey` only, and read back as `deriveKey`
+/// only, so a key never reads back with a usage it was not made with
+/// (this crate has no `deriveBits`).
 fn derives(u: KeyUsages) -> bool {
-    u.contains(KeyUsage::DeriveKey) || u.contains(KeyUsage::DeriveBits)
+    u.contains(KeyUsage::DeriveKey)
 }
 
 fn public_usage_attrs(u: KeyUsages) -> Vec<Attribute> {
@@ -481,31 +484,51 @@ impl Pkcs11Crypto {
         }
     }
 
-    /// A secret key's usage attributes. An AES-GCM key that may wrap or
-    /// unwrap also gets `CKA_ENCRYPT` / `CKA_DECRYPT` when the token
-    /// cannot `C_WrapKey` / `C_UnwrapKey` with `CKM_AES_GCM` (SoftHSM), as
-    /// `wrapKey` then encrypts the exported key in the token (WebCrypto's
-    /// own definition of it). The usages this crate enforces stay the
-    /// key's; another PKCS#11 application would see the wider flags.
-    fn secret_usage_attrs(&self, name: &str, u: KeyUsages) -> Vec<Attribute> {
-        let gcm = name == "AES-GCM";
-        let wrap_by_encrypt = gcm
-            && u.contains(KeyUsage::WrapKey)
-            && !self.info(MechanismType::AES_GCM).is_some_and(|i| i.wrap());
-        let unwrap_by_decrypt = gcm
-            && u.contains(KeyUsage::UnwrapKey)
-            && !self
-                .info(MechanismType::AES_GCM)
-                .is_some_and(|i| i.unwrap());
+    /// A secret key's usage attributes: exactly its usages, never more
+    /// (a key read back by label gets its usages from these flags).
+    fn secret_usage_attrs(&self, _name: &str, u: KeyUsages) -> Vec<Attribute> {
         vec![
-            Attribute::Encrypt(u.contains(KeyUsage::Encrypt) || wrap_by_encrypt),
-            Attribute::Decrypt(u.contains(KeyUsage::Decrypt) || unwrap_by_decrypt),
+            Attribute::Encrypt(u.contains(KeyUsage::Encrypt)),
+            Attribute::Decrypt(u.contains(KeyUsage::Decrypt)),
             Attribute::Sign(u.contains(KeyUsage::Sign)),
             Attribute::Verify(u.contains(KeyUsage::Verify)),
             Attribute::Wrap(u.contains(KeyUsage::WrapKey)),
             Attribute::Unwrap(u.contains(KeyUsage::UnwrapKey)),
             Attribute::Derive(derives(u)),
         ]
+    }
+
+    /// Refuses an AES-GCM key that could not do what its usages say on
+    /// this token. Where the token cannot `C_WrapKey` / `C_UnwrapKey` with
+    /// `CKM_AES_GCM` (SoftHSM), `wrapKey` is WebCrypto's export +
+    /// `C_Encrypt` and `unwrapKey` is `C_Decrypt` + import, which need
+    /// `CKA_ENCRYPT` / `CKA_DECRYPT`; a key gets those flags only when its
+    /// usages include `encrypt` / `decrypt`, so a wrap-only key is
+    /// `NotSupportedError` there rather than a key with wider token flags.
+    fn check_gcm_wrapping(&self, name: &str, u: KeyUsages) -> Result<()> {
+        if name != "AES-GCM" {
+            return Ok(());
+        }
+        let info = self.info(MechanismType::AES_GCM);
+        if u.contains(KeyUsage::WrapKey)
+            && !u.contains(KeyUsage::Encrypt)
+            && !info.as_ref().is_some_and(|i| i.wrap())
+        {
+            return Err(not_supported(
+                "this token cannot wrap with CKM_AES_GCM; an AES-GCM key with wrapKey \
+                 needs encrypt too here (wrapKey is then export + C_Encrypt)",
+            ));
+        }
+        if u.contains(KeyUsage::UnwrapKey)
+            && !u.contains(KeyUsage::Decrypt)
+            && !info.as_ref().is_some_and(|i| i.unwrap())
+        {
+            return Err(not_supported(
+                "this token cannot unwrap with CKM_AES_GCM; an AES-GCM key with unwrapKey \
+                 needs decrypt too here (unwrapKey is then C_Decrypt + import)",
+            ));
+        }
+        Ok(())
     }
 
     /// `CKA_TOKEN` and, for a labelled backend, `CKA_LABEL`/`CKA_ID`;
@@ -768,7 +791,7 @@ impl Pkcs11Crypto {
                 Attribute::Decrypt(true) => add(&[KeyUsage::Decrypt]),
                 Attribute::Wrap(true) => add(&[KeyUsage::WrapKey]),
                 Attribute::Unwrap(true) => add(&[KeyUsage::UnwrapKey]),
-                Attribute::Derive(true) => add(&[KeyUsage::DeriveKey, KeyUsage::DeriveBits]),
+                Attribute::Derive(true) => add(&[KeyUsage::DeriveKey]),
                 _ => {}
             }
         }
@@ -945,6 +968,7 @@ impl Backend for Pkcs11Crypto {
         usages: KeyUsages,
     ) -> Result<P11Handle> {
         let name = algorithm.name();
+        self.check_gcm_wrapping(name, usages)?;
         let (mech_type, mech) = if secret_key_type(name) == P11KeyType::AES {
             (MechanismType::AES_KEY_GEN, Mechanism::AesKeyGen)
         } else {
@@ -1044,6 +1068,7 @@ impl Backend for Pkcs11Crypto {
         usages: KeyUsages,
     ) -> Result<P11Handle> {
         let name = algorithm.name();
+        self.check_gcm_wrapping(name, usages)?;
         let storage = self.storage()?;
         let object = self
             .attempt(name, |allowed| {
@@ -1092,6 +1117,7 @@ impl Backend for Pkcs11Crypto {
         usages: KeyUsages,
     ) -> Result<P11Handle> {
         self.require(MechanismType::ECDH1_DERIVE, MechanismInfo::derive, "derive")?;
+        self.check_gcm_wrapping(derived.name(), usages)?;
         let point = self.public_of(public)?.raw();
         let derive = |t: &[Attribute]| {
             let params = Ecdh1DeriveParams::new(EcKdf::null(), &point);
@@ -1154,6 +1180,7 @@ impl Backend for Pkcs11Crypto {
             "derive with HKDF",
         )?;
         let name = derived.name();
+        self.check_gcm_wrapping(name, usages)?;
         let storage = self.storage()?;
         let object = self
             .attempt(name, |allowed| {
@@ -1393,6 +1420,7 @@ impl Backend for Pkcs11Crypto {
             return Ok(None);
         }
         let name = key_algorithm.name();
+        self.check_gcm_wrapping(name, usages)?;
         let curve = rules::asymmetric_algorithm(key_algorithm).and_then(|a| Curve::of(&a));
         // A raw secret's length follows from the wrapped length; check it
         // before the token makes the key.
