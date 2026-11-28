@@ -36,12 +36,15 @@ jobs:
           # payload-sim's tests build example payloads (payloads/).
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      # SoftHSM2 for mwctl's PKCS#11 signer test (pkcs11::tests::softhsm_end_to_end);
-      # MWCTL_REQUIRE_SOFTHSM makes that test fail instead of skip without it.
+      # SoftHSM2 for mwctl's PKCS#11 signer test (pkcs11::tests::softhsm_end_to_end)
+      # and mw-key's conformance suite on a token (tests/conformance.rs);
+      # MWCTL_REQUIRE_SOFTHSM / MW_KEY_REQUIRE_SOFTHSM make them fail instead
+      # of skip without it.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends softhsm2
       - run: cargo test --workspace --all-features
         env:
           MWCTL_REQUIRE_SOFTHSM: "1"
+          MW_KEY_REQUIRE_SOFTHSM: "1"
 
   no-fuse-writes:
     # NF1-NF3: nothing here may burn eFuses or OTP (design.md).

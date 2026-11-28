@@ -1,0 +1,27 @@
+[package]
+name = "mw-key"
+version = "26.11.21"
+edition = "2024"
+description = "Keys in an HSM or PKCS#11 token behind a WebCrypto-shaped trait (SubtleCrypto): generate, derive, import, export, wrap, unwrap, encrypt, decrypt, sign, verify; a software backend for tests and the `mw-key` CLI (`just key`)"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+# PKCS#11 tokens (an HSM, a TPM 2.0 via tpm2-pkcs11, a smart card via
+# OpenSC, SoftHSM2 in tests): the module is dlopen()ed at run time.
+cryptoki = "0.10"
+# The software backend and the host side of the token backend (SPKI and
+# PKCS#8 encodings, SHA-256 before CKM_ECDSA, the verify-before-return).
+# Versions already in Cargo.lock where the workspace has them.
+p256 = { version = "0.13", features = ["ecdsa", "ecdh", "pkcs8", "std"] }
+ed25519-dalek = { version = "2.2", features = ["pkcs8", "rand_core", "zeroize", "std"] }
+sha2 = "0.10.9"
+hmac = "0.12"
+hkdf = "0.12"
+aes-gcm = "0.10"
+aes-kw = { version = "0.2", features = ["alloc"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+zeroize = "1.8"
+
+[[bin]]
+name = "mw-key"
+path = "src/main.rs"

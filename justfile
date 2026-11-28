@@ -254,6 +254,15 @@ demo-verify:
 demo-down:
     scripts/demo/demo.sh down
 
+# Keys in a PKCS#11 token (HSM, TPM 2.0, smart card, SoftHSM2) through
+# tools/mw-key, whose operations follow WebCrypto's SubtleCrypto: list,
+# generate, derive, import, export, wrap, unwrap, encrypt, decrypt, sign,
+# verify, delete, init-token. Module, token and PIN come from PKCS11_MODULE,
+# PKCS11_TOKEN, PKCS11_PIN (environment or ~/.env), never the command line.
+[doc("Manage keys in an HSM or PKCS#11 token, WebCrypto-style: just key --help")]
+key *args:
+    cargo run -q -p mw-key -- {{args}}
+
 # The generic x86_64 middleware node (the nixos repo's hosts/mw-x86-usb.nix:
 # mw-posix-node on the LAN, the node's own key and CSR, the TPM when there is
 # one) onto the USB stick of a machine running from it, over SSH. The machine
