@@ -120,6 +120,15 @@ in
     enable = true;
     package = posixNodePackage;
   };
+  # The node's LAN side, as nix/x86-base.nix opens it: its Zenoh listener
+  # (services.mw-posix-node.listen, TCP 7447), DNS-SD (UDP 5353) and Zenoh
+  # multicast scouting (UDP 7446). Without these the firewall drops the
+  # scouts and the queries, and `mwctl scout` / `just lan` never see the Pi.
+  networking.firewall = lib.mkIf
+    (posixNodePackage != null && config.services.mw-posix-node.listen != null) {
+      allowedTCPPorts = [ 7447 ];
+      allowedUDPPorts = [ 5353 7446 ];
+    };
 
   # --- memory ---------------------------------------------------------
   zramSwap = {
