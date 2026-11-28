@@ -17,6 +17,8 @@
 #     robot.env, wpa_supplicant.conf, authorized_keys, SSH host keys) and
 #     networking.wireless declares no network
 #   * networkd does DHCP on eth0 and wlan0 by default
+#   * with the posix-node, the firewall opens its listener (TCP 7447),
+#     DNS-SD (UDP 5353) and Zenoh scouting (UDP 7446), so `just lan` finds it
 #   * the image is an `img.zst` with the Pi firmware partition
 { pkgs, lib, configs, piServices }:
 let
@@ -53,6 +55,10 @@ let
         (need (!lib.any (n: lib.elem (baseNameOf n) secretNames || lib.hasPrefix "ssh/ssh_host_" n) etcNames) "a runtime file is in /etc")
         (need (cfg.networking.wireless.networks == { }) "a Wi-Fi network is built in")
         (need (cfg.systemd.network.networks."50-mw-dhcp".networkConfig.DHCP == "yes") "no default DHCP")
+        (need (!(lib.elem "mw-posix-node" piServices)
+          || (lib.elem 7447 cfg.networking.firewall.allowedTCPPorts
+            && lib.all (p: lib.elem p cfg.networking.firewall.allowedUDPPorts) [ 5353 7446 ]))
+          "the firewall does not open the node's listener (TCP 7447), DNS-SD (UDP 5353) and scouting (UDP 7446)")
         (need (cfg.image.extension == "img.zst") "the image is not img.zst")
         (need (lib.hasInfix "bcm2710-rpi-zero-2-w.dtb" cfg.sdImage.populateFirmwareCommands) "no Zero 2 W device tree on the firmware partition")
       ];
