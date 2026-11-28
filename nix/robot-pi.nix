@@ -224,6 +224,15 @@ in
     };
   };
 
+  # The posix-node's Zenoh listener (services.mw-posix-node.listen, TCP 7447),
+  # DNS-SD (UDP 5353) and Zenoh multicast scouting (UDP 7446, `mwctl scout`):
+  # the module leaves the host's firewall to the host, as nix/x86-base.nix
+  # opens it. Without them the node is neither scouted nor reachable.
+  networking.firewall = lib.mkIf (posixNodePackage != null) {
+    allowedTCPPorts = [ 7447 ];
+    allowedUDPPorts = [ 5353 7446 ];
+  };
+
   systemd.services.mw-net-config = {
     description = "Static address from robot.env (MW_NET_ADDRESS)";
     wantedBy = [ "systemd-networkd.service" ];
