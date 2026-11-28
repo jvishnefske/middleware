@@ -12,6 +12,19 @@
 { config, lib, pkgs, modulesPath, ... }:
 let
   efiArch = pkgs.stdenv.hostPlatform.efiArch; # "x64"
+  # The wired-Ethernet firmware out of linux-firmware (about 16 MiB of its
+  # 825): Realtek, Broadcom (tg3, bnx2, bnx2x), Intel e100 and ice, Chelsio
+  # and QLogic. The node is headless and on a cable (en* / eth*), so the GPU,
+  # Wi-Fi, Bluetooth, sound and SoC firmware is left out. A host that needs
+  # more sets hardware.enableRedistributableFirmware or hardware.firmware.
+  ethernetFirmwareDirs = [ "rtl_nic" "tigon" "bnx2" "bnx2x" "e100" "cxgb4" "qed" "intel/ice" ];
+  ethernetFirmware = pkgs.runCommand "linux-firmware-ethernet" { } ''
+    cd ${pkgs.linux-firmware}/lib/firmware
+    for d in ${lib.escapeShellArgs ethernetFirmwareDirs}; do
+      mkdir -p "$out/lib/firmware/$(dirname "$d")"
+      cp -a "$d" "$out/lib/firmware/$d"
+    done
+  '';
 in
 {
   imports = [
@@ -30,7 +43,25 @@ in
   fileSystems."/" = lib.mkDefault { device = "/dev/disk/by-label/nixos"; fsType = "ext4"; };
   fileSystems."/boot" = lib.mkDefault { device = "/dev/disk/by-label/ESP"; fsType = "vfat"; };
 
-  hardware.enableRedistributableFirmware = lib.mkDefault true;
+  # Firmware: the Ethernet subset above and CPU microcode, not all of
+  # linux-firmware (825 MiB, already zstd, so it barely compresses in the
+  # image).
+  hardware.enableRedistributableFirmware = lib.mkDefault false;
+  hardware.firmware = lib.mkDefault [ ethernetFirmware ];
+  hardware.cpu.intel.updateMicrocode = lib.mkDefault true;
+  hardware.cpu.amd.updateMicrocode = lib.mkDefault true;
+
+  # What a headless node never runs, all NixOS defaults: the nixpkgs source
+  # behind the flake registry and NIX_PATH (197 MiB; `nix run nixpkgs#..` on
+  # the node then fetches it), nixos-rebuild and the other installer tools
+  # (Python, 128 MiB; a remote `nixos-rebuild --target-host` needs only nix
+  # here), the default packages (perl, rsync, strace) and the manuals.
+  nixpkgs.flake.setFlakeRegistry = lib.mkDefault false;
+  nixpkgs.flake.setNixPath = lib.mkDefault false;
+  system.disableInstallerTools = lib.mkDefault true;
+  environment.defaultPackages = lib.mkDefault [ ];
+  documentation.enable = lib.mkDefault false;
+
   system.stateVersion = lib.mkDefault "26.05";
 
   image.repart = {
