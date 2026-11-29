@@ -6,14 +6,18 @@
 # statically addressed on the lab subnet (the lab bridge has no DHCP).
 # `labMac`/`labAddress` come from flake.nix, which hands the MAC to the
 # launcher too.
-{ robotPackage, labMac, labAddress }:
+{ robotPackage, labMac, labAddress, posixNodePackage, zenohdPackage }:
 { ... }:
 {
-  imports = [ ./robot.nix ];
+  # The mesh robot (nix/robot.nix) on the networking and node service every
+  # middleware image shares (nix/lan-node.nix): DHCP on the user-mode NIC,
+  # the node on the LAN with its zenohd on 127.0.0.1:17450 beside Envoy.
+  imports = [ ./robot.nix ./lan-node.nix ];
+  services.mw-posix-node.package = posixNodePackage;
+  mw.lan.zenohdPackage = zenohdPackage;
 
   system.stateVersion = "26.05";
   networking.hostName = "mw-robot";
-  networking.useNetworkd = true;
   systemd.network.networks."40-lab" = {
     matchConfig.MACAddress = labMac;
     address = [ labAddress ];

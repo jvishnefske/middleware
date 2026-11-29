@@ -122,21 +122,27 @@
 
       robotVm = nixpkgs.lib.nixosSystem {
         inherit system;
-        modules = [ (import ./nix/robot-vm.nix { inherit robotPackage labMac labAddress; }) ];
+        modules = [ (import ./nix/robot-vm.nix {
+          inherit robotPackage labMac labAddress;
+          posixNodePackage = rust.binaries.mw-posix-node;
+          zenohdPackage = rust.zenohd;
+        }) ];
       };
       vm = robotVm.config.virtualisation.vmVariant.system.build.vm;
 
       # The Pi robot (nix/robot-pi.nix on nix/robot-pi-sd.nix): `native`
       # evaluates for an aarch64 build machine, `cross` for x86_64.
-      piPackages = bs: {
-        robotPackage = bs.mw-robot;
-        gatewayPackage = bs.mw-gateway;
-        posixNodePackage = bs.mw-posix-node or null;
+      # `r`: a nix/rust.nix build (its binaries and its zenohd).
+      piPackages = r: {
+        robotPackage = r.binaries.mw-robot;
+        gatewayPackage = r.binaries.mw-gateway;
+        posixNodePackage = r.binaries.mw-posix-node;
+        zenohdPackage = r.zenohd;
       };
       robotPi = { native }: nixpkgs.lib.nixosSystem {
         modules = [
           (import ./nix/robot-pi.nix
-            (piPackages (if native then rustArmNative.binaries else rustArmCross.binaries)))
+            (piPackages (if native then rustArmNative else rustArmCross)))
           (import ./nix/robot-pi-sd.nix (if native then { } else {
             buildPlatform = system;
             nativePkgs = pkgsArm;
@@ -160,8 +166,8 @@
       };
 
       # The services the Pi must have (checks.robot-pi-eval, robot-pi-image).
-      piServices = [ "mw-robot" "mw-envoy" "spire-agent" "spiffe-helper" "mw-gateway" "mw-provision" "mw-net-config" "mw-wifi" "sshd" ]
-        ++ lib.optional (binaryList ? mw-posix-node) "mw-posix-node";
+      piServices = [ "mw-robot" "mw-envoy" "spire-agent" "spiffe-helper" "mw-gateway" "mw-provision" "mw-net-config" "mw-wifi@" "sshd"
+                     "mw-posix-node" "mw-zenohd" "mw-node-identity" ];
 
       launcher = pkgs.replaceVarsWith {
         name = "robot-vm";
@@ -224,6 +230,8 @@
       nixosModules.robot = ./nix/robot.nix;
       nixosModules.robot-pi-gateway = ./nix/gateway.nix;
       nixosModules.posix-node = ./nix/posix-node.nix;
+      # Networking and the node service every image here uses (nix/lan-node.nix).
+      nixosModules.lan-node = ./nix/lan-node.nix;
       # The updates channel client (design.md UP6/UP7).
       nixosModules.updater = ./nix/updater.nix;
       nixosModules.robot-posix-node = ./nix/posix-node.nix;
@@ -242,7 +250,7 @@
         # With the TPM key the node loads tpm2-pkcs11: the dynamic glibc build.
         services.mw-posix-node.package = lib.mkDefault
           (if config.mw.x86.tpm.enable then packages.mw-posix-node-gnu else packages.mw-posix-node);
-        mw.x86.zenohdPackage = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.zenohd;
+        mw.lan.zenohdPackage = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.zenohd;
       };
       nixosModules.x86-base-image = {
         imports = [ ./nix/x86-base-image.nix self.nixosModules.x86-base ];
@@ -274,7 +282,7 @@
         # nix/robot-pi.nix in an x86_64 VM with no Pico attached (MS51, MS52).
         robot-pi-boots = import ./nix/tests/robot-pi-boots.nix {
           inherit pkgs;
-          piModule = import ./nix/robot-pi.nix (piPackages rust.binaries);
+          piModule = import ./nix/robot-pi.nix (piPackages rust);
         };
         # The aarch64 binaries are static aarch64 executables (MS49).
         static-startup = import ./nix/tests/static-startup.nix {

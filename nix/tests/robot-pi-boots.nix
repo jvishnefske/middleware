@@ -3,8 +3,11 @@
 # of RAM and no Pico attached.
 #
 #   * Envoy and the robot app come up, spire-agent and sshd are held back by
-#     their path conditions, mw-wifi never starts (no wlan0), and no unit
+#     their path conditions, no mw-wifi@ starts (no wlan0), and no unit
 #     fails
+#   * the node (nix/lan-node.nix) comes up with no mesh: its zenohd on
+#     127.0.0.1:17450 beside Envoy's 17447, the node listening on 7447 and
+#     watching its links, a node id from the stable identity file
 #   * mw-gateway stays inactive (not failed) and is bound to the
 #     dev-mw\x2dpico.device unit; its restart policy backs off and never
 #     hits a start limit; it is the only service user in dialout
@@ -39,10 +42,24 @@ pkgs.testers.runNixOSTest {
         pi.wait_until_succeeds("journalctl -u mw-robot.service --grep 'Started' -q")
         t.assertIn("ConditionResult=no", pi.succeed("systemctl show -p ConditionResult spire-agent.service"))
         t.assertIn("ConditionResult=no", pi.succeed("systemctl show -p ConditionResult sshd.service"))
-        t.assertIn("ActiveState=inactive", pi.succeed("systemctl show -p ActiveState mw-wifi.service"))
+        t.assertEqual("", pi.succeed("systemctl list-units --all --no-legend --plain 'mw-wifi@*'").strip())
         pi.succeed("systemctl is-active mw-provision.service mw-net-config.service")
         failed = pi.succeed("systemctl list-units --failed --no-legend --plain").strip()
         t.assertEqual("", failed)
+
+    with subtest("the node runs on the LAN without a mesh"):
+        pi.wait_for_unit("mw-zenohd.service")
+        pi.wait_for_unit("mw-posix-node.service")
+        pi.wait_for_open_port(17450, "127.0.0.1")
+        pi.wait_for_open_port(7447)
+        pi.wait_until_succeeds("journalctl -u mw-posix-node.service --grep 'links eth0 ' -q", timeout=60)
+        pi.wait_until_succeeds("journalctl -u mw-posix-node.service --grep 'dns-sd mw/node on port 7447' -q", timeout=60)
+        env = pi.succeed("systemctl show -p Environment mw-posix-node.service")
+        t.assertIn("MW_ZENOH_ROUTER=tcp/127.0.0.1:17450", env)
+        ident = pi.succeed("cat /run/mw-node/machine-id").strip()
+        t.assertEqual(32, len(ident), ident)
+        # Running, not restarting: the router answered.
+        t.assertIn("NRestarts=0", pi.succeed("systemctl show -p NRestarts mw-posix-node.service"))
 
     with subtest("gateway waits for the board"):
         show = pi.succeed("systemctl show -p ActiveState,Result,BindsTo,User,SupplementaryGroups,StartLimitIntervalUSec,RestartUSec,RestartSteps,RestartMaxDelayUSec,ExecStart mw-gateway.service")
