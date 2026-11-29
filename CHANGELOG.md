@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### posix-node: scouted on every interface; the Pi's firewall; lessons learned
+- posix-node (`netwatch`): the interfaces Zenoh scouts on (up, running, multicast, the first IPv4 of each, as Zenoh's `"auto"` takes them) are logged at start (`zenoh scouting on ...`) and watched; when they change for 10 s the node stops with the reason and its service restarts it, so an interface that got its address after the session opened (Wi-Fi after Ethernet, a cable plugged in, a new lease) is scouted and announced too. The listener (`tcp/0.0.0.0:7447`) already took every IPv4 interface. `pnet_datalink` (already in the lock) lists them.
+- nix/robot-pi.nix: the firewall opens the node's listener (TCP 7447), DNS-SD (UDP 5353) and Zenoh scouting (UDP 7446), as nix/x86-base.nix does; a flashed Pi answered ping but never showed in `just lan`. `checks.robot-pi-eval` asserts it.
+- docs/lessons-learned.md: what bringing up Linux nodes on the LAN and updating their roots over Zenoh taught.
+
 ### mw-key: HSM and PKCS#11 keys through a WebCrypto-shaped trait (TK9)
 - New crate `tools/mw-key` (library and binary) and `just key`: `SubtleCrypto` with WebCrypto's `generate_key`, `derive_key`, `import_key`, `export_key`, `wrap_key`, `unwrap_key`, `encrypt`, `decrypt`, `sign`, `verify` (same arguments, synchronous), `CryptoKey` (`kind`, `algorithm`, `extractable`, `usages`, token label), `KeyUsage`, `KeyFormat` (raw, spki, pkcs8; no JWK) and errors named after the DOMExceptions. ECDSA P-256 (SHA-256, low S), Ed25519, ECDH P-256, AES-GCM and AES-KW (128/256), HMAC-SHA-256, HKDF-SHA-256.
 - Backends `soft::SoftCrypto` (RustCrypto, secrets zeroed on drop) and `pkcs11::Pkcs11Crypto` (`cryptoki`: `CKA_EXTRACTABLE`/`CKA_SENSITIVE`, usage flags and `CKA_ALLOWED_MECHANISMS`; `C_WrapKey`/`C_UnwrapKey` where the token can, else WebCrypto's export + encrypt for keys that also have `encrypt`/`decrypt` (a wrap-only AES-GCM key is `NotSupportedError` there: token flags never exceed a key's usages); a missing mechanism is `NotSupportedError`). `--out` files are created new with mode 0600 (`--overwrite` to replace one). WebCrypto's checks (usages, key types, extractability, parameters) are shared by both (`rules`).
