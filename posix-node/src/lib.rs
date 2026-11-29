@@ -42,6 +42,7 @@ pub mod device;
 pub mod dnssd;
 pub mod driver;
 pub mod flash;
+pub mod ifaces;
 pub mod layout;
 pub mod node_id;
 pub mod os;
