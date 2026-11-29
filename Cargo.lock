@@ -2281,6 +2281,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
+name = "memoffset"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
+dependencies = [
+ "autocfg",
+]
+
+[[package]]
 name = "middleware"
 version = "26.11.21"
 dependencies = [
@@ -2442,6 +2451,7 @@ dependencies = [
  "mw-gateway",
  "mw-service",
  "mwctl",
+ "nix 0.29.0",
  "p256",
  "pnet_datalink",
  "rcgen",
@@ -2575,6 +2585,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]

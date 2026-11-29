@@ -23,9 +23,10 @@ but Zenoh joins the multicast scouting group only on the interfaces that
 have an IPv4 address when the session opens (`scouting/multicast/interface:
 "auto"`), and never again; DNS-SD carries the address of that moment. Wi-Fi
 that comes up after Ethernet, a cable plugged in later, or a renumbered
-lease was never scouted. `posix-node/src/netwatch.rs` watches the same set
-and restarts the node (`Restart=always`) when it changes for 10 s;
-interfaces without IPv4 (pod veths) do not count.
+lease was never scouted. `posix-node/src/ifaces.rs` watches the same set
+and restarts the node (`Restart=always`) when it changes for 20 s;
+interfaces without IPv4 (pod veths) do not count, nor do point-to-point
+links or the container bridges in `MW_POSIX_NODE_IFACE_IGNORE`.
 
 **The LAN side must not depend on the router.** With the firewall open the
 Pi still did not show: its node exited ("Unable to connect to any of
