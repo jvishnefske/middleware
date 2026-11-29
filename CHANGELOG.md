@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### One LAN module for every image; the posix-node on every link
+
+- Nix: `nix/lan-node.nix` (`nixosModules.lan-node`, options `mw.lan.*`) is the networking and the node service of every middleware image: the x86_64 base and its demo VM, the Raspberry Pi robot and the robot VM. DHCP on `en* eth* wl*`, a static address from a runtime file's `MW_NET_*`, Wi-Fi from a runtime `wpa_supplicant.conf` (`mw-wifi@<interface>`, started by udev), the node on `tcp/0.0.0.0:7447` with DNS-SD and Zenoh scouting, its loopback zenohd, the firewall, a stable node id and the enrolment restart. `mw.x86.{listen,provisionOverLan,localRouter,zenohdPackage}` are renamed to `mw.lan.*` (the old names still work).
+- Pi: the node no longer depends on the mesh. Its zenohd is on `127.0.0.1:17450` (Envoy keeps 17447), so an unenrolled Pi is a working node on any LAN instead of restarting forever against the mesh gateway; a mesh robot sets `MW_ZENOH_ROUTER=tcp/127.0.0.1:17447` in `robot.env`. The robot VM runs the node too.
+- Node id: the board's device-tree serial number (a Raspberry Pi's) when there is no DMI UUID, then the wired MAC (as before), the wireless MAC, `/etc/machine-id`. Wi-Fi-only boards without DMI no longer all hash the same empty MAC list.
+- posix-node: scouts and announces on every link and restarts when the links change (posix-node/src/ifaces.rs); DNS-SD per subnet, each announcer bound to its device. `scripts/links-netns-test.sh` checks it in network namespaces.
+
 ### Multi-rate signal wirings and accelerated SIL in the browser (SP1–SP9, MS1–MS9, TU1–TU5, TR1–TR3, SIL1–SIL22)
 - `wire-core`: channels carry `i32` (a boolean is 0/1). New kinds from one table (`spec.rs`) that check, text, plan and the compiler share: sources `analog` (`adc_read`) and `const`; sink `pwm`; stateless `add sub mul min max abs gt lt ge le eq ne select scale clamp`; stateful `delay lowpass mean diff hyst debounce rising falling count latch ton`. Function inputs are ordered by edge order.
 - Multi-rate: every source, function and sink may have `period_ms`, a multiple of the wiring's scan period (text `@100ms`); channels hold their last value, so rate transitions are sample and hold. `mean` is an integrate-and-dump decimator.

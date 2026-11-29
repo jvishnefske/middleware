@@ -17,12 +17,14 @@
 # mw-robot/ directory into /var/lib/mw-robot at boot and deletes them
 # there, so a card can be provisioned from any computer.
 #
-# Addressing: DHCP on eth0 and wlan0. With MW_NET_ADDRESS (CIDR) in
-# robot.env, mw-net-config writes a networkd file for MW_NET_INTERFACE
-# (default wlan0) with that address, MW_NET_GATEWAY and MW_NET_DNS
-# (space-separated) into /run/systemd/network before networkd starts; it
-# sorts before the DHCP file, so it wins for that interface. A malformed
-# address is logged and ignored (DHCP stays).
+# Networking and the node are nix/lan-node.nix, as on every middleware
+# image: DHCP on eth0 and wlan0, robot.env's MW_NET_* for a static address
+# (MW_NET_INTERFACE defaults to wlan0 here), wpa_supplicant.conf for Wi-Fi
+# (mw-wifi@wlan0), and the posix-node on the LAN (tcp/0.0.0.0:7447, DNS-SD,
+# `mwctl scout`) with its own zenohd on 127.0.0.1:17450, beside Envoy's
+# 17447. So an unenrolled Pi is a working node on any LAN; a robot on the
+# mesh puts MW_ZENOH_ROUTER=tcp/127.0.0.1:17447 (Envoy) in robot.env, or is
+# pointed elsewhere by its enrolment (tls/env).
 #
 # Envoy is nixpkgs' envoy-bin (nix/robot.nix's default: the upstream
 # release binary, cached for x86_64 and aarch64).
@@ -30,7 +32,7 @@
 # Memory (512 MiB): Envoy with one worker (--concurrency 1), Go's soft
 # limit on spire-agent and spiffe-helper (GOMEMLIMIT), a MemoryMax on every
 # service of ours, a zstd zram swap of half the RAM, and a small journal.
-{ robotPackage, gatewayPackage, posixNodePackage ? null }:
+{ robotPackage, gatewayPackage, posixNodePackage, zenohdPackage }:
 { config, lib, pkgs, ... }:
 let
   stateDir = "/var/lib/mw-robot";
@@ -63,41 +65,9 @@ let
     fi
     umount "$mnt"
   '';
-
-  # robot.env's MW_NET_* (already in the environment) to a networkd file.
-  netConfig = pkgs.writeShellScript "mw-net-config" ''
-    set -u
-    export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.gnugrep ]}
-    out=/run/systemd/network/40-mw-static.network
-    rm -f "$out"
-    addr=''${MW_NET_ADDRESS:-}
-    [ -n "$addr" ] || exit 0
-    iface=''${MW_NET_INTERFACE:-wlan0}
-    cidr='^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$'
-    ip4='^[0-9]{1,3}(\.[0-9]{1,3}){3}$'
-    if ! echo "$addr" | grep -Eq "$cidr" || ! echo "$iface" | grep -Eq '^[a-z0-9]+$'; then
-      echo "mw-net-config: ignoring MW_NET_ADDRESS=$addr MW_NET_INTERFACE=$iface (want a.b.c.d/n and an interface name); DHCP stays" >&2
-      exit 0
-    fi
-    mkdir -p /run/systemd/network
-    {
-      printf '[Match]\nName=%s\n\n[Network]\nAddress=%s\n' "$iface" "$addr"
-      gw=''${MW_NET_GATEWAY:-}
-      if [ -n "$gw" ]; then
-        echo "$gw" | grep -Eq "$ip4" && printf 'Gateway=%s\n' "$gw" \
-          || echo "mw-net-config: ignoring MW_NET_GATEWAY=$gw" >&2
-      fi
-      for d in ''${MW_NET_DNS:-}; do
-        echo "$d" | grep -Eq "$ip4" && printf 'DNS=%s\n' "$d" \
-          || echo "mw-net-config: ignoring DNS server $d" >&2
-      done
-    } > "$out.new"
-    mv -f "$out.new" "$out"
-    echo "mw-net-config: $iface static $addr"
-  '';
 in
 {
-  imports = [ ./robot.nix ./gateway.nix ./posix-node.nix ];
+  imports = [ ./robot.nix ./gateway.nix ./lan-node.nix ];
 
   system.stateVersion = "26.05";
 
@@ -116,9 +86,17 @@ in
     wants = [ "mw-provision.service" ];
     after = [ "mw-provision.service" ];
   };
-  services.mw-posix-node = lib.mkIf (posixNodePackage != null) {
-    enable = true;
-    package = posixNodePackage;
+  services.mw-posix-node.package = posixNodePackage;
+  mw.lan = {
+    inherit zenohdPackage;
+    envFile = envFile;
+    staticInterface = "wlan0";
+    wifi.configFile = "${stateDir}/wpa_supplicant.conf";
+    # No waiting for "online" (MS58): an unprovisioned Pi (no
+    # wpa_supplicant.conf, no cable on a Zero 2 W) never gets there, and
+    # the wait would fail on every boot. Envoy retries its upstream
+    # connections itself, and the node waits for an address on its own.
+    waitOnline = false;
   };
 
   # --- memory ---------------------------------------------------------
@@ -132,6 +110,7 @@ in
     RuntimeMaxUse=16M
   '';
   systemd.services.mw-envoy.serviceConfig.MemoryMax = "160M";
+  systemd.services.mw-zenohd.serviceConfig.MemoryMax = "64M";
   systemd.services.mw-robot.serviceConfig.MemoryMax = "64M";
   systemd.services.spire-agent = {
     environment.GOMEMLIMIT = "48MiB";
@@ -190,7 +169,7 @@ in
     wantedBy = [ "multi-user.target" ];
     after = [ "local-fs.target" "systemd-tmpfiles-setup.service" ];
     before = [
-      "mw-net-config.service" "mw-wifi.service" "systemd-networkd.service"
+      "mw-net-config.service" "systemd-networkd.service"
       "spire-agent.service" "mw-envoy.service" "mw-robot.service"
       "mw-gateway.service" "mw-posix-node.service" "sshd.service"
     ];
@@ -202,73 +181,12 @@ in
     };
   };
 
-  # --- networking -----------------------------------------------------
+  # --- networking (nix/lan-node.nix) ---------------------------------
   networking.usePredictableInterfaceNames = false;
-  networking.useNetworkd = true;
-  networking.useDHCP = false;
-  networking.wireless.enable = false;
-  systemd.network = {
-    enable = true;
-    # No waiting for "online" (MS58): an unprovisioned Pi (no
-    # wpa_supplicant.conf, no cable on a Zero 2 W) never gets there, and
-    # the wait would fail on every boot. Envoy, the only unit that wants
-    # network-online.target, retries its upstream connections itself.
-    wait-online.enable = false;
-    networks."50-mw-dhcp" = {
-      matchConfig.Name = "eth0 wlan0";
-      networkConfig.DHCP = "yes";
-    };
-    wait-online = {
-      anyInterface = true;
-      timeout = 30;
-    };
-  };
-
-  # The posix-node's Zenoh listener (services.mw-posix-node.listen, TCP 7447),
-  # DNS-SD (UDP 5353) and Zenoh multicast scouting (UDP 7446, `mwctl scout`):
-  # the module leaves the host's firewall to the host, as nix/x86-base.nix
-  # opens it. Without them the node is neither scouted nor reachable.
-  networking.firewall = lib.mkIf (posixNodePackage != null) {
-    allowedTCPPorts = [ 7447 ];
-    allowedUDPPorts = [ 5353 7446 ];
-  };
-
-  systemd.services.mw-net-config = {
-    description = "Static address from robot.env (MW_NET_ADDRESS)";
-    wantedBy = [ "systemd-networkd.service" ];
-    before = [ "systemd-networkd.service" ];
+  # The runtime files come from the boot partition first.
+  systemd.services.mw-net-config.after = [ "mw-provision.service" ];
+  systemd.services."mw-wifi@" = {
+    wants = [ "mw-provision.service" ];
     after = [ "mw-provision.service" ];
-    unitConfig.DefaultDependencies = false;
-    serviceConfig = {
-      Type = "oneshot";
-      RemainAfterExit = true;
-      EnvironmentFile = "-${envFile}";
-      ExecStart = netConfig;
-    };
-  };
-
-  systemd.services.mw-wifi = {
-    description = "wpa_supplicant on wlan0 with ${stateDir}/wpa_supplicant.conf";
-    # Started when wlan0 appears (a board without Wi-Fi never waits for
-    # it), with mw-provision in the same transaction so a file dropped on
-    # the boot partition is in place before the condition is checked.
-    wantedBy = [ "sys-subsystem-net-devices-wlan0.device" ];
-    bindsTo = [ "sys-subsystem-net-devices-wlan0.device" ];
-    wants = [ "mw-provision.service" "network.target" ];
-    after = [ "sys-subsystem-net-devices-wlan0.device" "mw-provision.service" ];
-    before = [ "network.target" ];
-    unitConfig.ConditionPathExists = "${stateDir}/wpa_supplicant.conf";
-    serviceConfig = {
-      ExecStart = "${pkgs.wpa_supplicant}/bin/wpa_supplicant -i wlan0 -D nl80211 -c ${stateDir}/wpa_supplicant.conf";
-      Restart = "always";
-      RestartSec = "5s";
-      MemoryMax = "32M";
-      CapabilityBoundingSet = [ "CAP_NET_ADMIN" "CAP_NET_RAW" ];
-      NoNewPrivileges = true;
-      ProtectSystem = "strict";
-      ProtectHome = true;
-      PrivateTmp = true;
-      ReadWritePaths = [ "/run" ];
-    };
   };
 }

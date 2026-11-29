@@ -1742,7 +1742,8 @@ the kernel and Envoy substituted from the native aarch64 cache).
   `join-token`, `bundle.spiffe`, `robot.env`, `wpa_supplicant.conf` and
   `authorized_keys` from the FAT partition's `mw-robot/` into
   `/var/lib/mw-robot` (0600 root, the bundle 0644) and deletes them there;
-  `mw-wifi` runs wpa_supplicant on wlan0 only when `wpa_supplicant.conf`
+  `mw-wifi@<interface>` (nix/lan-node.nix, started by udev for each
+  wireless interface) runs wpa_supplicant only when `wpa_supplicant.conf`
   exists; eth0 and wlan0 use DHCP unless robot.env sets `MW_NET_ADDRESS`
   (with `MW_NET_INTERFACE`, `MW_NET_GATEWAY`, `MW_NET_DNS`), which
   `mw-net-config` writes as a networkd file before networkd starts, a
