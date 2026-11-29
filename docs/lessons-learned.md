@@ -27,6 +27,15 @@ lease was never scouted. `posix-node/src/netwatch.rs` watches the same set
 and restarts the node (`Restart=always`) when it changes for 10 s;
 interfaces without IPv4 (pod veths) do not count.
 
+**The LAN side must not depend on the router.** With the firewall open the
+Pi still did not show: its node exited ("Unable to connect to any of
+tcp/127.0.0.1:17447") and systemd restarted it, over and over, before its
+listener opened. An unprovisioned robot's Envoy has nothing behind it, and
+the node treated its mesh runner ending as fatal. The runner is now
+supervised and retried with backoff; the node serves the LAN meanwhile.
+*Read the node's journal before the network: a crash loop looks like a
+closed port from outside.*
+
 **A node that boots from a stick takes a new DHCP address.** rainier came
 back on .123, .124, .125, .126 across boots. Find it by MAC (`ip neigh`
 after a ping sweep) or by `mwctl scout`, not by the last address.

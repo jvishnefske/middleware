@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### posix-node: serves the LAN without its router
+- The mesh side (the mw-service runner on `MW_ZENOH_ROUTER`) is supervised: when a run ends by itself (its router cannot be reached), the node logs it and starts it again after a backoff (2 s doubling to 60 s, back to 2 s after a run of a minute; `app::RUNNER_RETRY`, `runner_backoff`), instead of exiting. An unprovisioned robot Pi (Envoy on 17447 with nothing behind it) crash-looped before its LAN listener opened, so `just lan` never listed it; now the listener, scouting, DNS-SD and `sys/*` serve while the runner retries.
+
 ### posix-node: scouted on every interface; the Pi's firewall; lessons learned
 - posix-node (`netwatch`): the interfaces Zenoh scouts on (up, running, multicast, the first IPv4 of each, as Zenoh's `"auto"` takes them) are logged at start (`zenoh scouting on ...`) and watched; when they change for 10 s the node stops with the reason and its service restarts it, so an interface that got its address after the session opened (Wi-Fi after Ethernet, a cable plugged in, a new lease) is scouted and announced too. The listener (`tcp/0.0.0.0:7447`) already took every IPv4 interface. `pnet_datalink` (already in the lock) lists them.
 - nix/robot-pi.nix: the firewall opens the node's listener (TCP 7447), DNS-SD (UDP 5353) and Zenoh scouting (UDP 7446), as nix/x86-base.nix does; a flashed Pi answered ping but never showed in `just lan`. `checks.robot-pi-eval` asserts it.

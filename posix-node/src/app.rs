@@ -256,11 +256,17 @@ async fn run(
         sys_keys,
     )
     .await?;
-    let svc = service(&gateway, sys).map_err(|e| e.to_string())?;
-    let (stop_runner, runner_stopped) = tokio::sync::oneshot::channel::<()>();
-    let mut runner = tokio::spawn(svc.run_with(runner_config, async {
-        let _ = runner_stopped.await;
-    }));
+    // The service mesh side (MW_ZENOH_ROUTER): kept running, and started
+    // again when it ends, so a node whose router is not there yet (a robot
+    // not provisioned, a router still starting) still serves the LAN.
+    service(&gateway, sys.clone()).map_err(|e| e.to_string())?;
+    let (stop_runner, runner_stopped) = tokio::sync::watch::channel(false);
+    let mut runner = tokio::spawn(supervise_runner(
+        gateway.clone(),
+        sys.clone(),
+        runner_config,
+        runner_stopped,
+    ));
     // DNS-SD on the local link, for the node's Zenoh listener. A failure
     // here does not stop the node; it is reported.
     let announcement = match listen.as_deref().map(listen_port) {
@@ -331,7 +337,8 @@ async fn run(
             Err(e) => format!("runner: {e}"),
         }),
     };
-    let _ = stop_runner.send(());
+    let _ = stop_runner.send(true);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), runner).await;
     for t in sys_tasks {
         t.abort();
     }
@@ -343,6 +350,65 @@ async fn run(
     outcome
 }
 
+/// The first wait before the runner is started again, and the longest.
+pub const RUNNER_RETRY: (std::time::Duration, std::time::Duration) = (
+    std::time::Duration::from_secs(2),
+    std::time::Duration::from_secs(60),
+);
+
+/// The wait after a run of the runner that lasted `ran`, the last wait
+/// having been `last`: doubled up to the longest, back to the first after a
+/// run of a minute or more (it was up; this is a new outage).
+pub fn runner_backoff(
+    last: Option<std::time::Duration>,
+    ran: std::time::Duration,
+) -> std::time::Duration {
+    let (first, most) = RUNNER_RETRY;
+    match last {
+        Some(d) if ran < most => (d * 2).min(most),
+        _ => first,
+    }
+}
+
+/// Runs the gateway's service (the mesh side, through `MW_ZENOH_ROUTER`)
+/// until `stop` turns true, starting it again after [`runner_backoff`]
+/// whenever it ends by itself: a router that is not reachable (a robot not
+/// provisioned yet, Envoy with nothing behind it) ends a run, and the node's
+/// LAN side (listener, scouting, DNS-SD, `sys/*`) keeps serving meanwhile.
+async fn supervise_runner(
+    gateway: GatewayConfig,
+    sys: SysForward,
+    config: Config,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) -> Result<(), String> {
+    let mut wait = None;
+    loop {
+        let svc = service(&gateway, sys.clone()).map_err(|e| e.to_string())?;
+        let mut until = stop.clone();
+        let started = std::time::Instant::now();
+        let r = svc
+            .run_with(config.clone(), async move {
+                let _ = until.wait_for(|s| *s).await;
+            })
+            .await;
+        if *stop.borrow() {
+            return Ok(());
+        }
+        let next = runner_backoff(wait, started.elapsed());
+        match r {
+            Ok(()) => eprintln!("mw-posix-node: the runner stopped; again in {next:?}"),
+            Err(e) => eprintln!(
+                "mw-posix-node: runner: {e}; the LAN side keeps serving, again in {next:?}"
+            ),
+        }
+        wait = Some(next);
+        tokio::select! {
+            () = tokio::time::sleep(next) => {}
+            _ = stop.wait_for(|s| *s) => return Ok(()),
+        }
+    }
+}
+
 /// The port of a Zenoh endpoint such as `tcp/0.0.0.0:7447`.
 fn listen_port(endpoint: &str) -> Result<u16, String> {
     let (_, addr) = endpoint
@@ -351,4 +417,23 @@ fn listen_port(endpoint: &str) -> Result<u16, String> {
     addr.rsplit_once(':')
         .and_then(|(_, port)| port.parse().ok())
         .ok_or_else(|| format!("MW_ZENOH_LISTEN {endpoint:?}: no port"))
+}
+
+#[cfg(test)]
+mod runner_tests {
+    #[test]
+    fn the_runner_waits_longer_each_time_and_starts_over_after_a_long_run() {
+        use super::{RUNNER_RETRY, runner_backoff};
+        use std::time::Duration;
+        let (first, most) = RUNNER_RETRY;
+        let quick = Duration::from_millis(100);
+        assert_eq!(runner_backoff(None, quick), first);
+        assert_eq!(runner_backoff(Some(first), quick), first * 2);
+        assert_eq!(runner_backoff(Some(most), quick), most, "capped");
+        assert_eq!(
+            runner_backoff(Some(most), most),
+            first,
+            "it was up: start over"
+        );
+    }
 }
