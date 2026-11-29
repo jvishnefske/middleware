@@ -71,6 +71,31 @@ fn holds_off(age: Duration, still: Duration) -> bool {
     still < TRANSFER_IDLE && age < TRANSFER_HOLD_MAX
 }
 
+/// When the root's transfer last moved, shared with whoever must not
+/// interrupt one: the interface watcher ([`crate::ifaces`]) restarts the
+/// node to rescout, but not while an image is being written. Cheap to
+/// clone; every clone sees the same state.
+#[derive(Clone, Debug, Default)]
+pub struct TransferActivity(std::sync::Arc<std::sync::Mutex<Option<Instant>>>);
+
+impl TransferActivity {
+    /// Whether a transfer is under way: one exists and it moved within
+    /// [`TRANSFER_IDLE`] (an idle one is as good as abandoned: a network
+    /// `begin` for another image may replace it then too).
+    pub fn busy(&self) -> bool {
+        self.last_moved()
+            .is_some_and(|moved| moved.elapsed() < TRANSFER_IDLE)
+    }
+
+    fn last_moved(&self) -> Option<Instant> {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn publish(&self, moved: Option<Instant>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = moved;
+    }
+}
+
 /// The two slots, the boot state and the reboot, as the root needs them.
 /// The KD240's are the card's partitions and gap sectors; a host test uses
 /// memory ([`MemDevice`]).
@@ -201,6 +226,8 @@ pub struct OsUpdates {
     transfer: Option<Transfer>,
     /// Confirmed since this start (reported as `confirmed` until restart).
     confirmed: bool,
+    /// The transfer's last movement, published after every request.
+    activity: TransferActivity,
 }
 
 impl std::fmt::Debug for OsUpdates {
@@ -234,7 +261,13 @@ impl OsUpdates {
             target: control_target(node),
             transfer: None,
             confirmed: false,
+            activity: TransferActivity::default(),
         })
+    }
+
+    /// The transfer's activity, for a task that must not interrupt it.
+    pub fn activity(&self) -> TransferActivity {
+        self.activity.clone()
     }
 
     /// The record (for the node's log and tests).
@@ -328,6 +361,21 @@ impl OsUpdates {
     /// pinned key; an unclaimed one answers only `info`) rather than the
     /// local serial port.
     pub fn handle(
+        &mut self,
+        key: Key<'_>,
+        body: &[u8],
+        trust: Option<&TrustState>,
+        chips: &[&str],
+        network: bool,
+        out: &mut [u8],
+    ) -> Result<usize, HandlerError> {
+        let r = self.dispatch(key, body, trust, chips, network, out);
+        self.activity
+            .publish(self.transfer.as_ref().map(|t| t.moved));
+        r
+    }
+
+    fn dispatch(
         &mut self,
         key: Key<'_>,
         body: &[u8],
@@ -953,6 +1001,47 @@ mod tests {
         // Nothing is ever written to the committed slot: the next update
         // goes to A.
         assert_eq!(begin(&mut os, &image(10, 2), V2), Ok(0));
+    }
+
+    #[test]
+    fn the_activity_is_busy_from_begin_until_commit_or_abort() {
+        let dir = scratch("activity");
+        let card = MemDevice::new(4 * CHUNK_LEN);
+        let mut os = restart(&card, &dir);
+        let activity = os.activity();
+        assert!(!activity.busy(), "no transfer");
+        info(&mut os);
+        assert!(!activity.busy(), "info starts nothing");
+
+        let img = image(CHUNK_LEN + 100, 5);
+        begin(&mut os, &img, V1).unwrap();
+        assert!(activity.busy(), "a begin makes a transfer");
+        send(&mut os, &img).unwrap();
+        assert!(activity.busy(), "chunks keep it moving");
+        call(&mut os, keys::COMMIT, &[], Some(&TrustState::Unclaimed)).unwrap();
+        assert!(!activity.busy(), "a commit ends it");
+
+        begin(&mut os, &image(10, 6), V2).unwrap_err(); // a ready root: not now
+        assert!(!activity.busy(), "a refused begin starts nothing");
+        call(&mut os, keys::ABORT, &[], Some(&TrustState::Unclaimed)).unwrap();
+        begin(&mut os, &image(10, 6), V2).unwrap();
+        assert!(activity.busy());
+        call(&mut os, keys::ABORT, &[], Some(&TrustState::Unclaimed)).unwrap();
+        assert!(!activity.busy(), "an abort ends it");
+    }
+
+    #[test]
+    fn an_idle_transfer_is_not_busy() {
+        let a = TransferActivity::default();
+        a.publish(Some(Instant::now()));
+        assert!(a.busy());
+        // Moved longer ago than TRANSFER_IDLE: abandoned, not under way.
+        if let Some(long_ago) = Instant::now().checked_sub(TRANSFER_IDLE + Duration::from_secs(1)) {
+            a.publish(Some(long_ago));
+            assert!(!a.busy());
+        }
+        a.publish(None);
+        assert!(!a.busy());
     }
 
     #[test]
