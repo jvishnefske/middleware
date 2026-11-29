@@ -43,6 +43,7 @@ pub mod dnssd;
 pub mod driver;
 pub mod flash;
 pub mod layout;
+pub mod netwatch;
 pub mod node_id;
 pub mod os;
 pub mod provision;

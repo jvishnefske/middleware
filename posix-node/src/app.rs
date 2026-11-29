@@ -136,6 +136,9 @@ async fn run(
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
     }
+    // The interfaces this session will scout on: a later change restarts
+    // the node so the new ones are scouted too (netwatch.rs).
+    let joined = listen.as_ref().map(|_| crate::netwatch::multicast_links());
     let mut zenoh_config = SessionConfig::new().connect(router);
     // MW_ZENOH_TLS_DIR: the node's mutual-TLS files (ca, cert, key) for a
     // `tls/` router (deploy/zenoh, MESH.md). Unset: plain TCP, as before.
@@ -299,8 +302,28 @@ async fn run(
         }
         None => None,
     };
+    if let Some(j) = &joined {
+        let names: Vec<String> = j.iter().map(|(n, a)| format!("{n} {a}")).collect();
+        eprintln!(
+            "mw-posix-node: zenoh scouting on {}",
+            if names.is_empty() {
+                "no interface yet".to_owned()
+            } else {
+                names.join(", ")
+            }
+        );
+    }
+    let interfaces_changed = async {
+        match joined {
+            Some(j) => crate::netwatch::until_changed(j, crate::netwatch::multicast_links).await,
+            None => std::future::pending().await,
+        }
+    };
     let outcome = tokio::select! {
         _ = terminate_signal() => Ok(()),
+        why = interfaces_changed => Err(format!(
+            "network interfaces changed ({why}): restarting so Zenoh scouting and DNS-SD cover them"
+        )),
         _ = pi.device_ended() => Err("the device thread ended".to_owned()),
         r = &mut runner => Err(match r {
             Ok(Ok(())) => "the runner stopped".to_owned(),

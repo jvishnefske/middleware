@@ -2384,6 +2384,7 @@ dependencies = [
  "mw-service",
  "mwctl",
  "p256",
+ "pnet_datalink",
  "rcgen",
  "sha2",
  "tokio",
