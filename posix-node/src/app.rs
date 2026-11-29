@@ -136,6 +136,13 @@ async fn run(
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
     }
+    // The links this process scouts and announces on (crate::ifaces): Zenoh
+    // reads the host's interfaces once, so when they change the node ends
+    // and is started again (MW_POSIX_NODE_IFACE_WATCH=0: it keeps running).
+    let ignore = crate::ifaces::Ignore::from_env();
+    let links = crate::ifaces::scan(&ignore);
+    let watch_links =
+        listen.is_some() && std::env::var("MW_POSIX_NODE_IFACE_WATCH").map_or(true, |v| v != "0");
     let mut zenoh_config = SessionConfig::new().connect(router);
     // MW_ZENOH_TLS_DIR: the node's mutual-TLS files (ca, cert, key) for a
     // `tls/` router (deploy/zenoh, MESH.md). Unset: plain TCP, as before.
@@ -200,6 +207,7 @@ async fn run(
         None => None,
     };
     let os_served = os.is_some();
+    let os_activity = os.as_ref().map(crate::os::OsUpdates::activity);
     eprintln!(
         "mw-posix-node: driver {} ({} control-module points)",
         driver.name(),
@@ -271,7 +279,8 @@ async fn run(
             // retry for a while before giving up.
             let mut tries = 0;
             let started = loop {
-                match crate::dnssd::start(host.clone(), node_id::hex(id), port).await {
+                let on = crate::ifaces::per_subnet(&links, crate::dnssd::link_address());
+                match crate::dnssd::start(host.clone(), node_id::hex(id), port, &on).await {
                     Err(_) if tries < 10 => {
                         tries += 1;
                         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
@@ -282,8 +291,9 @@ async fn run(
             match started {
                 Ok(a) => {
                     eprintln!(
-                        "mw-posix-node: dns-sd {} on port {port}",
-                        crate::dnssd::KIND
+                        "mw-posix-node: dns-sd {} on port {port} on {}",
+                        crate::dnssd::KIND,
+                        a.on.join(", ")
                     );
                     Some(a)
                 }
@@ -299,8 +309,32 @@ async fn run(
         }
         None => None,
     };
+    if watch_links {
+        let names: Vec<String> = links
+            .iter()
+            .map(|l| format!("{} {}", l.name, l.addr))
+            .collect();
+        eprintln!(
+            "mw-posix-node: links {}; watching for changes",
+            if names.is_empty() {
+                "none".to_owned()
+            } else {
+                names.join(", ")
+            }
+        );
+    }
+    let links_changed = async {
+        if watch_links {
+            crate::ifaces::watch(links.clone(), ignore.clone(), os_activity).await
+        } else {
+            std::future::pending().await
+        }
+    };
     let outcome = tokio::select! {
         _ = terminate_signal() => Ok(()),
+        change = links_changed => Err(format!(
+            "links changed ({change}); ending so the service manager starts the node on them"
+        )),
         _ = pi.device_ended() => Err("the device thread ended".to_owned()),
         r = &mut runner => Err(match r {
             Ok(Ok(())) => "the runner stopped".to_owned(),

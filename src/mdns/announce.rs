@@ -36,7 +36,9 @@
 //! ([`OriginPolicy::OnLink`], see [`super::origin`]). Setting a
 //! [`destination`](MdnsAnnouncerBuilder::destination) explicitly (tests on
 //! loopback) also stops the group join and selects [`OriginPolicy::Any`];
-//! both can be set again afterwards. Replies to legacy and QU queries go to
+//! both can be set again afterwards. [`interface`](MdnsAnnouncerBuilder::interface)
+//! keeps an announcer to one interface (join, send and hear there only),
+//! so a host on several links runs one announcer per link. Replies to legacy and QU queries go to
 //! the query's source, unless that source is port 0 or an unspecified,
 //! multicast or broadcast address ([`origin::reply_target`]).
 //!
@@ -85,6 +87,7 @@ pub struct MdnsAnnouncerBuilder {
     bind: SocketAddr,
     destination: SocketAddr,
     join: Option<Ipv4Addr>,
+    interface: Option<(String, Ipv4Addr)>,
     table: Result<AnnounceTable, AnnounceError>,
     policy: OriginPolicy,
     on_link: Option<OnLink>,
@@ -96,6 +99,7 @@ impl Default for MdnsAnnouncerBuilder {
             bind: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, MDNS_PORT)),
             destination: SocketAddr::V4(SocketAddrV4::new(MDNS_GROUP_V4, MDNS_PORT)),
             join: Some(Ipv4Addr::UNSPECIFIED),
+            interface: None,
             table: AnnounceTable::new(DEFAULT_HOST),
             policy: OriginPolicy::OnLink,
             on_link: None,
@@ -125,6 +129,28 @@ impl MdnsAnnouncerBuilder {
     pub fn join_multicast(self, interface: Ipv4Addr) -> Self {
         MdnsAnnouncerBuilder {
             join: Some(interface),
+            ..self
+        }
+    }
+
+    /// Keeps the announcer to the interface `name` whose IPv4 address is
+    /// `addr`: joins the mDNS group there, sends its multicast out of it
+    /// (`IP_MULTICAST_IF`) and hears only that link. One announcer per
+    /// interface then answers only the queries of its own link, with that
+    /// link's address.
+    ///
+    /// On Linux the socket is bound to the device (`SO_BINDTODEVICE`,
+    /// unprivileged since 5.7) by [`build`](Self::build): sockets that share
+    /// port 5353 through `SO_REUSEPORT` form one group, and the kernel
+    /// hands each multicast datagram to a single member of the group,
+    /// whatever interface that member joined on, unless the members are
+    /// bound to different devices. On the BSDs and macOS each socket hears
+    /// the groups it joined, on the interfaces it joined them on, already.
+    /// [`build_on`](Self::build_on) takes the socket as it is bound.
+    pub fn interface(self, name: &str, addr: Ipv4Addr) -> Self {
+        MdnsAnnouncerBuilder {
+            join: Some(addr),
+            interface: Some((name.to_owned(), addr)),
             ..self
         }
     }
@@ -165,6 +191,10 @@ impl MdnsAnnouncerBuilder {
         socket.set_reuse_address(true)?;
         #[cfg(unix)]
         socket.set_reuse_port(true)?;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if let Some((name, _)) = &self.interface {
+            socket.bind_device(Some(name.as_bytes()))?;
+        }
         socket.bind(&self.bind.into())?;
         self.build_on(socket.into())
     }
@@ -176,6 +206,9 @@ impl MdnsAnnouncerBuilder {
         let socket = UdpSocket::from_std(socket)?;
         if self.destination.ip().is_multicast() {
             socket.set_multicast_ttl_v4(255)?;
+        }
+        if let Some((_, addr)) = &self.interface {
+            socket2::SockRef::from(&socket).set_multicast_if_v4(addr)?;
         }
         if let Some(interface) = self.join {
             socket.join_multicast_v4(MDNS_GROUP_V4, interface)?;
