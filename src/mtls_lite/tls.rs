@@ -1,12 +1,20 @@
 //! TLS 1.3 to the mesh router, with the board's certificate (embedded-tls,
 //! TLS_AES_128_GCM_SHA256, ECDHE on P-256).
 //!
-//! The server's certificate must chain to the mesh CA the identity holds
-//! (the only trusted root), carry the router's host name (CN or a DNS SAN),
-//! and be a server certificate: serverAuth in its extended key usage and
-//! not a CA. That last check is this module's, on top of embedded-tls's,
-//! so a board or tool certificate from the same CA cannot pose as the
-//! router. Validity dates are checked only when the clock knows the time
+//! The router's certificate must be signed **directly** by the mesh CA the
+//! identity holds (the only trusted root; `mw-pki` issues router
+//! certificates from it, with no intermediate), carry the router's host
+//! name (CN or a DNS SAN), and be a server certificate: serverAuth in its
+//! extended key usage and not a CA. The router may send the mesh CA after
+//! its certificate; any other certificate in its chain is refused.
+//!
+//! The signature and server-use checks are this module's. embedded-tls
+//! walks a chain without checking that each signer is a CA, so on its own
+//! an enrolled board or tool could sign a "router" certificate with its own
+//! key and serve `[forged, its certificate]`; and it does not check what a
+//! certificate is for. embedded-tls then checks the name and the
+//! handshake's CertificateVerify, on the router's certificate alone.
+//! Validity dates are checked only when the clock knows the time
 //! (`C::now()`); a board without one accepts an expired router certificate.
 //!
 //! The board answers the router's CertificateRequest with its certificate
@@ -29,8 +37,10 @@ pub const MAX_SERVER_CERT: usize = 2048;
 /// A TLS record buffer: the largest TLS 1.3 record. Two are needed.
 pub const RECORD_BUF: usize = 16_640;
 
-/// embedded-tls's chain and name checks, and the server-use check.
+/// The router's certificate against the pinned CA, then embedded-tls's
+/// name and CertificateVerify checks.
 pub struct MeshVerifier<'a, C: TlsClock> {
+    ca: &'a [u8],
     inner: CertVerifier<'a, Suite, C, MAX_SERVER_CERT>,
 }
 
@@ -44,14 +54,28 @@ impl<C: TlsClock> TlsVerifier<Suite> for MeshVerifier<'_, C> {
         transcript: &<Suite as embedded_tls::TlsCipherSuite>::Hash,
         cert: CertificateRef,
     ) -> Result<(), TlsError> {
+        let bad = TlsError::InvalidCertificate;
         let Some(CertificateEntryRef::X509(leaf)) = cert.entries.first() else {
-            return Err(TlsError::InvalidCertificate);
+            return Err(bad);
         };
-        let leaf = x509::parse(leaf).map_err(|_| TlsError::InvalidCertificate)?;
-        if leaf.is_ca || !leaf.server_auth {
-            return Err(TlsError::InvalidCertificate);
+        // Anything after the router's certificate must be the mesh CA itself.
+        for extra in cert.entries.iter().skip(1) {
+            match extra {
+                CertificateEntryRef::X509(der) if *der == self.ca => {}
+                _ => return Err(bad),
+            }
         }
-        self.inner.verify_certificate(transcript, cert)
+        let ca = x509::parse(self.ca).map_err(|_| bad)?;
+        let leaf_cert = x509::parse(leaf).map_err(|_| bad)?;
+        if leaf_cert.is_ca || !leaf_cert.server_auth {
+            return Err(bad);
+        }
+        leaf_cert.signed_by(&ca).map_err(|_| bad)?;
+        // embedded-tls: the name, the dates, and the key for
+        // CertificateVerify, on the router's certificate alone.
+        let mut only_leaf = cert;
+        only_leaf.entries.truncate(1);
+        self.inner.verify_certificate(transcript, only_leaf)
     }
 
     fn verify_signature(&mut self, verify: CertificateVerifyRef) -> Result<(), TlsError> {
@@ -85,7 +109,10 @@ impl<'a, K: SecureChip, R: CryptoRngCore, C: TlsClock> MeshProvider<'a, K, R, C>
     pub fn new(identity: &'a Identity, chip: &'a mut K, rng: R) -> Self {
         MeshProvider {
             rng,
-            verifier: MeshVerifier { inner: CertVerifier::new(Certificate::X509(&identity.ca[..])) },
+            verifier: MeshVerifier {
+                ca: &identity.ca,
+                inner: CertVerifier::new(Certificate::X509(&identity.ca[..])),
+            },
             cert: &identity.cert,
             chip,
         }
