@@ -16,6 +16,8 @@
 let
   cfg = config.services.mw-posix-node;
   envFile = "/var/lib/mw-robot/robot.env";
+  # The port of `listen` (proto/host:port).
+  listenPort = lib.toInt (lib.last (lib.splitString ":" cfg.listen));
   # Once, as root before the start: a state directory left by mw-pi-node
   # moves into the new one (payload, trust record, gateway counter), unless
   # the new one already holds something. The old one is kept, renamed.
@@ -76,8 +78,19 @@ in
         MW_ZENOH_LISTEN: the Zenoh endpoint the node binds for peers, so
         `mwctl` reaches it over the LAN (zenoh:<endpoint>@<node>). Its port is
         announced by DNS-SD as _mw-node._tcp (scripts/mdns-browse.py, the HIL
-        discovery). null: no listener and no announcement. The host opens its
-        own firewall (the listen port, and UDP 5353 for DNS-SD).
+        discovery). null: no listener and no announcement. The firewall is
+        the host's (openFirewall).
+      '';
+    };
+
+    openFirewall = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Open the node's LAN side in the firewall: the listen port (TCP),
+        DNS-SD (UDP 5353) and Zenoh multicast scouting (UDP 7446). Without it
+        a firewall drops the scouts and the queries, and `mwctl scout` /
+        `just lan` never see the node. Nothing is opened while listen is null.
       '';
     };
 
@@ -123,6 +136,11 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    networking.firewall = lib.mkIf (cfg.openFirewall && cfg.listen != null) {
+      allowedTCPPorts = [ listenPort ];
+      allowedUDPPorts = [ 5353 7446 ];
+    };
+
     assertions = [{
       assertion = cfg.osSlots == null || cfg.osState != null;
       message = "services.mw-posix-node.osSlots needs osState (the boot state's device)";

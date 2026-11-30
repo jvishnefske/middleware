@@ -110,6 +110,8 @@ in
     services.mw-posix-node = {
       enable = true;
       listen = cfg.listen;
+      # The listener, DNS-SD and Zenoh scouting (`mwctl scout`).
+      openFirewall = true;
       # The node's identity file (below) and, with the TPM, its token's settings.
       environment = {
         MW_POSIX_NODE_MACHINE_ID = "/run/mw-node/machine-id";
@@ -130,11 +132,6 @@ in
       # The TPM device node is group tss; a non-empty list also lifts the
       # module's PrivateDevices.
       supplementaryGroups = lib.optional tpm "tss";
-    };
-
-    networking.firewall = {
-      allowedTCPPorts = [ 7447 ];
-      allowedUDPPorts = [ 5353 7446 ]; # DNS-SD; Zenoh multicast scouting (`mwctl scout`)
     };
 
     # network-online means an IPv4 address, not just the IPv6 link-local one:

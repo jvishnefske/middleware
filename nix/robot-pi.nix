@@ -116,19 +116,13 @@ in
     wants = [ "mw-provision.service" ];
     after = [ "mw-provision.service" ];
   };
+  # openFirewall: the node's LAN side (its listener, DNS-SD, Zenoh
+  # scouting), so `mwctl scout` / `just lan` find the Pi.
   services.mw-posix-node = lib.mkIf (posixNodePackage != null) {
     enable = true;
     package = posixNodePackage;
+    openFirewall = true;
   };
-  # The node's LAN side, as nix/x86-base.nix opens it: its Zenoh listener
-  # (services.mw-posix-node.listen, TCP 7447), DNS-SD (UDP 5353) and Zenoh
-  # multicast scouting (UDP 7446). Without these the firewall drops the
-  # scouts and the queries, and `mwctl scout` / `just lan` never see the Pi.
-  networking.firewall = lib.mkIf
-    (posixNodePackage != null && config.services.mw-posix-node.listen != null) {
-      allowedTCPPorts = [ 7447 ];
-      allowedUDPPorts = [ 5353 7446 ];
-    };
 
   # --- memory ---------------------------------------------------------
   zramSwap = {
