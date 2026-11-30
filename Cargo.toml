@@ -57,6 +57,12 @@ cam-fixtures = []
 # The key custody trait (`secure_chip`): a secure chip holds the private key and
 # signs; backends live in the hosts. No dependencies; no_std, no heap.
 secure-chip = []
+# Mutual TLS 1.3 for `zenoh_lite` on boards (`mtls_lite`): the board's key
+# behind `SecureChip`, a PKCS#10 request made on the board, the installed
+# chain checked against that key, and a TLS client (embedded-tls) that pins
+# the mesh CA and refuses a server certificate not issued for servers.
+# no_std, no heap.
+mtls-lite = ["zenoh-lite", "secure-chip", "dep:embedded-tls", "dep:p256", "p256?/pem", "dep:signature", "dep:rand_core"]
 
 # Cloud / host transports (std, tokio)
 zenoh = ["std", "dep:zenoh", "dep:tokio"]
@@ -105,6 +111,9 @@ ed25519-dalek = { version = "2.2", default-features = false, optional = true }
 # ECDSA P-256 / SHA-256 for keys held in hardware tokens (TPM 2.0, PIV):
 # no std, no alloc; the linker drops the signing half the firmware never calls.
 p256 = { version = "0.13", default-features = false, features = ["ecdsa"], optional = true }
+embedded-tls = { version = "0.19", default-features = false, features = ["rustpki"], optional = true }
+signature = { version = "2.2", default-features = false, optional = true }
+rand_core = { version = "0.6", default-features = false, optional = true }
 
 zenoh = { version = "1.10", optional = true }
 tokio-tungstenite = { version = "0.24", default-features = false, features = ["handshake"], optional = true }
@@ -142,8 +151,14 @@ opentelemetry_sdk = { version = "0.33", default-features = false, features = ["t
 
 # A TLS-terminating proxy for tests/zenoh_ws.rs (feature `zenoh-ws`):
 # a self-signed certificate and a rustls server. Test only.
-rcgen = "0.14"
+rcgen = { version = "0.14", features = ["x509-parser"] }
+x509-parser = { version = "0.17", features = ["verify"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
+
+[[test]]
+name = "mtls_lite"
+required-features = ["mtls-lite", "zenoh"]
 
 [[test]]
 name = "zenoh_otel"
