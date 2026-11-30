@@ -44,7 +44,7 @@ EMBEDDED_TARGET=thumbv6m-none-eabi
 RP2350_TARGET=thumbv8m.main-none-eabihf
 IMXRT_TARGET=thumbv7em-none-eabihf
 CLOUD_CRATES='^(zenoh|tonic|tokio|tokio-tungstenite|tokio-rustls|rustls|webpki-roots|hyper|h2|mw-service|mw-gateway|mw-robot|mw-posix-node|mw-updates|tracing|tracing-subscriber|tracing-opentelemetry|opentelemetry|opentelemetry_sdk|opentelemetry-otlp|serde_norway) '
-EMBEDDED_FEATURES='ble|espnow|serial|smbus|trust|cam-fixtures|zenoh-lite'
+EMBEDDED_FEATURES='ble|espnow|serial|smbus|trust|cam-fixtures|zenoh-lite|mtls-lite'
 HOST_FEATURES='std|zenoh|zenoh-otel|zenoh-ws|grpc|istio|mdns|dns-sd|memory|fw-sim|udp'
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -111,7 +111,7 @@ done
 # The i.MX RT base firmware's set: the Zenoh client with the serial link
 # and signed updates, no heap (FL4, ZN1-ZN3: the codec and session are
 # pure and `alloc` is never linked).
-for set in "zenoh-lite" "zenoh-lite,serial,trust,postcard"; do
+for set in "zenoh-lite" "zenoh-lite,serial,trust,postcard" "mtls-lite" "mtls-lite,serial,trust,postcard"; do
     echo "== FL4: [$set] on $IMXRT_TARGET"
     cargo build --quiet --target "$IMXRT_TARGET" --no-default-features --features "$set"
     if deps --target "$IMXRT_TARGET" --no-default-features --features "$set" | grep -Eq "$CLOUD_CRATES"; then

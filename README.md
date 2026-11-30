@@ -18,6 +18,7 @@ request/response behind one set of traits, with pluggable transports.
 | `memory`   | in-process backend for tests and examples         | `std` + tokio                |
 | `kv-file`  | durable key-value store (`kv::file::FileKv`), an append-only log | `std`          |
 | `zenoh-lite` | heap-free Zenoh 1.x client (`zenoh_lite`) for boards: pub/sub, queryables, requests over one byte stream | `no_std`, no heap |
+| `mtls-lite` | mutual TLS 1.3 to the mesh router for a board running `zenoh_lite` (`mtls_lite`): a PKCS#10 request made on the board, the installed chain checked against its key and name, the mesh CA pinned and only server certificates taken from the router | `no_std`, no heap |
 | `trust`    | signed payload checks (SHA-256; Ed25519 and ECDSA P-256 verify) | `no_std`, no heap |
 | `postcard` | serde codec                                       | `no_std`                     |
 | `prost`    | protobuf codec                                    | `no_std` + `alloc`           |
