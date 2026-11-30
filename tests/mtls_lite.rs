@@ -300,6 +300,46 @@ async fn the_board_refuses_a_router_it_should_not_trust() {
     assert!(e.starts_with("tls"), "{e}");
 }
 
+/// A leaf for `cn`, signed by `by` (a non-CA certificate's key): what an
+/// enrolled device could forge with its own key.
+fn forged_by(by_params: CertificateParams, by_key: KeyPair, cn: &str, dns: &[&str]) -> (String, String) {
+    let issuer = Issuer::new(by_params, by_key);
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let mut p = CertificateParams::new(dns.iter().map(|d| d.to_string()).collect::<Vec<_>>()).unwrap();
+    p.distinguished_name.push(DnType::CommonName, cn);
+    p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    (p.signed_by(&key, &issuer).unwrap().pem(), key.serialize_pem())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_enrolled_device_cannot_forge_a_router_with_its_own_key() {
+    let mesh = ca("mesh");
+    let (mut chip, id, _) = board(&mesh);
+    // A tool's client certificate from the mesh CA: valid, but not a CA.
+    let tool_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let mut tool = CertificateParams::new(vec![]).unwrap();
+    tool.distinguished_name.push(DnType::CommonName, "tool-mallory");
+    tool.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    let tool_pem = tool.signed_by(&tool_key, &mesh.issuer).unwrap().pem();
+    // With its key it signs a "router" certificate, and serves the chain
+    // [forged router, its own certificate].
+    let (forged, forged_key) = forged_by(tool, tool_key, "localhost", &["localhost"]);
+    let d = tempdir("forged-chain");
+    let (_r, port) = router(&d, &mesh, &(format!("{forged}{tool_pem}"), forged_key)).await;
+    let e = handshake(port, &id, &mut chip, "localhost").await.unwrap_err();
+    assert!(e.starts_with("tls"), "{e}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_router_may_send_the_mesh_ca_after_its_certificate() {
+    let mesh = ca("mesh");
+    let (mut chip, id, _) = board(&mesh);
+    let (cert, key) = leaf(&mesh, "r", &["localhost"], ExtendedKeyUsagePurpose::ServerAuth);
+    let d = tempdir("with-ca");
+    let (_r, port) = router(&d, &mesh, &(format!("{cert}{}", mesh.pem), key)).await;
+    assert_eq!(handshake(port, &id, &mut chip, "localhost").await, Ok(()));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_router_refuses_a_board_from_another_ca() {
     let mesh = ca("mesh");
