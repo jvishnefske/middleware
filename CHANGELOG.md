@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### nix: the posix-node module opens its own LAN side
+- `services.mw-posix-node.openFirewall` (off by default): the listen port (TCP), DNS-SD (UDP 5353) and Zenoh scouting (UDP 7446), nothing while `listen` is null. nix/robot-pi.nix and nix/x86-base.nix use it in place of their own copies, so a board built on the module (the lathe's KD240) opens the same ports with one line.
+
 ### posix-node: serves the LAN without its router
 - The mesh side (the mw-service runner on `MW_ZENOH_ROUTER`) is supervised: when a run ends by itself (its router cannot be reached), the node logs it and starts it again after a backoff (2 s doubling to 60 s, back to 2 s after a run of a minute; `app::RUNNER_RETRY`, `runner_backoff`), instead of exiting. An unprovisioned robot Pi (Envoy on 17447 with nothing behind it) crash-looped before its LAN listener opened, so `just lan` never listed it; now the listener, scouting, DNS-SD and `sys/*` serve while the runner retries.
 
