@@ -213,7 +213,7 @@ fn ex2_a_mistake_is_reported_with_its_expression_and_column() {
     says("x0; x1+u1", 2, 8, "there is no control u1: this block has 1");
     says("sin(x0, x1)", 1, 1, "sin takes 1 argument(s), not 2");
     says("min(x0)", 1, 1, "min takes 2 argument(s), not 1");
-    says("x0; x1; exp(x0)", 3, 9, "'exp' is not a function (sqrt, abs, sin, cos, sq, min, max)");
+    says("x0; x1; exp(x0)", 3, 9, "'exp' is not a function (sqrt, abs, sin, cos, tanh, sq, min, max, atan2)");
     says("(x0+1", 1, 6, "a ')' is missing");
     says("x0+1)", 1, 5, "this ')' has no '('");
     says("x0 x1", 1, 4, "an operator (+ - * /) is missing");
@@ -405,6 +405,281 @@ fn ex6_a_compiled_expression_equals_the_reference_to_the_last_bit() {
             assert_eq!(sim.channel("flag"), Some(1));
         }
     }
+}
+
+#[test]
+fn ex7_atan2_matches_libm_in_every_quadrant_and_to_the_last_bit_on_the_axes() {
+    // The ex5 sweep, here over all four quadrants and across magnitudes,
+    // against libm's atan2. Relative, because the result spans from
+    // subnormal angles near the +x axis to pi.
+    let helpers = real::Helpers::new();
+    let atan2 = |y: f64, x: f64| {
+        let values = helpers.atan2.eval(&|_| 0, &[y, x], &[], &helpers);
+        values[helpers.atan2.outputs[0] as usize]
+    };
+    assert_eq!(atan2(0.3, -0.4).to_bits(), real::atan2(0.3, -0.4).to_bits());
+    let mut lcg = Lcg(7);
+    let mut worst: f64 = 0.0;
+    for ry in [0.8, 7.0, 100.0, 1e5] {
+        for rx in [0.8, 7.0, 100.0, 1e5] {
+            for _ in 0..10_000 {
+                let (y, x) = (lcg.real(-ry, ry), lcg.real(-rx, rx));
+                let (ours, theirs) = (atan2(y, x), libm::atan2(y, x));
+                if ours.to_bits() != theirs.to_bits() {
+                    worst = worst.max((ours - theirs).abs() / theirs.abs());
+                }
+            }
+        }
+    }
+    // Documented: a few units in the last place (measured at 2.9e-16).
+    eprintln!("atan2: largest relative difference from libm: {worst:e}");
+    assert!(worst < 5e-16, "{worst:e}");
+    // On the axes, at (0, 0) and at infinities it is libm bit for bit,
+    // signed zeros included: atan2(±0, +0) = ±0, atan2(±0, -0) = ±pi,
+    // atan2(±y, ±0) = ±pi/2, atan2(±inf, ±inf) = ±pi/4 or ±3pi/4.
+    let edges = [0.0, -0.0, 1.0, -1.0, 0.5, -2.5, f64::INFINITY, f64::NEG_INFINITY];
+    for &y in &edges {
+        for &x in &edges {
+            if y == 0.0 || x == 0.0 || y.is_infinite() || x.is_infinite() {
+                let (ours, theirs) = (real::atan2(y, x), libm::atan2(y, x));
+                assert_eq!(ours.to_bits(), theirs.to_bits(), "atan2({y:?}, {x:?}): {ours} vs {theirs}");
+            }
+        }
+    }
+    assert!(real::atan2(f64::NAN, 1.0).is_nan() && real::atan2(-1.0, f64::NAN).is_nan());
+    // Builder::finish drops unused operations and renames the survivors:
+    // an atan2 whose operands moved keeps pointing at them.
+    let mut b = real::Builder::new();
+    let y = b.op(real::Op::Arg(0));
+    let _dropped = b.add(y, y);
+    let x = b.op(real::Op::Arg(1));
+    let angle = b.op(real::Op::Atan2(y, x));
+    let program = b.finish(Vec::new(), Vec::new(), vec![angle], None);
+    assert_eq!(program.ops.len(), 3);
+    let values = program.eval(&|_| 0, &[-1.0, 1.0], &[], &helpers);
+    assert_eq!(values[program.outputs[0] as usize].to_bits(), real::atan2(-1.0, 1.0).to_bits());
+    // Derivatives against central differences (the ex4 pattern), the
+    // negative-x quadrants included: (x y' - y x') / (x^2 + y^2).
+    let texts = ["atan2(x0,x1)", "atan2(sq(x0),x1-x2)", "x2*atan2(x0*x1,x0-x1)"];
+    let mut checked = 0;
+    for text in texts {
+        let e = expr::parse(text, &XU).unwrap();
+        let d: Vec<Expr> = (0..3).map(|i| e.diff(i)).collect();
+        for _ in 0..100 {
+            let x = [lcg.real(-2.5, 2.5), lcg.real(-2.5, 2.5), lcg.real(-2.5, 2.5)];
+            let u = [0.0, 0.0];
+            for (i, d) in d.iter().enumerate() {
+                let step = 1e-6;
+                let (mut up, mut down) = (x, x);
+                up[i] += step;
+                down[i] -= step;
+                let (high, low) = (e.value(&up, &u, 0.01), e.value(&down, &u, 0.01));
+                // Across atan2's cut (y = 0, x < 0) the value jumps by
+                // 2 pi: not a derivative to compare.
+                if (high - low).abs() > 1.0 {
+                    continue;
+                }
+                let numeric = (high - low) / (2.0 * step);
+                let symbolic = d.value(&x, &u, 0.01);
+                assert!((symbolic - numeric).abs() <= 1e-6 * (1.0 + symbolic.abs()), "d/dx{i} of {text} at {x:?}: {symbolic} vs {numeric} ({d})");
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 700, "{checked}");
+    let d = |text: &str, i: usize| expr::parse(text, &XU).unwrap().diff(i).to_string();
+    assert_eq!(d("atan2(x0,x1)", 0), "x1/(x0*x0+x1*x1)");
+    assert_eq!(d("atan2(x0,x1)", 1), "-x0/(x0*x0+x1*x1)");
+    assert_eq!(d("atan2(x0,x1)", 2), "0");
+    // The compiled payload equals the reference to the last bit (the ex6
+    // amplification, with atan2 inside the sine).
+    for (round, e) in ["atan2(x0,x1)", "atan2(x1,-x0)-atan2(x2,x0+x1)"].iter().enumerate() {
+        let block = format!(
+            "u,flag=cbf(zero,a,b,c,n=3,h=\"x0\",f=\"sin(1e11*({e}))-2; 0; 0\",g=\"1;0;0\",alpha=0.000000001,scale=1000000)"
+        );
+        let statements = [
+            "r1=adc26",
+            "r2=adc27",
+            "r3=adc28",
+            "a=scale(r1,mul=977)",
+            "wide=scale(r2,mul=1021)",
+            "middle=2000000",
+            "b=sub(wide,middle)",
+            "c=scale(r3,mul=733,div=3)",
+            "zero=0",
+            &block,
+        ];
+        let g = wiring(10, &statements);
+        let mut lcg = Lcg(700 + round as u32);
+        let run = compare(&g, 400, |_| vec![(26, lcg.noise(2047) + 2047), (27, lcg.noise(2047) + 2047), (28, lcg.noise(2047) + 2047)], |_, _| {});
+        let distinct: std::collections::BTreeSet<i32> = run.values.iter().map(|v| v["u"]).collect();
+        assert!(distinct.len() > 150, "{e}: {} values", distinct.len());
+        let plan = Plan::new(&g).unwrap();
+        let ex = expr::parse(e, &XU).unwrap();
+        let mut sim = Sim::new(&plan);
+        let mut board = Board::default();
+        board.analog.extend([(26, 1000), (27, 300), (28, 4000)]);
+        sim.step(&mut board);
+        let x = [f64::from(sim.channel("a").unwrap()) / 1e6, f64::from(sim.channel("b").unwrap()) / 1e6, f64::from(sim.channel("c").unwrap()) / 1e6];
+        let a = real::sin(1e11 * ex.value(&x, &[], 0.0)) - 2.0 + 1e-9 * x[0];
+        if a.is_finite() {
+            assert_eq!(sim.channel("u").unwrap(), real::round_sat((0.0 + -a * 1.0 / 1.0) * 1e6), "{e}");
+            assert_eq!(sim.channel("flag"), Some(1));
+        }
+    }
+}
+
+#[test]
+fn ex8_tanh_is_within_its_documented_bound_and_saturates_exactly() {
+    // The ex5 sweep against libm's tanh, with extra points just above
+    // each halving limit, where the kernel's error is largest.
+    let helpers = real::Helpers::new();
+    let tanh = |x: f64| {
+        let values = helpers.tanh.eval(&|_| 0, &[x], &[], &helpers);
+        values[helpers.tanh.outputs[0] as usize]
+    };
+    assert_eq!(tanh(-0.7).to_bits(), real::tanh(-0.7).to_bits());
+    let mut lcg = Lcg(8);
+    let mut worst: f64 = 0.0;
+    let sweep = |x: f64, worst: &mut f64| {
+        let (ours, theirs) = (tanh(x), libm::tanh(x));
+        if ours.to_bits() != theirs.to_bits() {
+            *worst = worst.max((ours - theirs).abs() / theirs.abs());
+        }
+    };
+    for range in [0.3, 0.8, 3.0, 25.0] {
+        for _ in 0..20_000 {
+            sweep(lcg.real(-range, range), &mut worst);
+        }
+    }
+    for limit in [0.625, 1.25, 2.5, 5.0, 10.0, 20.0] {
+        for _ in 0..5_000 {
+            let x = limit + lcg.real(0.0, 0.05);
+            sweep(x, &mut worst);
+            sweep(-x, &mut worst);
+        }
+    }
+    // Documented: a few units in the last place (measured at 4.1e-16,
+    // just above the first halving limit; tanh there is near 0.55, so a
+    // couple of rounding errors of the one applied doubling show whole).
+    eprintln!("tanh: largest relative difference from libm: {worst:e}");
+    assert!(worst < 5e-16, "{worst:e}");
+    // Saturation is exact from 20 on (1 - tanh 20 < 9e-18, under half an
+    // ulp of 1), the sign of zero is kept, and NaN propagates.
+    for x in [20.0, -20.0, 700.0, -1e300, f64::INFINITY, f64::NEG_INFINITY, 0.0, -0.0] {
+        assert_eq!(real::tanh(x).to_bits(), libm::tanh(x).to_bits(), "tanh({x:?})");
+    }
+    assert!(real::tanh(f64::NAN).is_nan());
+    // Builder::finish drops unused operations and renames the survivors:
+    // a tanh whose operand moved keeps pointing at it.
+    let mut b = real::Builder::new();
+    let x = b.op(real::Op::Arg(0));
+    let _dropped = b.add(x, x);
+    let one = b.num(1.0);
+    let shifted = b.add(x, one);
+    let t = b.op(real::Op::Tanh(shifted));
+    let program = b.finish(Vec::new(), Vec::new(), vec![t], None);
+    assert_eq!(program.ops.len(), 4);
+    let values = program.eval(&|_| 0, &[0.5], &[], &helpers);
+    assert_eq!(values[program.outputs[0] as usize].to_bits(), real::tanh(1.5).to_bits());
+    // Derivatives against central differences (the ex4 pattern),
+    // (1 - tanh^2) a', the saturation region included.
+    let texts = ["tanh(x0)", "tanh(x0*x1)-x2", "x1*sq(tanh(x0))"];
+    let mut checked = 0;
+    for text in texts {
+        let e = expr::parse(text, &XU).unwrap();
+        let d: Vec<Expr> = (0..3).map(|i| e.diff(i)).collect();
+        for sample in 0..100 {
+            let mut x = [lcg.real(-3.0, 3.0), lcg.real(-3.0, 3.0), lcg.real(-3.0, 3.0)];
+            if sample % 10 == 0 {
+                // Deep in saturation both sides are exactly ±1: the
+                // numeric and the symbolic derivative are both 0.
+                x[0] = lcg.real(21.0, 30.0) * if sample % 20 == 0 { 1.0 } else { -1.0 };
+            }
+            let u = [0.0, 0.0];
+            for (i, d) in d.iter().enumerate() {
+                let step = 1e-6;
+                let (mut up, mut down) = (x, x);
+                up[i] += step;
+                down[i] -= step;
+                let numeric = (e.value(&up, &u, 0.01) - e.value(&down, &u, 0.01)) / (2.0 * step);
+                let symbolic = d.value(&x, &u, 0.01);
+                assert!((symbolic - numeric).abs() <= 1e-6 * (1.0 + symbolic.abs()), "d/dx{i} of {text} at {x:?}: {symbolic} vs {numeric} ({d})");
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 850, "{checked}");
+    let d = |text: &str, i: usize| expr::parse(text, &XU).unwrap().diff(i).to_string();
+    assert_eq!(d("tanh(x0)", 0), "1-tanh(x0)*tanh(x0)");
+    assert_eq!(d("tanh(2*x0)", 0), "(1-tanh(2*x0)*tanh(2*x0))*2");
+    assert_eq!(d("tanh(x1)", 0), "0");
+    // The compiled payload equals the reference to the last bit (the ex6
+    // amplification, with tanh inside the sine).
+    for (round, e) in ["tanh(x0)-tanh(x1)", "tanh(3*x0)+x2*tanh(x1)"].iter().enumerate() {
+        let block = format!(
+            "u,flag=cbf(zero,a,b,c,n=3,h=\"x0\",f=\"sin(1e11*({e}))-2; 0; 0\",g=\"1;0;0\",alpha=0.000000001,scale=1000000)"
+        );
+        let statements = [
+            "r1=adc26",
+            "r2=adc27",
+            "r3=adc28",
+            "a=scale(r1,mul=977)",
+            "wide=scale(r2,mul=1021)",
+            "middle=2000000",
+            "b=sub(wide,middle)",
+            "c=scale(r3,mul=733,div=3)",
+            "zero=0",
+            &block,
+        ];
+        let g = wiring(10, &statements);
+        let mut lcg = Lcg(800 + round as u32);
+        let run = compare(&g, 400, |_| vec![(26, lcg.noise(2047) + 2047), (27, lcg.noise(2047) + 2047), (28, lcg.noise(2047) + 2047)], |_, _| {});
+        let distinct: std::collections::BTreeSet<i32> = run.values.iter().map(|v| v["u"]).collect();
+        assert!(distinct.len() > 150, "{e}: {} values", distinct.len());
+        let plan = Plan::new(&g).unwrap();
+        let ex = expr::parse(e, &XU).unwrap();
+        let mut sim = Sim::new(&plan);
+        let mut board = Board::default();
+        board.analog.extend([(26, 1000), (27, 300), (28, 4000)]);
+        sim.step(&mut board);
+        let x = [f64::from(sim.channel("a").unwrap()) / 1e6, f64::from(sim.channel("b").unwrap()) / 1e6, f64::from(sim.channel("c").unwrap()) / 1e6];
+        let a = real::sin(1e11 * ex.value(&x, &[], 0.0)) - 2.0 + 1e-9 * x[0];
+        if a.is_finite() {
+            assert_eq!(sim.channel("u").unwrap(), real::round_sat((0.0 + -a * 1.0 / 1.0) * 1e6), "{e}");
+            assert_eq!(sim.channel("flag"), Some(1));
+        }
+    }
+}
+
+#[test]
+fn ex9_atan2_and_tanh_compile_without_a_sine() {
+    // ex7 and ex8 wrap the new functions in a sine, so their payloads
+    // always carry the sin helper; here there is none, the helper
+    // function indices shift (atan2 takes sin's slot), and the payload
+    // still equals the reference on every tick.
+    let block = "u,flag=cbf(zero,a,b,c,n=3,h=\"x0\",f=\"atan2(x0,x1)+tanh(x2)-2; 0; 0\",g=\"1;0;0\",alpha=0.000000001,scale=1000000)";
+    let statements = [
+        "r1=adc26",
+        "r2=adc27",
+        "r3=adc28",
+        "a=scale(r1,mul=977)",
+        "wide=scale(r2,mul=1021)",
+        "middle=2000000",
+        "b=sub(wide,middle)",
+        "c=scale(r3,mul=733,div=3)",
+        "zero=0",
+        block,
+    ];
+    let g = wiring(10, &statements);
+    let plan = Plan::new(&g).unwrap();
+    let programs: Vec<_> = plan.steps.iter().filter_map(|s| s.program.as_ref()).collect();
+    assert!(programs.iter().any(|p| p.uses_atan2()) && programs.iter().any(|p| p.uses_tanh()));
+    assert!(programs.iter().all(|p| !p.uses_sin()), "a sine crept in: the point is its absence");
+    let mut lcg = Lcg(900);
+    let run = compare(&g, 300, |_| vec![(26, lcg.noise(2047) + 2047), (27, lcg.noise(2047) + 2047), (28, lcg.noise(2047) + 2047)], |_, _| {});
+    let distinct: std::collections::BTreeSet<i32> = run.values.iter().map(|v| v["u"]).collect();
+    assert!(distinct.len() > 50, "{} values", distinct.len());
 }
 
 /// A plain Kalman filter in `f64`, for linear models with one measurement

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### wire-core: atan2 and tanh for model-based blocks (EX7, EX8)
+- Expressions gain `atan2(y,x)` and `tanh(a)` (`expr.rs`), with symbolic derivatives (`(x y' - y x')/(x^2 + y^2)`; `(1 - tanh^2) a'`). Like `sin`, each is one fixed straight-line program of the basic IEEE operations (`real::atan2_program`, `real::tanh_program`), interpreted by the reference and emitted as a helper function in the payload, so both sides agree bit for bit.
+- `atan2` is fdlibm's arctangent folded into the first octant: every quadrant, axis, signed zero (`atan2(±0, -0) = ±pi`) and infinity comes out as `libm::atan2` has it bit for bit, and elsewhere it is within 2.9e-16 relative (measured). `tanh` needs no `exp`: Cephes' rational kernel on `|x| <= 0.625`, exact power-of-two halvings undone by `tanh 2r = 2 tanh r / (1 + tanh^2 r)`, exactly ±1 from `|x| >= 20` (where that is exact in an f64); within 4.1e-16 relative of `libm::tanh` (measured).
+- Breaking (API): the public `real::Op` enum grew `Atan2` and `Tanh`, so exhaustive matches downstream must add arms; and `Program::eval` takes the helper programs as one `real::Helpers` (sin, atan2, tanh) in place of the sin `&Program`.
+
+### nix: the posix-node module opens its own LAN side
+- `services.mw-posix-node.openFirewall` (off by default): the listen port (TCP), DNS-SD (UDP 5353) and Zenoh scouting (UDP 7446), nothing while `listen` is null. nix/robot-pi.nix and nix/x86-base.nix use it in place of their own copies, so a board built on the module (the lathe's KD240) opens the same ports with one line.
+
 ### posix-node: serves the LAN without its router
 - The mesh side (the mw-service runner on `MW_ZENOH_ROUTER`) is supervised: when a run ends by itself (its router cannot be reached), the node logs it and starts it again after a backoff (2 s doubling to 60 s, back to 2 s after a run of a minute; `app::RUNNER_RETRY`, `runner_backoff`), instead of exiting. An unprovisioned robot Pi (Envoy on 17447 with nothing behind it) crash-looped before its LAN listener opened, so `just lan` never listed it; now the listener, scouting, DNS-SD and `sys/*` serve while the runner retries.
 
