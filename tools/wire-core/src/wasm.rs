@@ -42,7 +42,7 @@ use alloc::vec::Vec;
 
 use crate::graph::Kind;
 use crate::plan::{PWM_FULL, Plan, Step, pin_counts, pwm_freq};
-use crate::real::{Locals, Op, Program, Val, sin_program};
+use crate::real::{Locals, Op, Program, Val, atan2_program, sin_program, tanh_program};
 
 /// Where the 4 bytes handed to `publish` live in linear memory.
 const SCRATCH: i32 = 0;
@@ -154,11 +154,12 @@ const T_VOID: u32 = 3; // () -> ()
 const T_TICK: u32 = 4; // (i32) -> ()
 const T_THREE: u32 = 5; // (i32, i32, i32) -> i32
 const T_FOUR: u32 = 6; // (i32, i32, i32, i32) -> i32
-const T_SIN: u32 = 7; // (f64, f64) -> f64
+const T_SIN: u32 = 7; // (f64, f64) -> f64, atan2 too
 const T_ROUND: u32 = 8; // (f64) -> i32
+const T_TANH: u32 = 9; // (f64) -> f64
 
 /// Every function type, by index: parameters and results.
-const TYPES: [(&[u8], &[u8]); 9] = [
+const TYPES: [(&[u8], &[u8]); 10] = [
     (&[I32, I32], &[]),
     (&[I32], &[I32]),
     (&[I32, I32], &[I32]),
@@ -168,6 +169,7 @@ const TYPES: [(&[u8], &[u8]); 9] = [
     (&[I32, I32, I32, I32], &[I32]),
     (&[F64, F64], &[F64]),
     (&[F64], &[I32]),
+    (&[F64], &[F64]),
 ];
 
 // The scan function's locals.
@@ -263,6 +265,8 @@ struct Layout {
     pools: [(u32, u32); 2],
     /// The helper functions, when a step needs them.
     sin_fn: u32,
+    atan2_fn: u32,
+    tanh_fn: u32,
     round_fn: u32,
     /// Every global's type and initial value (an `f64`'s bits), in index order.
     globals: Vec<(u8, i64)>,
@@ -315,7 +319,11 @@ impl Layout {
         let (conditions, reals) = (most(|l| l.conditions), most(|l| l.reals));
         let imports = imports(plan);
         let scan_fn = imports.len() as u32;
-        let uses_sin = plan.steps.iter().any(|s| s.program.as_ref().is_some_and(Program::uses_sin));
+        let uses =
+            |f: fn(&Program) -> bool| plan.steps.iter().any(|s| s.program.as_ref().is_some_and(f));
+        let sin_fn = scan_fn + 3;
+        let atan2_fn = sin_fn + u32::from(uses(Program::uses_sin));
+        let tanh_fn = atan2_fn + u32::from(uses(Program::uses_atan2));
         Layout {
             imports,
             tick,
@@ -326,8 +334,10 @@ impl Layout {
             real,
             locals,
             pools: [(3, conditions), (3 + conditions, reals)],
-            sin_fn: scan_fn + 3,
-            round_fn: scan_fn + 3 + u32::from(uses_sin),
+            sin_fn,
+            atan2_fn,
+            tanh_fn,
+            round_fn: tanh_fn + u32::from(uses(Program::uses_tanh)),
             globals,
             keys: Vec::new(),
         }
@@ -517,6 +527,8 @@ struct Frame<'a> {
     /// The first condition local and the first real local.
     bases: [u32; 2],
     sin_fn: u32,
+    atan2_fn: u32,
+    tanh_fn: u32,
 }
 
 impl Frame<'_> {
@@ -574,6 +586,8 @@ impl Frame<'_> {
                     Op::Sqrt(..) => c.op(F64_SQRT),
                     Op::Floor(..) => c.op(F64_FLOOR),
                     Op::Sin(..) => c.index(CALL, self.sin_fn),
+                    Op::Atan2(..) => c.index(CALL, self.atan2_fn),
+                    Op::Tanh(..) => c.index(CALL, self.tanh_fn),
                     Op::Lt(..) => c.op(F64_LT),
                     Op::Le(..) => c.op(F64_LE),
                     Op::Eq(..) => c.op(F64_EQ),
@@ -604,19 +618,20 @@ fn locals_header(out: &mut Vec<u8>, groups: &[(u32, u8)]) {
     }
 }
 
-/// The `sin` helper: [`sin_program`] with its two arguments as locals 0 and 1.
-fn sin_body() -> Vec<u8> {
-    let program = sin_program();
+/// A helper's body: `program` with its `args` arguments as the first locals.
+fn helper_body(program: &Program, args: u32) -> Vec<u8> {
     let locals = program.locals();
     let mut c = Code(Vec::new());
     locals_header(&mut c.0, &[(locals.conditions, I32), (locals.reals, F64)]);
     let frame = Frame {
-        program: &program,
+        program,
         locals: &locals,
         channels: &[],
         state: 0,
-        bases: [2, 2 + locals.conditions],
+        bases: [args, args + locals.conditions],
         sin_fn: 0,
+        atan2_fn: 0,
+        tanh_fn: 0,
     };
     frame.compute(&mut c);
     c.local(frame.local(program.outputs[0])).op(END);
@@ -660,6 +675,8 @@ fn step_code(c: &mut Code, l: &Layout, plan: &Plan, i: usize, step: &Step) {
             state: l.real[i],
             bases: [l.pools[0].0, l.pools[1].0],
             sin_fn: l.sin_fn,
+            atan2_fn: l.atan2_fn,
+            tanh_fn: l.tanh_fn,
         };
         frame.compute(c);
         for &(word, v) in &program.stores {
@@ -874,8 +891,14 @@ pub fn compile(plan: &Plan) -> Vec<u8> {
     let models = plan.steps.iter().any(|s| s.program.is_some());
     let mut bodies: Vec<(u32, Vec<u8>)> =
         alloc::vec![(T_VOID, scan.0), (T_VOID, init.0), (T_TICK, tick.0)];
-    if l.round_fn != l.sin_fn {
-        bodies.push((T_SIN, sin_body()));
+    if l.atan2_fn != l.sin_fn {
+        bodies.push((T_SIN, helper_body(&sin_program(), 2)));
+    }
+    if l.tanh_fn != l.atan2_fn {
+        bodies.push((T_SIN, helper_body(&atan2_program(), 2)));
+    }
+    if l.round_fn != l.tanh_fn {
+        bodies.push((T_TANH, helper_body(&tanh_program(), 1)));
     }
     if models {
         bodies.push((T_ROUND, round_body()));

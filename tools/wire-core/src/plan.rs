@@ -30,7 +30,7 @@ use alloc::vec::Vec;
 use crate::check::{Issue, check, has_errors, update_order};
 use crate::graph::{Class, Config, DEFAULT_PWM_HZ, Graph, Kind};
 use crate::model::{self, Shape, is_model};
-use crate::real::{Program, round_sat, sin_program};
+use crate::real::{Helpers, Program, round_sat};
 
 /// A channel.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -239,8 +239,8 @@ pub struct Sim<'a> {
     published: Vec<Option<i32>>,
     /// The real state of each `ukf` step ([`Program::init`]).
     real: Vec<Vec<f64>>,
-    /// The one sine ([`sin_program`]).
-    sin: Program,
+    /// The helper programs ([`Helpers`]).
+    helpers: Helpers,
 }
 
 impl<'a> Sim<'a> {
@@ -258,7 +258,7 @@ impl<'a> Sim<'a> {
                 .iter()
                 .map(|s| s.program.as_ref().map_or_else(Vec::new, |p| p.init.clone()))
                 .collect(),
-            sin: sin_program(),
+            helpers: Helpers::new(),
         }
     }
 
@@ -326,7 +326,7 @@ impl<'a> Sim<'a> {
                         // channels as they are, then written.
                         let channels = &self.channels;
                         let chan = |k: u32| step.args.get(k as usize).map_or(0, |&c| channels[c]);
-                        let values = program.eval(&chan, &[], &self.real[i], &self.sin);
+                        let values = program.eval(&chan, &[], &self.real[i], &self.helpers);
                         for &(word, v) in &program.stores {
                             self.real[i][word as usize] = values[v as usize];
                         }

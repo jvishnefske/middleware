@@ -11,10 +11,10 @@
 //!
 //! Names: `x0`, `x1`, ... (the state), `u0`, `u1`, ... (the controls),
 //! `dt` (the node's own update period in seconds) and the constant `pi`.
-//! Functions: `sqrt(a)`, `abs(a)`, `sin(a)`, `cos(a)`, `sq(a)` (= `a*a`),
-//! `min(a,b)`, `max(a,b)`. There is no `atan2` or `exp`: a function is
-//! only offered when the payload and the reference compute it with the
-//! very same operations ([`crate::real`]).
+//! Functions: `sqrt(a)`, `abs(a)`, `sin(a)`, `cos(a)`, `tanh(a)`, `sq(a)`
+//! (= `a*a`), `min(a,b)`, `max(a,b)`, `atan2(y,x)`. There is no `exp`: a
+//! function is only offered when the payload and the reference compute it
+//! with the very same operations ([`crate::real`]).
 //!
 //! One parsed [`Expr`] serves the check (names, arity, size), the
 //! reference and the compiler (both through [`Expr::lower`], which turns
@@ -53,17 +53,31 @@ pub enum Func {
     Sin,
     /// Cosine.
     Cos,
+    /// Hyperbolic tangent ([`crate::real::tanh_program`]).
+    Tanh,
     /// The square, `a*a`.
     Sq,
     /// The smaller of two.
     Min,
     /// The larger of two.
     Max,
+    /// The angle of the point `(x, y)`: `atan2(y, x)`
+    /// ([`crate::real::atan2_program`]).
+    Atan2,
 }
 
 impl Func {
-    const ALL: [Func; 7] =
-        [Func::Sqrt, Func::Abs, Func::Sin, Func::Cos, Func::Sq, Func::Min, Func::Max];
+    const ALL: [Func; 9] = [
+        Func::Sqrt,
+        Func::Abs,
+        Func::Sin,
+        Func::Cos,
+        Func::Tanh,
+        Func::Sq,
+        Func::Min,
+        Func::Max,
+        Func::Atan2,
+    ];
 
     /// Its name.
     pub const fn name(self) -> &'static str {
@@ -72,16 +86,18 @@ impl Func {
             Func::Abs => "abs",
             Func::Sin => "sin",
             Func::Cos => "cos",
+            Func::Tanh => "tanh",
             Func::Sq => "sq",
             Func::Min => "min",
             Func::Max => "max",
+            Func::Atan2 => "atan2",
         }
     }
 
     /// How many arguments it takes.
     pub const fn arity(self) -> usize {
         match self {
-            Func::Min | Func::Max => 2,
+            Func::Min | Func::Max | Func::Atan2 => 2,
             _ => 1,
         }
     }
@@ -519,8 +535,8 @@ impl Expr {
         let dt = b.num(dt);
         let result = self.lower(&mut b, &xs, &us, dt);
         let program = b.finish(Vec::new(), Vec::new(), alloc::vec![result], None);
-        let sin = crate::real::sin_program();
-        program.eval(&|_| 0, &[], &[], &sin)[program.outputs[0] as usize]
+        let helpers = crate::real::Helpers::new();
+        program.eval(&|_| 0, &[], &[], &helpers)[program.outputs[0] as usize]
     }
 
     /// Adds the expression's operations to `b`; `x`, `u` and `dt` are the
@@ -561,16 +577,21 @@ impl Expr {
                     Func::Sqrt => b.op(Op::Sqrt(a)),
                     Func::Abs => b.op(Op::Abs(a)),
                     Func::Sq => b.mul(a, a),
+                    Func::Tanh => b.op(Op::Tanh(a)),
                     Func::Sin | Func::Cos => {
                         let shift = b.num(if *func == Func::Sin { 0.0 } else { 1.0 });
                         b.op(Op::Sin(a, shift))
                     }
-                    Func::Min | Func::Max => {
+                    Func::Min | Func::Max | Func::Atan2 => {
                         let second = match args.get(1) {
                             Some(a) => go(a, b),
                             None => b.num(0.0),
                         };
-                        b.op(if *func == Func::Min { Op::Min(a, second) } else { Op::Max(a, second) })
+                        b.op(match func {
+                            Func::Min => Op::Min(a, second),
+                            Func::Max => Op::Max(a, second),
+                            _ => Op::Atan2(a, second),
+                        })
                     }
                 }
             }
@@ -616,6 +637,15 @@ impl Expr {
                     Func::Sq => mul(mul(Expr::Num(2.0), a.clone()), da),
                     Func::Sin => mul(Expr::Call(Func::Cos, alloc::vec![a.clone()]), da),
                     Func::Cos => neg(mul(Expr::Call(Func::Sin, alloc::vec![a.clone()]), da)),
+                    // tanh'(a) = 1 - tanh(a)^2.
+                    Func::Tanh => mul(sub(Expr::Num(1.0), mul(self.clone(), self.clone())), da),
+                    // atan2(a, c): (c a' - a c') / (a^2 + c^2).
+                    Func::Atan2 => {
+                        let top = sub(mul(args[1].clone(), da), mul(a.clone(), args[1].diff(i)));
+                        let bottom =
+                            add(mul(a.clone(), a.clone()), mul(args[1].clone(), args[1].clone()));
+                        div(top, bottom)
+                    }
                     Func::Abs => if_le(Expr::Num(0.0), a.clone(), da.clone(), neg(da)),
                     Func::Min => if_le(a.clone(), args[1].clone(), da, args[1].diff(i)),
                     Func::Max => if_le(args[1].clone(), a.clone(), da, args[1].diff(i)),

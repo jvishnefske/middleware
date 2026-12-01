@@ -5231,6 +5231,46 @@ model you write; function names and `adcN` cannot name a channel. Base
 firmware flashing is still the Flash tab's and the UF2 download's, not
 mwctl's.
 
+#### Model-based blocks (EX…, KF…, CB…)
+
+Two kinds compute in `f64` from expressions: `ukf` (an unscented Kalman
+filter) and `cbf` (a control barrier function safety filter). Their
+settings are expressions over `x0…`, `u0…`, `dt` and `pi` (`wire-core`
+`expr.rs`): `sqrt`, `abs`, `sin`, `cos`, `tanh`, `sq`, `min`, `max`,
+`atan2` — a function is offered only when the payload and the reference
+compute it with the very same IEEE operations (`real.rs`). `sin`/`cos`,
+`atan2` and `tanh` are fixed straight-line kernel programs (fdlibm's
+sine and arctangent, Cephes' tanh; no `exp` anywhere), interpreted by
+the reference and emitted as helper functions in the payload, so both
+sides agree bit for bit.
+
+- [x] EX1–EX6 Expressions parse with the usual precedence and print
+  back; a mistake names its expression and column; hand values;
+  symbolic derivatives match central differences; `sin` and `cos` are
+  within their documented bound of `libm`; a compiled expression equals
+  the reference to the last bit (a sine amplifies the last bit into the
+  output) — `wire-core` `tests/model.rs` `ex1_*` … `ex6_*`.
+- [x] EX7 `atan2(y,x)` is one fixed kernel program: within 5e-16
+  relative of `libm::atan2` over the four quadrants (measured 2.9e-16),
+  and bit for bit on the axes, at `(0, 0)` with signed zeros
+  (`atan2(±0, -0) = ±pi`) and at infinities; it differentiates as
+  `(x y' - y x')/(x² + y²)`, checked against central differences in the
+  negative-x quadrants too; compiled, it equals the reference to the
+  last bit — `tests/model.rs` `ex7_*`.
+- [x] EX8 `tanh(x)` is one fixed kernel program without `exp` (Cephes'
+  rational on `|x| ≤ 0.625`, exact power-of-two halvings undone by the
+  doubling identity, exactly ±1 from `|x| ≥ 20`): within 5e-16 relative
+  of `libm::tanh` (measured 4.1e-16), the sign of zero kept; it
+  differentiates as `(1 - tanh²) x'`, checked against central
+  differences into the saturation region; compiled, it equals the
+  reference to the last bit — `tests/model.rs` `ex8_*`.
+- [x] EX9 Compiled without any sine the helper function indices shift
+  (`atan2` takes `sin`'s slot) and the payload still equals the
+  reference on every tick — `tests/model.rs` `ex9_*`.
+- [x] KF1–KF9, CB1–CB6 The filter and the safety filter against plain
+  `f64` references, tick by tick through the payload —
+  `tests/model.rs` `kf1_*` … `kf9_*`, `cb1_*` … `cb6_*`.
+
 ### Interrupts and DMA (ABI 2)
 
 Payloads handle GPIO edges, hardware timer alarms, DMA completion and
