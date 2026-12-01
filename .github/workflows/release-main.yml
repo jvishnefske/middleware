@@ -63,16 +63,17 @@ jobs:
           - chip: rp2350
             target: thumbv8m.main-none-eabihf
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
           components: rust-src
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: firmware-rp
       # picotool (UF2 conversion) at the version flake.lock pins.
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
       - name: Build
         run: nix shell --inputs-from . nixpkgs#picotool -c firmware-rp/build.sh ${{ matrix.chip }}
       - name: Collect
@@ -84,7 +85,7 @@ jobs:
           else
             cp rp-base-rp2350-*-factory.uf2 rp-base-rp2350-*-update.uf2 rp-base-rp2350.elf "$GITHUB_WORKSPACE/out/"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rel-${{ matrix.chip }}
           path: out/
@@ -94,12 +95,13 @@ jobs:
     name: i.MX RT1050 bootloader and firmware
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           targets: thumbv7em-none-eabihf
           components: rust-src, llvm-tools
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: firmware-imxrt
       - name: Build
@@ -112,7 +114,7 @@ jobs:
           mkdir out
           cp firmware-imxrt/target/thumbv7em-none-eabihf/release/imxrt-boot.bin \
              firmware-imxrt/target/thumbv7em-none-eabihf/release/imxrt-base-*.slot out/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rel-imxrt
           path: out/
@@ -122,16 +124,17 @@ jobs:
     name: micro:bit v2 (nRF52833) firmware
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - id: present
         run: echo "nrf=$([ -f firmware-nrf52/Cargo.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
       - if: steps.present.outputs.nrf == 'true'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           targets: thumbv7em-none-eabihf
           components: rust-src, llvm-tools
       - if: steps.present.outputs.nrf == 'true'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: firmware-nrf52
       # The firmware is one image linked at 0 (memory.x), so its hex is the
@@ -146,7 +149,7 @@ jobs:
           cp "$elf" out/firmware-nrf52-microbit-v2.elf
           "$objcopy" -O ihex "$elf" out/firmware-nrf52-microbit-v2.hex
       - if: steps.present.outputs.nrf == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rel-nrf52
           path: out/
@@ -156,12 +159,13 @@ jobs:
     name: BTT EBB42 (STM32G0B1) firmware
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           targets: thumbv6m-none-eabi
           components: rust-src, llvm-tools
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: firmware-stm32
       # One image linked at 0x0800_0000: the .bin is for the ROM's USB DFU
@@ -174,7 +178,7 @@ jobs:
           mkdir out
           cp "$elf" out/firmware-stm32-ebb42.elf
           "$objcopy" -O binary "$elf" out/firmware-stm32-ebb42.bin
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rel-stm32
           path: out/
@@ -184,8 +188,8 @@ jobs:
     name: ESP32, ESP32-S3, ESP32-C3 images
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: espup,espflash
       - name: Install the ESP Rust toolchain
@@ -193,7 +197,7 @@ jobs:
         run: espup install --name esp-new --targets esp32,esp32s3 --export-file "$HOME/export-esp.sh"
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: firmware
       - name: Build images
@@ -204,7 +208,7 @@ jobs:
         run: |
           mkdir out
           for f in dist/*.bin dist/*.bsp.json; do cp "$f" "out/esp-base-$(basename "$f")"; done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rel-esp32
           path: out/
@@ -215,15 +219,19 @@ jobs:
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: espup
       - name: Install the toolchain (espup, lx106 gcc, esptool)
         run: |
           espup install --name esp-new --targets esp32 --export-file "$HOME/export-esp.sh"
           mkdir -p "$HOME/.local/bin"
-          curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | BINDIR="$HOME/.local/bin" sh
+          # arduino-cli, pinned and checked against its release checksum.
+          ac=arduino-cli_1.6.0_Linux_64bit.tar.gz
+          curl --proto '=https' --tlsv1.2 -fsSL -o "/tmp/$ac" "https://github.com/arduino/arduino-cli/releases/download/v1.6.0/$ac"
+          echo "321ee249f44c78053234fec0f36101092bc6021bf24939e15e0cc2449c5ed250  /tmp/$ac" | sha256sum -c -
+          tar -xzf "/tmp/$ac" -C "$HOME/.local/bin" arduino-cli
           "$HOME/.local/bin/arduino-cli" core install esp8266:esp8266@3.1.2 \
             --additional-urls https://arduino.esp8266.com/stable/package_esp8266com_index.json
           pipx install esptool
@@ -235,7 +243,7 @@ jobs:
         run: |
           mkdir out
           for f in dist/*.bin dist/*.bsp.json; do cp "$f" "out/esp-base-$(basename "$f")"; done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rel-esp8266
           path: out/
@@ -245,12 +253,14 @@ jobs:
     name: mwctl (x86_64 Linux)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo build --release --locked -p mwctl
       - run: mkdir out && cp target/release/mwctl out/mwctl-x86_64-linux
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rel-mwctl
           path: out/
@@ -260,8 +270,8 @@ jobs:
     name: Static binaries (nix, x86_64 and aarch64)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: cachix/install-nix-action@v31
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
       - name: Build every mw-* binary and zenohd
         # Whatever the flake lists (nix/binaries.nix), so a new binary joins
         # the release with no change here. `<name>-aarch64` is the cross
@@ -278,7 +288,7 @@ jobs:
           done
           chmod u+w out/*
           ls -l out
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rel-nix-binaries
           path: out/
@@ -288,8 +298,8 @@ jobs:
     name: x86_64 base disk image (nix)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: cachix/install-nix-action@v31
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
       - id: present
         run: |
           has="$(nix eval --json .#packages.x86_64-linux --apply 'p: p ? x86-base-image')"
@@ -309,7 +319,7 @@ jobs:
           zstd -T0 -10 "$raw" -o out/mw-x86-base-x86_64.raw.zst
           ls -l out
       - if: steps.present.outputs.image == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rel-x86-image
           path: out/
@@ -321,15 +331,15 @@ jobs:
     runs-on: ubuntu-24.04-arm
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
-      - uses: cachix/install-nix-action@v31
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
       - name: Build the image and check its contents
         run: |
           nix build -L --out-link sd .#packages.aarch64-linux.sd-image-robot-pi
           nix build -L --no-link .#checks.aarch64-linux.robot-pi-image
           mkdir out
           cp sd/sd-image/*.img.zst out/mw-robot-pi-aarch64.img.zst
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rel-pi-image
           path: out/
@@ -348,7 +358,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REF_NAME: ${{ github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
       - name: A version tag must be on main
@@ -356,7 +366,7 @@ jobs:
         run: |
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main ||
             { echo "tag $REF_NAME ($GITHUB_SHA) is not on main: not released" >&2; exit 1; }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: rel-*
           path: dist/

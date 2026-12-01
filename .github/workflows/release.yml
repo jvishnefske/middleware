@@ -26,9 +26,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -39,7 +37,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/esp-base-v')
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
     - name: Check the tag matches firmware/Cargo.toml
       run: |
         want="${GITHUB_REF_NAME#esp-base-v}"
@@ -57,7 +55,7 @@ jobs:
         (cd firmware && cargo test --lib)
     - name: Build images
       run: OUT="$PWD/dist" firmware/build-images.sh esp32 esp32s3 esp32c3
-    - uses: actions/upload-artifact@v4
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
       with:
         name: esp32-family
         path: dist/
@@ -67,31 +65,38 @@ jobs:
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
     - name: Install the toolchain (espup, lx106 gcc, esptool)
       run: |
         cargo install espup --locked
         espup install --name esp-new --targets esp32 --export-file "$HOME/export-esp.sh"
-        curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | BINDIR="$HOME/.local/bin" sh
+        # arduino-cli, pinned and checked against its release checksum.
+        ac=arduino-cli_1.6.0_Linux_64bit.tar.gz
+        curl --proto '=https' --tlsv1.2 -fsSL -o "/tmp/$ac" "https://github.com/arduino/arduino-cli/releases/download/v1.6.0/$ac"
+        echo "321ee249f44c78053234fec0f36101092bc6021bf24939e15e0cc2449c5ed250  /tmp/$ac" | sha256sum -c -
+        mkdir -p "$HOME/.local/bin"
+        tar -xzf "/tmp/$ac" -C "$HOME/.local/bin" arduino-cli
         "$HOME/.local/bin/arduino-cli" core install esp8266:esp8266@3.1.2 \
           --additional-urls https://arduino.esp8266.com/stable/package_esp8266com_index.json
         pipx install esptool
     - name: Build image
       run: OUT="$PWD/dist" ESPTOOL=esptool firmware/build-images.sh esp8266
-    - uses: actions/upload-artifact@v4
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
       with:
         name: esp8266
         path: dist/
 
   release:
     needs: [ esp32, esp8266 ]
+    permissions:
+      contents: write
     if: ${{ !cancelled() && needs.esp32.result == 'success' }}
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-    - uses: actions/checkout@v4
-    - uses: actions/download-artifact@v4
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
       with:
         path: parts/
     - name: Merge the per-job manifests
@@ -109,6 +114,10 @@ jobs:
 
   pages:
     needs: [ release ]
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     if: ${{ !cancelled() && (needs.release.result == 'success' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     env:
@@ -117,14 +126,14 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-node@v4
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
       with:
         node-version: 22.x
     - name: Build the web page
       run: |
         cargo install wasm-pack --locked
-        cd web && npm ci && npm run build:wasm && npm run build
+        cd web && npm ci --ignore-scripts && npm run build:wasm && npm run build
     - name: Mirror release assets
       run: |
         fw=web/dist/firmware
@@ -144,9 +153,9 @@ jobs:
           cp "$fw/$latest"/* "$fw/"
         fi
         find "$fw" -type f | sort
-    - uses: actions/configure-pages@v5
-    - uses: actions/upload-pages-artifact@v3
+    - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
+    - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
       with:
         path: web/dist
     - id: deployment
-      uses: actions/deploy-pages@v4
+      uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
