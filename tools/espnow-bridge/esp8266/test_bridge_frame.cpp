@@ -54,12 +54,9 @@ static bool is_frame_len(int n) { return n >= 1 && static_cast<size_t>(n) <= bf:
 // holds kMaxWire bytes, and returns the run's length; 0 (and a failure) when
 // n is not a frame length.
 static size_t copy_run(const uint8_t* wire, int n, uint8_t* run) {
-  if (!is_frame_len(n)) {
-    std::printf("FAIL %s:%d: not a frame length: %d\n", __FILE__, __LINE__, n);
-    ++failures;
-    return 0;
-  }
-  const size_t len = static_cast<size_t>(n - 1);
+  CHECK(is_frame_len(n));
+  if (!is_frame_len(n)) return 0;
+  const auto len = static_cast<size_t>(n - 1);
   std::memcpy(run, wire, len);
   return len;
 }
