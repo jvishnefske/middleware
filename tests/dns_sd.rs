@@ -519,7 +519,11 @@ impl DiscoveryFixture for DnsSd {
 
 #[tokio::test]
 async fn l_announce_then_withdraw() {
-    discovery::announce_then_withdraw(&mut DnsSd::new().await).await;
+    // #[tokio::test] pins the test's future on the thread's stack; this
+    // conformance future is large in debug builds (with --workspace
+    // --all-features it overflowed the CI runner's test thread), so it
+    // lives on the heap.
+    Box::pin(async { discovery::announce_then_withdraw(&mut DnsSd::new().await).await }).await;
 }
 
 #[tokio::test]
