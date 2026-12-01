@@ -90,7 +90,7 @@ export function templateNamesFrom(files: Record<string, string>, lang: Language)
     .filter((file) => file.endsWith(ext))
     .map((file) => file.slice(0, -ext.length))
     .filter((name) => !BASE_TEMPLATES.includes(name));
-  return [...BASE_TEMPLATES, ...[...new Set(extra)].sort()];
+  return [...BASE_TEMPLATES, ...[...new Set(extra)].sort((a, b) => Number(a > b) - Number(a < b))];
 }
 
 export function templateNames(lang: Language): TemplateName[] {

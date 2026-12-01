@@ -214,7 +214,7 @@ export function labelsUsed(ws: WorkspaceJson): string[] {
     const v = b.fields?.LABEL;
     if (typeof v === "string" && v !== "" && !out.includes(v)) out.push(v);
   }
-  return out.sort();
+  return out.sort((a, b) => Number(a > b) - Number(a < b));
 }
 
 /** The workspace with every pin block naming `from` renamed to `to` (the

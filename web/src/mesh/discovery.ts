@@ -138,7 +138,8 @@ export class Discovery {
   // ---- hub
 
   private broadcast(): void {
-    const ids = [this.d.id, ...this.members.keys()].sort();
+    // Code-unit order (not the locale's), so every peer sorts alike.
+    const ids = [this.d.id, ...this.members.keys()].sort((a, b) => Number(a > b) - Number(a < b));
     const text = this.d.proto.mesh.hubPeers(ids);
     for (const link of this.members.values()) link.send(text);
     this.heard(ids);
