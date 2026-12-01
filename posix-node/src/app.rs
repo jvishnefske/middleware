@@ -101,7 +101,7 @@ async fn run(
     let id = match &node.node_id {
         NodeIdSource::Configured(id) => *id,
         NodeIdSource::MachineId(path) => {
-            let contents = std::fs::read_to_string(path).map_err(|e| {
+            let contents = tokio::fs::read_to_string(path).await.map_err(|e| {
                 format!(
                     "{}: {e} (set MW_POSIX_NODE_NODE_ID instead)",
                     path.display()
@@ -271,7 +271,8 @@ async fn run(
     // here does not stop the node; it is reported.
     let announcement = match listen.as_deref().map(listen_port) {
         Some(Ok(port)) => {
-            let host = std::fs::read_to_string("/etc/hostname")
+            let host = tokio::fs::read_to_string("/etc/hostname")
+                .await
                 .ok()
                 .map(|h| h.trim().to_owned())
                 .filter(|h| !h.is_empty())

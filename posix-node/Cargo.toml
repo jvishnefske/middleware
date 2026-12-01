@@ -38,7 +38,7 @@ sha2 = "0.10.9"
 pnet_datalink = "0.35"
 # O_NOFOLLOW for the provisioning files (provision.rs); already in the lock.
 libc = "0.2"
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "sync"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "sync", "fs"] }
 tracing = "0.1"
 
 # The board's key on a secure chip (cert.rs `Chip`): P-256 signing from a
