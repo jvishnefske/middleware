@@ -1,11 +1,39 @@
 #!/usr/bin/env python3
 """Worst-case stack depth of an entry symbol: per-function frames from
 LLVM's .stack_sizes (-Z emit-stack-sizes), call edges from the
-disassembly (bl/blx to symbols; b/b.w tail calls reuse the frame)."""
-import re, subprocess, sys
-bindir, archive, *entries = sys.argv[1:]
+disassembly (bl/blx to symbols; b/b.w tail calls reuse the frame).
+
+usage: stack.py ARCHIVE.a ENTRY...
+The LLVM tools are the nightly toolchain's (`rustc +nightly --print sysroot`).
+"""
+import os, re, subprocess, sys, tempfile
+
+
+def nightly_bindir():
+    sysroot = subprocess.run(["rustc", "+nightly", "--print", "sysroot"], capture_output=True, text=True,
+                             check=True).stdout.strip()
+    host = subprocess.run(["rustc", "+nightly", "-vV"], capture_output=True, text=True, check=True).stdout
+    triple = re.search(r"host: (\S+)", host).group(1)
+    return os.path.join(sysroot, "lib", "rustlib", triple, "bin")
+
+
+def archive_path(path):
+    """An absolute path to an existing static library (`!<arch>`), so llvm-ar
+    never takes it for an option."""
+    full = os.path.abspath(path)
+    if not full.startswith(os.sep) or not os.path.isfile(full):
+        sys.exit(f"{path}: not a file")
+    with open(full, "rb") as f:
+        if f.read(8) != b"!<arch>\n":
+            sys.exit(f"{path}: not an ar archive")
+    return full
+
+
+if len(sys.argv) < 3:
+    sys.exit(__doc__)
+archive, entries = archive_path(sys.argv[1]), sys.argv[2:]
+bindir = nightly_bindir()
 objs = subprocess.run([f"{bindir}/llvm-ar", "t", archive], capture_output=True, text=True).stdout.split()
-import tempfile, os
 d = tempfile.mkdtemp()
 subprocess.run([f"{bindir}/llvm-ar", "x", archive], cwd=d, check=True)
 frames, calls, tails, indirect = {}, {}, {}, set()

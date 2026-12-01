@@ -4,6 +4,8 @@
   zenoh-card.py init <card> <cmdline> <slot-a> <slot-b>   a fresh card (slot a committed)
   zenoh-card.py boot <card> <cmdline>                    one power cycle, as boot.scr does
 
+Every file is a path under the working directory (the test's work dir).
+
 The boot-state copies are kd240/nix/ab.nix's format (lib src/os_ab/bootstate.rs):
 a CRC-32 (zlib's, big-endian) over the NUL-padded `env export -t` text, at LBA
 4096 and 6144 of 512-byte sectors. `boot` is boot.scr's decision: the newest
@@ -11,11 +13,21 @@ valid copy; with a try and tries left, count one down, write it, boot the
 try; otherwise boot the committed slot. The root's own unit tests cover the
 Rust side of the same format (src/os_ab/bootstate.rs).
 """
+import os
 import sys
 import zlib
 
 SECTOR = 512
 LBA = (4096, 6144)
+
+
+def work_file(path):
+    """path resolved; it must lie under the working directory."""
+    cwd = os.path.realpath(os.getcwd())
+    full = os.path.realpath(path)
+    if not full.startswith(cwd + os.sep):
+        raise SystemExit(f"{path}: not under the working directory {cwd}")
+    return full
 
 
 def enc(kv):
@@ -94,8 +106,8 @@ def boot(card, cmdline):
 if __name__ == "__main__":
     a = sys.argv[1:]
     if a[:1] == ["init"] and len(a) == 5:
-        init(*a[1:])
+        init(*(work_file(p) for p in a[1:]))
     elif a[:1] == ["boot"] and len(a) == 3:
-        boot(*a[1:])
+        boot(*(work_file(p) for p in a[1:]))
     else:
         sys.exit(__doc__)

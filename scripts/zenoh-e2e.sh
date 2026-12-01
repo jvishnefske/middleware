@@ -83,7 +83,7 @@ done
 
 # The device: an A/B root on files (the card's gap and the two slots).
 mkdir -p "$W/node"
-python3 "$ROOT/scripts/zenoh-card.py" init "$W/card" "$W/cmdline" "$W/slot-a" "$W/slot-b" || exit 2
+(cd "$W" && python3 "$ROOT/scripts/zenoh-card.py" init card cmdline slot-a slot-b) || exit 2
 
 start_node() {
   env MW_ZENOH_ROUTER="$EP" MW_ZENOH_TLS_DIR="$W/pki/kd240-ci" \
@@ -134,13 +134,13 @@ head -c $((1 << 20)) /dev/urandom > "$W/root-1.img"
 if op os update "$W/root-1.img" --version 65537 | grep -q 'written to slot b'; then pass "root written to slot b over mTLS"; else fail "os update"; fi
 if op os reboot >/dev/null; then pass "reboot requested"; else fail "os reboot"; fi
 stop_node
-python3 "$ROOT/scripts/zenoh-card.py" boot "$W/card" "$W/cmdline" >/dev/null
+(cd "$W" && python3 "$ROOT/scripts/zenoh-card.py" boot card cmdline) >/dev/null
 start_node
 if wait_node && op os info | grep -q '^state:        trial$'; then pass "trial boot of slot b"; else fail "no trial"; fi
 if op os confirm | grep -q confirmed; then pass "confirmed"; else fail "os confirm"; fi
 if op os info | grep -q '^running:      b$' && op os info | grep -q '^state:        confirmed$'; then pass "running b, confirmed"; else fail "after confirm"; fi
 stop_node
-python3 "$ROOT/scripts/zenoh-card.py" boot "$W/card" "$W/cmdline" >/dev/null
+(cd "$W" && python3 "$ROOT/scripts/zenoh-card.py" boot card cmdline) >/dev/null
 start_node
 if wait_node && op os info | grep -q '^running:      b$'; then pass "next power cycle boots the confirmed b"; else fail "b did not stay"; fi
 
@@ -149,11 +149,11 @@ head -c $((1 << 20)) /dev/urandom > "$W/root-2.img"
 if op os update "$W/root-2.img" --version 65538 | grep -q 'written to slot a'; then pass "root 2 written to slot a"; else fail "os update 2"; fi
 op os reboot >/dev/null || fail "os reboot 2"
 stop_node
-python3 "$ROOT/scripts/zenoh-card.py" boot "$W/card" "$W/cmdline" >/dev/null   # trial of a
+(cd "$W" && python3 "$ROOT/scripts/zenoh-card.py" boot card cmdline) >/dev/null   # trial of a
 start_node
 if wait_node && op os info | grep -q '^running:      a$'; then pass "trial of a booted"; else fail "no trial of a"; fi
 stop_node
-python3 "$ROOT/scripts/zenoh-card.py" boot "$W/card" "$W/cmdline" >/dev/null   # tries used up: b
+(cd "$W" && python3 "$ROOT/scripts/zenoh-card.py" boot card cmdline) >/dev/null   # tries used up: b
 start_node
 if wait_node && op os info | grep -q '^running:      b$' && op os info | grep -q '^state:        rolled back$'; then
   pass "unconfirmed trial rolled back to b"
