@@ -67,6 +67,7 @@ def mem32(addr, n=1):
 
 
 def load_flasher(elf):
+    elf = ramload.elf_file(elf)
     with tempfile.TemporaryDirectory() as d:
         blob = os.path.join(d, "flasher.bin")
         subprocess.run([ramload.llvm_tool("llvm-objcopy"), "-O", "binary", elf, blob], check=True)

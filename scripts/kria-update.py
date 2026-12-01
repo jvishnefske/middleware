@@ -3,7 +3,8 @@
 
     kria-update.py <card> <bundle-dir> [--boot-scr FILE] [--write]
 
-<card> is a block device (or a file in tests) that already has the A/B layout of
+<card> is a block device under /dev (or, in tests, a file under the working
+directory) that already has the A/B layout of
 kd240/nix/ab.nix: partition 1 a FAT boot partition (a/ and b/ hold each slot's
 Image, initrd, dtb and cmdline), partitions 2 and 3 the two raw squashfs slots,
 and the two boot-state copies in the gap before partition 1 (bootstate.rs).
@@ -97,6 +98,43 @@ def newest(card: str):
     return best
 
 
+# ---- the command line's paths ----
+
+def inside(full: str, root: str) -> bool:
+    return full.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def card_path(card: str) -> str:
+    """The card, resolved: a device under /dev or a file under the working
+    directory, so the tools below never take it for an option."""
+    full = os.path.realpath(card)
+    if not (inside(full, "/dev") or inside(full, os.path.realpath(os.getcwd()))):
+        die(f"{card}: not a device under /dev (nor a file under the working directory)")
+    return full
+
+
+def bundle_path(d: str) -> str:
+    full = os.path.realpath(d)
+    if not os.path.isdir(full):
+        die(f"{d}: not a directory")
+    return full
+
+
+def bundle_file(d: str, name: str) -> str:
+    """The bundle's file `name`: a path that stays inside the bundle."""
+    full = os.path.abspath(os.path.join(d, name))
+    if not inside(full, d):
+        die(f"{name}: not inside the bundle {d}")
+    return full
+
+
+def boot_scr_path(path: str) -> str:
+    full = os.path.realpath(path)
+    if not os.path.isfile(full):
+        die(f"--boot-scr {path}: not a file")
+    return full
+
+
 # ---- the card's layout ----
 
 def layout(card: str):
@@ -131,14 +169,15 @@ def sha256(path: str) -> str:
 
 def load_bundle(d: str):
     try:
-        meta = json.load(open(os.path.join(d, "bundle.json")))
+        with open(bundle_file(d, "bundle.json")) as f:
+            meta = json.load(f)
     except (OSError, ValueError) as e:
         die(f"no bundle.json in {d}: {e}")
     want = {f["name"]: f for f in meta["files"]}
     for name in ("rootfs.squashfs", *FILES):
         if name not in want:
             die(f"bundle has no {name}")
-        path = os.path.join(d, name)
+        path = bundle_file(d, name)
         if not os.path.isfile(path):
             die(f"{path} is missing")
         if os.path.getsize(path) != want[name]["size"]:
@@ -174,6 +213,10 @@ def main() -> int:
     ap.add_argument("--boot-scr", help="a new boot.scr to put at the FAT root")
     ap.add_argument("--write", action="store_true", help="write the card (otherwise only the plan)")
     a = ap.parse_args()
+    a.card = card_path(a.card)
+    a.bundle = bundle_path(a.bundle)
+    if a.boot_scr:
+        a.boot_scr = boot_scr_path(a.boot_scr)
 
     boot, slots = layout(a.card)
     off = offsets(boot, slots)
@@ -187,7 +230,7 @@ def main() -> int:
     target = 1 - active
     name = "ab"[target]
     meta = load_bundle(a.bundle)
-    squash = os.path.join(a.bundle, "rootfs.squashfs")
+    squash = bundle_file(a.bundle, "rootfs.squashfs")
     if os.path.getsize(squash) > off["slot_size"]:
         die(f"rootfs.squashfs ({os.path.getsize(squash)}) does not fit slot {name} ({off['slot_size']})")
 
@@ -195,7 +238,7 @@ def main() -> int:
     print(f"update target: slot {name} (partition {2 + target}, offset {off['slots'][target]})")
     print(f"bundle {meta.get('version', '?')}")
     for f in ("rootfs.squashfs", *FILES):
-        print(f"  {f:16} {os.path.getsize(os.path.join(a.bundle, f)):>12} bytes")
+        print(f"  {f:16} {os.path.getsize(bundle_file(a.bundle, f)):>12} bytes")
     if a.boot_scr:
         print(f"  boot.scr        {os.path.getsize(a.boot_scr):>12} bytes (FAT root)")
     if not a.write:
@@ -210,7 +253,7 @@ def main() -> int:
     d = "ab"[target]
     mtools(a.card, off["boot"], "mmd", f"::{d}")
     for name_f in FILES:
-        src = os.path.join(a.bundle, name_f)
+        src = bundle_file(a.bundle, name_f)
         with open(src, "rb") as f:
             payload = f.read()
         mtools(a.card, off["boot"], "mcopy", "-o", "-", f"::{d}/{name_f}", data=payload)

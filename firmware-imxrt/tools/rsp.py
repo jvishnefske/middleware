@@ -16,7 +16,7 @@ Arm support). Notes from bring-up on the MIMXRT1050-EVKB:
 
 The probe is $IMXRT_PROBE (default: the EVKB's onboard OpenSDA J-Link).
 """
-import os, re, socket, subprocess, time
+import os, re, socket, subprocess, tempfile, time
 
 import fusesafe
 
@@ -57,8 +57,13 @@ class Rsp:
         else:
             argv = ["probe-rs", "gdb", *PROBE, "--gdb-connection-string", f"127.0.0.1:{port}", "--non-interactive"]
         # SEGGER's server logs every command: to a file, since an unread pipe
-        # fills and blocks it mid-transfer.
-        out = open(os.path.join(os.environ.get("TMPDIR", "/tmp"), "jlink-gdb.log"), "wb") if JLINK else subprocess.PIPE
+        # fills and blocks it mid-transfer. A new private file (mkstemp: 0600,
+        # O_EXCL) in the temporary directory, named in self.log_path.
+        if JLINK:
+            out = tempfile.NamedTemporaryFile(prefix="jlink-gdb-", suffix=".log", delete=False)
+            self.log_path = out.name
+        else:
+            out = subprocess.PIPE
         self.proc = subprocess.Popen(argv, stdout=out, stderr=subprocess.STDOUT)
         try:
             self._connect(port)
