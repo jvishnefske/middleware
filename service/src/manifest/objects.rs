@@ -284,13 +284,16 @@ pub struct ResourceRequirements {
     pub limits: Quantities,
 }
 
-/// CPU and memory quantities.
+/// CPU, memory and (when set) ephemeral-storage quantities.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Quantities {
     /// `100m`.
     pub cpu: String,
     /// `128Mi`.
     pub memory: String,
+    /// `256Mi`: the container's writable layer and logs.
+    #[serde(rename = "ephemeral-storage", skip_serializing_if = "Option::is_none")]
+    pub ephemeral_storage: Option<String>,
 }
 
 /// A native gRPC probe (`grpc.health.v1`).
