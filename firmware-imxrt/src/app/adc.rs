@@ -40,7 +40,8 @@ impl Adc {
         let mut budget = adc::calibration_budget();
         while !adc::calibration_poll(a.gc().read().0, a.gs().read().0, &mut budget)? {}
         adc::calibration_result(a.gs().read().0, a.hs().read().0)?;
-        let _ = a.r(0).read();
+        // Read and discard R0: the read clears HS[COCO0] left by the calibration.
+        let _r0 = a.r(0).read();
         Self::write(Reg::Cfg, RUN.cfg());
         Self::write(Reg::Gc, RUN.gc(false));
         self.calibrated = true;

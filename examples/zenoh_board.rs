@@ -244,7 +244,8 @@ async fn main() {
         Err(e) => println!("[sys/board] {e:?}"),
     }
     if let Some((file, mac)) = &a.stop {
-        let seed: [u8; 32] = std::fs::read(file)
+        let seed: [u8; 32] = tokio::fs::read(file)
+            .await
             .expect("key file")
             .try_into()
             .expect("a 32-byte Ed25519 seed");

@@ -40,7 +40,9 @@ fn log(line: &str) {
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> ExitCode {
     let env = |k: &str| std::env::var(k).ok();
-    let hostname = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
+    let hostname = tokio::fs::read_to_string("/etc/hostname")
+        .await
+        .unwrap_or_default();
     let cfg = match UpdaterConfig::from_env(&env, &hostname) {
         Ok(c) => c,
         Err(e) => {

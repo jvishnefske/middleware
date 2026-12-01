@@ -207,9 +207,9 @@ impl<const M: usize> UnicastDnsSdBuilder<M> {
         let conf = match (self.conf, self.nameserver) {
             (Some(c), _) => Some(c),
             (None, Some(_)) => None,
-            (None, None) => Some(ResolvConf::parse(&std::fs::read_to_string(
-                RESOLV_CONF_PATH,
-            )?)),
+            (None, None) => Some(ResolvConf::parse(
+                &tokio::fs::read_to_string(RESOLV_CONF_PATH).await?,
+            )),
         };
         let server = self
             .nameserver
