@@ -8,6 +8,7 @@ metadata:
   labels:
     app.kubernetes.io/name: zenohd
     app.kubernetes.io/part-of: mw
+automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -548,6 +549,7 @@ spec:
         mw.infra.local/config-hash: 9f0374070905a11b
     spec:
       serviceAccountName: zenohd
+      automountServiceAccountToken: false
       terminationGracePeriodSeconds: 10
       securityContext:
         runAsNonRoot: true
@@ -587,6 +589,7 @@ spec:
           limits:
             cpu: 500m
             memory: 256Mi
+            ephemeral-storage: 256Mi
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true

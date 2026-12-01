@@ -149,6 +149,7 @@ spec:
           limits:
             cpu: 1000m
             memory: 512Mi
+            ephemeral-storage: 256Mi
         startupProbe:
           grpc:
             port: 7000

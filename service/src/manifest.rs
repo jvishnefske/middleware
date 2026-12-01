@@ -148,6 +148,9 @@ pub const DEFAULT_OTLP_ENDPOINT: &str =
 /// The Zenoh router's Service name, in the rendering namespace, unless
 /// [`ManifestOptions::zenoh_router`] is set.
 pub const ZENOH_ROUTER_SERVICE: &str = "zenohd";
+/// The container's ephemeral-storage limit (its writable layer and its logs;
+/// the root filesystem is read-only, so in practice the logs).
+pub const EPHEMERAL_STORAGE_LIMIT: &str = "256Mi";
 /// The Zenoh router's port.
 pub const ZENOH_ROUTER_PORT: u16 = 7447;
 /// The Service and container port name; the SRV `_grpc` label.
@@ -838,10 +841,12 @@ fn deployment(
                                 requests: Quantities {
                                     cpu: r.cpu_request.to_string(),
                                     memory: r.memory_request.to_string(),
+                                    ephemeral_storage: None,
                                 },
                                 limits: Quantities {
                                     cpu: r.cpu_limit.to_string(),
                                     memory: r.memory_limit.to_string(),
+                                    ephemeral_storage: Some(EPHEMERAL_STORAGE_LIMIT.to_owned()),
                                 },
                             },
                             startup_probe: grpc_probe(spec.port, 1, 1, 60),
