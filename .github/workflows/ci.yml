@@ -30,12 +30,13 @@ jobs:
     name: Workspace tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           # payload-sim's tests build example payloads (payloads/).
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # SoftHSM2 for mwctl's PKCS#11 signer test (pkcs11::tests::softhsm_end_to_end)
       # and mw-key's conformance suite on a token (tests/conformance.rs);
       # MWCTL_REQUIRE_SOFTHSM / MW_KEY_REQUIRE_SOFTHSM make them fail instead
@@ -51,18 +52,19 @@ jobs:
     name: No fuse or OTP writes
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: bash scripts/check-no-fuse-writes.sh
 
   features:
     name: Feature isolation (check-features.sh)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           targets: thumbv6m-none-eabi,thumbv7em-none-eabihf,thumbv8m.main-none-eabihf
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: bash scripts/check-features.sh
 
   firmware-rp:
@@ -77,37 +79,39 @@ jobs:
           - chip: rp2350
             target: thumbv8m.main-none-eabihf
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - id: present
         run: echo "rp=$([ -f firmware-rp/Cargo.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
       - if: steps.present.outputs.rp == 'true'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
           components: rust-src
       - if: steps.present.outputs.rp == 'true'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: firmware-rp
       # The ELF build only: UF2 conversion (build.sh) needs picotool.
       - if: steps.present.outputs.rp == 'true'
         working-directory: firmware-rp
-        run: cargo build --release --target ${{ matrix.target }} --features ${{ matrix.chip }}
+        run: cargo build --locked --release --target ${{ matrix.target }} --features ${{ matrix.chip }}
 
   firmware-stm32:
     name: STM32 base firmware (stm32g0b1)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - id: present
         run: echo "stm32=$([ -f firmware-stm32/Cargo.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
       - if: steps.present.outputs.stm32 == 'true'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           targets: thumbv6m-none-eabi
           components: rust-src, clippy
       - if: steps.present.outputs.stm32 == 'true'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: firmware-stm32
       - if: steps.present.outputs.stm32 == 'true'
@@ -127,21 +131,22 @@ jobs:
     name: Web (vitest, tsc, vite build)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - id: present
         run: echo "web=$([ -f web/check.sh ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
       - if: steps.present.outputs.web == 'true'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           targets: wasm32-unknown-unknown, wasm32-wasip1
       - if: steps.present.outputs.web == 'true'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - if: steps.present.outputs.web == 'true'
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: wasm-pack
       - if: steps.present.outputs.web == 'true'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           # Node 24: the mwctl.wasm tests need JSPI (web/vite.config.ts).
           node-version: 24
