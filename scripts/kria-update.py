@@ -100,15 +100,12 @@ def newest(card: str):
 
 # ---- the command line's paths ----
 
-def inside(full: str, root: str) -> bool:
-    return full.startswith(root.rstrip(os.sep) + os.sep)
-
-
 def card_path(card: str) -> str:
     """The card, resolved: a device under /dev or a file under the working
     directory, so the tools below never take it for an option."""
     full = os.path.realpath(card)
-    if not (inside(full, "/dev") or inside(full, os.path.realpath(os.getcwd()))):
+    cwd = os.path.realpath(os.getcwd())
+    if not (full.startswith("/dev/") or full.startswith(cwd + os.sep)):
         die(f"{card}: not a device under /dev (nor a file under the working directory)")
     return full
 
@@ -123,7 +120,7 @@ def bundle_path(d: str) -> str:
 def bundle_file(d: str, name: str) -> str:
     """The bundle's file `name`: a path that stays inside the bundle."""
     full = os.path.abspath(os.path.join(d, name))
-    if not inside(full, d):
+    if not full.startswith(d + os.sep):
         die(f"{name}: not inside the bundle {d}")
     return full
 
