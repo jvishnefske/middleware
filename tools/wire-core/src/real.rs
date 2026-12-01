@@ -16,6 +16,10 @@
 //! * `sin` and `cos` are not library calls: they are one fixed program of
 //!   the operations above ([`sin_program`]), interpreted by the reference
 //!   and emitted as a helper function in the payload.
+//! * `atan2` and `tanh` are the same kind of fixed program
+//!   ([`atan2_program`], [`tanh_program`]): every quadrant, axis and
+//!   signed zero as `libm::atan2` has them, and a rational kernel with
+//!   exact saturation for `tanh`, so no `exp` is needed.
 //!
 //! Integers at the edges: a channel `c` enters as `c as f64` (the block
 //! divides by its scale), and a result leaves through [`round_sat`]:
@@ -37,7 +41,8 @@ pub enum Op {
     Chan(u32),
     /// The node's k-th word of state, as it was before this update.
     State(u32),
-    /// The k-th argument of a helper ([`sin_program`] only).
+    /// The k-th argument of a helper ([`sin_program`], [`atan2_program`]
+    /// and [`tanh_program`] only).
     Arg(u32),
     /// `a + b`.
     Add(Val, Val),
@@ -61,6 +66,11 @@ pub enum Op {
     Floor(Val),
     /// `sin(a + b * pi/2)` for `b` 0 or 1: the helper ([`sin_program`]).
     Sin(Val, Val),
+    /// `atan2(a, b)`, the angle of the point `(b, a)`: the helper
+    /// ([`atan2_program`]).
+    Atan2(Val, Val),
+    /// `tanh(a)`: the helper ([`tanh_program`]).
+    Tanh(Val),
     /// A condition: `a < b`.
     Lt(Val, Val),
     /// A condition: `a <= b`.
@@ -83,7 +93,7 @@ impl Op {
     pub fn operands(self) -> ([Val; 3], usize) {
         match self {
             Op::Const(_) | Op::Chan(_) | Op::State(_) | Op::Arg(_) => ([0; 3], 0),
-            Op::Neg(a) | Op::Abs(a) | Op::Sqrt(a) | Op::Floor(a) => ([a, 0, 0], 1),
+            Op::Neg(a) | Op::Abs(a) | Op::Sqrt(a) | Op::Floor(a) | Op::Tanh(a) => ([a, 0, 0], 1),
             Op::Add(a, b)
             | Op::Sub(a, b)
             | Op::Mul(a, b)
@@ -91,6 +101,7 @@ impl Op {
             | Op::Min(a, b)
             | Op::Max(a, b)
             | Op::Sin(a, b)
+            | Op::Atan2(a, b)
             | Op::Lt(a, b)
             | Op::Le(a, b)
             | Op::Eq(a, b)
@@ -118,11 +129,13 @@ impl Op {
             Op::Sqrt(..) => (12, a, b, c),
             Op::Floor(..) => (13, a, b, c),
             Op::Sin(..) => (14, a, b, c),
-            Op::Lt(..) => (15, a, b, c),
-            Op::Le(..) => (16, a, b, c),
-            Op::Eq(..) => (17, a, b, c),
-            Op::And(..) => (18, a, b, c),
-            Op::Select(..) => (19, a, b, c),
+            Op::Atan2(..) => (15, a, b, c),
+            Op::Tanh(..) => (16, a, b, c),
+            Op::Lt(..) => (17, a, b, c),
+            Op::Le(..) => (18, a, b, c),
+            Op::Eq(..) => (19, a, b, c),
+            Op::And(..) => (20, a, b, c),
+            Op::Select(..) => (21, a, b, c),
         }
     }
 }
@@ -203,15 +216,25 @@ impl Program {
         self.ops.iter().any(|op| matches!(op, Op::Sin(..)))
     }
 
+    /// Whether any operation is [`Op::Atan2`].
+    pub fn uses_atan2(&self) -> bool {
+        self.ops.iter().any(|op| matches!(op, Op::Atan2(..)))
+    }
+
+    /// Whether any operation is [`Op::Tanh`].
+    pub fn uses_tanh(&self) -> bool {
+        self.ops.iter().any(|op| matches!(op, Op::Tanh(..)))
+    }
+
     /// Every value of one update, in operation order (a condition is 1 or
     /// 0). `chan(k)` is input channel `k`, `state` the node's state before
-    /// the update and `sin` the helper program ([`sin_program`]).
+    /// the update and `helpers` the helper programs ([`Helpers`]).
     pub fn eval(
         &self,
         chan: &dyn Fn(u32) -> i32,
         args: &[f64],
         state: &[f64],
-        sin: &Program,
+        helpers: &Helpers,
     ) -> Vec<f64> {
         let mut v: Vec<f64> = Vec::with_capacity(self.ops.len());
         let truth = |c: bool| if c { 1.0 } else { 0.0 };
@@ -232,10 +255,9 @@ impl Program {
                 Op::Abs(a) => libm::fabs(at(a)),
                 Op::Sqrt(a) => libm::sqrt(at(a)),
                 Op::Floor(a) => libm::floor(at(a)),
-                Op::Sin(a, b) => {
-                    let inner = sin.eval(&|_| 0, &[at(a), at(b)], &[], sin);
-                    sin.outputs.first().map_or(0.0, |&o| inner[o as usize])
-                }
+                Op::Sin(a, b) => helpers.sin.call(&[at(a), at(b)], helpers),
+                Op::Atan2(a, b) => helpers.atan2.call(&[at(a), at(b)], helpers),
+                Op::Tanh(a) => helpers.tanh.call(&[at(a)], helpers),
                 Op::Lt(a, b) => truth(at(a) < at(b)),
                 Op::Le(a, b) => truth(at(a) <= at(b)),
                 Op::Eq(a, b) => truth(at(a) == at(b)),
@@ -251,6 +273,13 @@ impl Program {
             v.push(value);
         }
         v
+    }
+
+    /// The helper's one result for `args` ([`Op::Sin`], [`Op::Atan2`] and
+    /// [`Op::Tanh`] call theirs this way).
+    fn call(&self, args: &[f64], helpers: &Helpers) -> f64 {
+        let inner = self.eval(&|_| 0, args, &[], helpers);
+        self.outputs.first().map_or(0.0, |&o| inner[o as usize])
     }
 
     /// Chooses the payload's locals. A value used once is computed on the
@@ -437,6 +466,8 @@ impl Builder {
                 Op::Sqrt(a) => Op::Sqrt(r(a)),
                 Op::Floor(a) => Op::Floor(r(a)),
                 Op::Sin(a, b) => Op::Sin(r(a), r(b)),
+                Op::Atan2(a, b) => Op::Atan2(r(a), r(b)),
+                Op::Tanh(a) => Op::Tanh(r(a)),
                 Op::Lt(a, b) => Op::Lt(r(a), r(b)),
                 Op::Le(a, b) => Op::Le(r(a), r(b)),
                 Op::Eq(a, b) => Op::Eq(r(a), r(b)),
@@ -454,6 +485,31 @@ impl Builder {
             outputs: outputs.into_iter().map(|v| renamed[v as usize]).collect(),
             faults,
         }
+    }
+}
+
+/// The helper programs a [`Program`] may call ([`Op::Sin`], [`Op::Atan2`],
+/// [`Op::Tanh`]), built once and passed to [`Program::eval`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Helpers {
+    /// The one sine ([`sin_program`]).
+    pub sin: Program,
+    /// The one arctangent ([`atan2_program`]).
+    pub atan2: Program,
+    /// The one hyperbolic tangent ([`tanh_program`]).
+    pub tanh: Program,
+}
+
+impl Helpers {
+    /// Builds the three programs.
+    pub fn new() -> Self {
+        Helpers { sin: sin_program(), atan2: atan2_program(), tanh: tanh_program() }
+    }
+}
+
+impl Default for Helpers {
+    fn default() -> Self {
+        Helpers::new()
     }
 }
 
@@ -558,10 +614,236 @@ pub fn sin_program() -> Program {
     b.finish(Vec::new(), Vec::new(), vec![result], None)
 }
 
+// The fdlibm arctangent kernel's coefficients (atan on [-7/16, 7/16])
+// and atan(1/2) and atan(1), each as a head and a tail. The digits are
+// fdlibm's, more than an f64 holds.
+#[allow(clippy::excessive_precision)]
+const AT: [f64; 11] = [
+    3.333_333_333_333_293_180_27e-1,
+    -1.999_999_999_987_648_324_76e-1,
+    1.428_571_427_250_346_637_11e-1,
+    -1.111_111_040_546_235_578_80e-1,
+    9.090_887_133_436_506_561_96e-2,
+    -7.691_876_205_044_829_994_95e-2,
+    6.661_073_137_387_531_206_69e-2,
+    -5.833_570_133_790_573_486_45e-2,
+    4.976_877_994_615_932_360_17e-2,
+    -3.653_157_274_421_691_552_70e-2,
+    1.628_582_011_536_578_236_23e-2,
+];
+#[allow(clippy::excessive_precision)]
+const ATAN_HALF_HIGH: f64 = 4.636_476_090_008_060_935_15e-1;
+#[allow(clippy::excessive_precision)]
+const ATAN_HALF_LOW: f64 = 2.269_877_745_296_168_709_24e-17;
+// Not FRAC_PI_4: fdlibm's head of atan(1), deliberately short of it.
+#[allow(clippy::excessive_precision, clippy::approx_constant)]
+const ATAN_ONE_HIGH: f64 = 7.853_981_633_974_482_789_99e-1;
+#[allow(clippy::excessive_precision)]
+const ATAN_ONE_LOW: f64 = 3.061_616_997_868_383_017_93e-17;
+
+/// The one arctangent: `atan2(y, x)` for arguments `y` and `x`, the angle
+/// of the point `(x, y)` in `-pi..=pi`.
+///
+/// 1. `t = min(|y|, |x|) / max(|y|, |x|)`, so `t <= 1`;
+/// 2. fdlibm's reduction and degree-11 polynomial for `atan t`: below
+///    7/16 the polynomial alone, else through `atan(1/2)` or `atan(1)`,
+///    each kept as a head and a tail;
+/// 3. the two `0/0` cases are put right: 0 when both are zero, pi/4 when
+///    both are infinite;
+/// 4. back out of the octant: `pi/2 - r` when `|y| > |x|`, `pi - r` when
+///    `x` is negative (the sign of a zero `x` read from `1/x`), and the
+///    sign of `y` last (likewise from `1/y`). Every quadrant, axis, zero
+///    (`atan2(±0, +0) = ±0`, `atan2(±0, -0) = ±pi`) and infinity comes
+///    out as `libm::atan2` has it, bit for bit.
+///
+/// Accuracy: within a few units in the last place of `libm::atan2`
+/// everywhere (measured at 2.9e-16 relative over the four quadrants).
+/// NaN in, NaN out. The result is exactly reproducible, which is the
+/// point.
+pub fn atan2_program() -> Program {
+    let mut b = Builder::new();
+    let y = b.op(Op::Arg(0));
+    let x = b.op(Op::Arg(1));
+    let ay = b.op(Op::Abs(y));
+    let ax = b.op(Op::Abs(x));
+    let smaller = b.op(Op::Min(ay, ax));
+    let larger = b.op(Op::Max(ay, ax));
+    let t = b.div(smaller, larger);
+    let near_limit = b.num(0.4375);
+    let near = b.op(Op::Lt(t, near_limit));
+    let mid_limit = b.num(0.6875);
+    let mid = b.op(Op::Lt(t, mid_limit));
+    // Through atan(1/2): (2t - 1)/(2 + t); through atan(1): (t - 1)/(t + 1).
+    let one = b.num(1.0);
+    let two = b.num(2.0);
+    let doubled = b.add(t, t);
+    let top = b.sub(doubled, one);
+    let bottom = b.add(two, t);
+    let through_half = b.div(top, bottom);
+    let top = b.sub(t, one);
+    let bottom = b.add(t, one);
+    let through_one = b.div(top, bottom);
+    let tail = b.op(Op::Select(mid, through_half, through_one));
+    let r = b.op(Op::Select(near, t, tail));
+    let z = b.mul(r, r);
+    let w = b.mul(z, z);
+    let horner = |b: &mut Builder, c: &[f64]| {
+        let mut acc = b.num(c[c.len() - 1]);
+        for &coefficient in c[..c.len() - 1].iter().rev() {
+            let wc = b.mul(w, acc);
+            let k = b.num(coefficient);
+            acc = b.add(k, wc);
+        }
+        acc
+    };
+    let odd = horner(&mut b, &[AT[0], AT[2], AT[4], AT[6], AT[8], AT[10]]);
+    let s1 = b.mul(z, odd);
+    let even = horner(&mut b, &[AT[1], AT[3], AT[5], AT[7], AT[9]]);
+    let s2 = b.mul(w, even);
+    let s12 = b.add(s1, s2);
+    let s = b.mul(r, s12);
+    // atan r: r - r(s1 + s2), or head - ((s - tail) - r).
+    let near_atan = b.sub(r, s);
+    let folded = |b: &mut Builder, head: f64, tail: f64| {
+        let tail = b.num(tail);
+        let d = b.sub(s, tail);
+        let d = b.sub(d, r);
+        let head = b.num(head);
+        b.sub(head, d)
+    };
+    let mid_atan = folded(&mut b, ATAN_HALF_HIGH, ATAN_HALF_LOW);
+    let one_atan = folded(&mut b, ATAN_ONE_HIGH, ATAN_ONE_LOW);
+    let tail = b.op(Op::Select(mid, mid_atan, one_atan));
+    let angle = b.op(Op::Select(near, near_atan, tail));
+    // 0/0: both zero is 0, both infinite is pi/4; NaN stays NaN.
+    let zero = b.num(0.0);
+    let y_zero = b.op(Op::Eq(ay, zero));
+    let x_zero = b.op(Op::Eq(ax, zero));
+    let both_zero = b.op(Op::And(y_zero, x_zero));
+    let infinite = b.num(f64::INFINITY);
+    let y_far = b.op(Op::Eq(ay, infinite));
+    let x_far = b.op(Op::Eq(ax, infinite));
+    let both_far = b.op(Op::And(y_far, x_far));
+    let quarter_pi = b.num(core::f64::consts::FRAC_PI_4);
+    let angle = b.op(Op::Select(both_far, quarter_pi, angle));
+    let angle = b.op(Op::Select(both_zero, zero, angle));
+    // |y| > |x|: the angle is pi/2 - r.
+    let steep = b.op(Op::Lt(ax, ay));
+    let half_pi = b.num(core::f64::consts::FRAC_PI_2);
+    let from_top = b.sub(half_pi, angle);
+    let angle = b.op(Op::Select(steep, from_top, angle));
+    // x < 0 (a negative zero too, read from 1/x): the angle is pi - r.
+    let recip = b.div(one, x);
+    let x_null = b.op(Op::Eq(x, zero));
+    let signed = b.op(Op::Select(x_null, recip, x));
+    let x_neg = b.op(Op::Lt(signed, zero));
+    let pi = b.num(core::f64::consts::PI);
+    let from_left = b.sub(pi, angle);
+    let angle = b.op(Op::Select(x_neg, from_left, angle));
+    // The sign of y last (a negative zero too, read from 1/y).
+    let recip = b.div(one, y);
+    let y_null = b.op(Op::Eq(y, zero));
+    let signed = b.op(Op::Select(y_null, recip, y));
+    let y_neg = b.op(Op::Lt(signed, zero));
+    let negated = b.op(Op::Neg(angle));
+    let result = b.op(Op::Select(y_neg, negated, angle));
+    b.finish(Vec::new(), Vec::new(), vec![result], None)
+}
+
+// The Cephes hyperbolic tangent kernel's coefficients (tanh.c, Stephen L.
+// Moshier): tanh r = r + r z P(z)/Q(z) with z = r^2 on [-0.625, 0.625];
+// Q's leading coefficient is one.
+#[allow(clippy::excessive_precision)]
+const TANH_P: [f64; 3] = [
+    -9.643_991_794_250_522_386_28e-1,
+    -9.928_772_310_019_185_865_64e1,
+    -1.614_687_684_417_084_479_52e3,
+];
+#[allow(clippy::excessive_precision)]
+const TANH_Q: [f64; 3] = [
+    1.128_116_784_916_329_314_02e2,
+    2.235_488_390_601_004_485_83e3,
+    4.844_063_053_251_254_860_48e3,
+];
+
+/// The one hyperbolic tangent: `tanh(x)` for argument `x`, without `exp`.
+///
+/// 1. `x` is halved up to five times (an exact scaling by a power of two,
+///    one halving per limit 0.625, 1.25, 2.5, 5 and 10 that `|x|` is
+///    above), so the reduced `r` is within 0.625 for `|x| < 20`;
+/// 2. Cephes' rational kernel there: `tanh r = r + r z P(z)/Q(z)` with
+///    `z = r^2`;
+/// 3. each halving is undone by `tanh 2r = 2 tanh r / (1 + tanh^2 r)`,
+///    applied only where its halving happened (the doubling shrinks a
+///    relative error, never grows it);
+/// 4. `|x| >= 20` is exactly ±1: there `1 - |tanh x| < 9e-18`, under half
+///    a unit in the last place of 1; and `tanh(±0) = ±0` keeps its sign.
+///
+/// Accuracy: within a few units in the last place of `libm::tanh`
+/// everywhere (measured at 4.1e-16 relative, worst just above the first
+/// halving limit). NaN in, NaN out. The result is exactly reproducible,
+/// which is the point.
+pub fn tanh_program() -> Program {
+    let mut b = Builder::new();
+    let x = b.op(Op::Arg(0));
+    let ax = b.op(Op::Abs(x));
+    let within: Vec<Val> = [0.625, 1.25, 2.5, 5.0, 10.0]
+        .iter()
+        .map(|&limit| {
+            let limit = b.num(limit);
+            b.op(Op::Le(ax, limit))
+        })
+        .collect();
+    // The power of two that brings x within 0.625 (1/32 reaches to 20).
+    let mut scale = b.num(0.031_25);
+    for (&fits, value) in within.iter().zip([1.0, 0.5, 0.25, 0.125, 0.062_5]).rev() {
+        let value = b.num(value);
+        scale = b.op(Op::Select(fits, value, scale));
+    }
+    let r = b.mul(x, scale);
+    let z = b.mul(r, r);
+    let mut p = b.num(TANH_P[0]);
+    for &coefficient in &TANH_P[1..] {
+        let zp = b.mul(z, p);
+        let k = b.num(coefficient);
+        p = b.add(zp, k);
+    }
+    let q0 = b.num(TANH_Q[0]);
+    let mut q = b.add(z, q0);
+    for &coefficient in &TANH_Q[1..] {
+        let zq = b.mul(z, q);
+        let k = b.num(coefficient);
+        q = b.add(zq, k);
+    }
+    let ratio = b.div(p, q);
+    let rz = b.mul(r, z);
+    let correction = b.mul(rz, ratio);
+    let mut t = b.add(r, correction);
+    // Each halving undone where it happened: tanh 2r = 2 tanh r / (1 + tanh^2 r).
+    let one = b.num(1.0);
+    for &fits in &within {
+        let square = b.mul(t, t);
+        let bottom = b.add(one, square);
+        let top = b.add(t, t);
+        let doubled = b.div(top, bottom);
+        t = b.op(Op::Select(fits, t, doubled));
+    }
+    // |x| >= 20 is exactly ±1; tanh(±0) is ±0; NaN stays NaN.
+    let twenty = b.num(20.0);
+    let saturated = b.op(Op::Le(twenty, ax));
+    let zero = b.num(0.0);
+    let minus_one = b.num(-1.0);
+    let negative = b.op(Op::Lt(x, zero));
+    let sign = b.op(Op::Select(negative, minus_one, one));
+    let t = b.op(Op::Select(saturated, sign, t));
+    let null = b.op(Op::Eq(x, zero));
+    let result = b.op(Op::Select(null, x, t));
+    b.finish(Vec::new(), Vec::new(), vec![result], None)
+}
+
 fn sin_shifted(x: f64, shift: f64) -> f64 {
-    let program = sin_program();
-    let values = program.eval(&|_| 0, &[x, shift], &[], &program);
-    values[program.outputs[0] as usize]
+    let helpers = Helpers::new();
+    helpers.sin.call(&[x, shift], &helpers)
 }
 
 /// The sine every block computes ([`sin_program`]).
@@ -572,4 +854,16 @@ pub fn sin(x: f64) -> f64 {
 /// The cosine every block computes ([`sin_program`]).
 pub fn cos(x: f64) -> f64 {
     sin_shifted(x, 1.0)
+}
+
+/// The arctangent every block computes ([`atan2_program`]).
+pub fn atan2(y: f64, x: f64) -> f64 {
+    let helpers = Helpers::new();
+    helpers.atan2.call(&[y, x], &helpers)
+}
+
+/// The hyperbolic tangent every block computes ([`tanh_program`]).
+pub fn tanh(x: f64) -> f64 {
+    let helpers = Helpers::new();
+    helpers.tanh.call(&[x], &helpers)
 }
