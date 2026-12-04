@@ -32,6 +32,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"
 embedded-io-async = "0.7"
 # Opens exactly the configured port; no libudev, never enumerates.
 serialport = { version = "4.10", default-features = false }
+# O_NOFOLLOW for the provisioning files (`provision`); already in the lock.
+libc = "0.2"
 tracing = "0.1"
 
 [dev-dependencies]

@@ -21,8 +21,10 @@
 //! * [`Controller::publication`] delivers a publication when the payload
 //!   subscribed to the key (`esp_base::dispatch::route_publication`).
 //! * [`Controller::poll`] fires due timers, hands at most `MAX_EVENTS`
-//!   queued events to `on_irq` and runs `tick` when it is due;
-//!   [`Controller::next_wake_us`] says when to poll next.
+//!   queued events to `on_irq` and runs `tick` when it is due, and looks
+//!   for an accepted key while one is pending
+//!   ([`Controller::set_provision`]); [`Controller::next_wake_us`] says
+//!   when to poll next.
 //! * [`Controller::drain`] takes what to send: the payload's publications
 //!   and log lines, the service's notes on `sys/log` and every status
 //!   change on `sys/payload/status`, oldest first, in a bounded outbox.
@@ -34,6 +36,14 @@
 //!   snapshot of every input right after a start; `sys/manifest/cm` lists
 //!   the points; a start whose driver targets name a missing point, or
 //!   one of another kind or direction, fails ([`crate::driver::check_binding`]).
+//!
+//! * Claiming a node that has no serial port of its own
+//!   ([`crate::provision`]): `sys/trust/propose` keeps a key pending and
+//!   answers its fingerprint, [`crate::provision::STATUS`] answers the
+//!   node's own record, and a key the operator accepted on the machine is
+//!   pinned here through the local claim path. Every line those log names
+//!   the key's fingerprint and never a caller: a Zenoh request carries no
+//!   authenticated principal.
 //!
 //! There is no heap check before a start (`esp_base::start`): the node
 //! runs on an operating system with virtual memory, and the payload's
@@ -189,10 +199,37 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
         self.certs = Some(certs);
     }
 
-    /// Claiming over SSH: `sys/trust/propose` and the accept
-    /// ([`crate::provision`]).
+    /// The store that claims a node with no serial port of its own
+    /// ([`crate::provision`]). Without one, `sys/trust/propose` and
+    /// `sys/node/status` are `NotFound`.
     pub fn set_provision(&mut self, provision: crate::provision::Provision) {
         self.provision = Some(provision);
+    }
+
+    /// Whether a key is pinned. Only the node itself can see this: the
+    /// trust record is in its own flash, under its lock.
+    fn claimed(&self) -> bool {
+        matches!(
+            self.svc.trust_state(),
+            Some(middleware::loader::trust::TrustState::Claimed { .. })
+        )
+    }
+
+    /// What the node says about itself ([`crate::provision::NodeRecord`]):
+    /// its id and host, the key its flash pinned and the key waiting for an
+    /// accept. The `sys/node/status` answer adds the seconds since boot;
+    /// the announcements to come carry the same lines without it.
+    pub fn node_record(&self) -> crate::provision::NodeRecord {
+        let pinned = match self.svc.trust_state() {
+            Some(middleware::loader::trust::TrustState::Claimed { key, .. }) => Some(key),
+            _ => None,
+        };
+        let pending = self.provision.as_ref().and_then(|p| p.pending_record());
+        crate::provision::NodeRecord::new(
+            crate::node_id::hex(self.svc.node()),
+            crate::provision::host_name(),
+        )
+        .with_trust(pinned.as_ref(), pending.as_ref())
     }
 
     /// A request from the network (the gateway's Zenoh link).
@@ -229,10 +266,9 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
             });
         }
         if key.as_str() == crate::provision::PROPOSE {
-            let claimed = matches!(
-                self.svc.trust_state(),
-                Some(middleware::loader::trust::TrustState::Claimed { .. })
-            );
+            // Whether a key is pinned is the controller's to say: the trust
+            // record is in the node's own flash.
+            let claimed = self.claimed();
             let r = match self.provision.as_mut() {
                 Some(p) => p.propose(body, claimed, &mut out),
                 None => Err(HandlerError::NotFound),
@@ -248,6 +284,14 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
                     .map(<[u8]>::to_vec)
                     .ok_or(HandlerError::BufferTooSmall)
             });
+        }
+        if key.as_str() == crate::provision::STATUS {
+            // Read-only: the body is ignored. `up` is the node's own clock,
+            // so a caller times a boot without a relay.
+            let record = self
+                .node_record()
+                .with_up(crate::provision::uptime_seconds());
+            return Ok(record.to_string().into_bytes());
         }
         if key.as_str().starts_with("sys/os/") {
             let trust = self.svc.trust_state();
@@ -349,8 +393,8 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
         self.settle();
     }
 
-    /// Fires due timers, dispatches queued events and runs a due tick;
-    /// first, what the driver read.
+    /// Fires due timers, dispatches queued events and runs a due tick, and
+    /// looks for an accepted key; first, what the driver read.
     pub fn poll(&mut self) {
         self.poll_provision();
         let readings = self.driver.poll(self.clock.now_us());

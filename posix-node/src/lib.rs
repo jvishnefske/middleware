@@ -28,6 +28,10 @@
 //!   synchronous state machine.
 //! * [`shell`] — the device thread over its serial links and the
 //!   in-process gateway (`mw_gateway::start` over a `ChannelIo` pair).
+//! * [`provision`] — claiming a node that has no serial port of its own:
+//!   `mw_gateway::provision` under this crate's path (a key proposed over
+//!   the network or flashed onto the boot medium, accepted as root on the
+//!   machine), and the node's own record on `sys/node/status`.
 //!
 //! On the wire the node is a board: `sys/info` names the chip
 //! [`service::CHIP`] (`linux-aarch64`), the firmware version, the node id

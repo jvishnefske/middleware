@@ -929,3 +929,76 @@ async fn pn21_a_key_proposed_over_zenoh_is_pinned_once_accepted_on_the_machine()
     let _ = pi.stop().await;
     let _ = std::fs::remove_dir_all(&state);
 }
+
+/// PN: the node's own record on the read-only `sys/node/status` key, served
+/// per node id over Zenoh: its id, host, claim state and the seconds since
+/// boot (mw_posix_node::provision::NodeRecord).
+#[tokio::test(flavor = "multi_thread")]
+async fn pn22_the_node_answers_its_own_record_on_sys_node_status() {
+    use middleware::transport::Target;
+    use mw_posix_node::node_id;
+    use mw_posix_node::provision::{Provision, STATUS};
+
+    let state = state_dir("status");
+    let (mut cluster, session) = zenoh_pair().await;
+    let front = ZenohTransport::new(session.session().clone()).with_sender(NODE);
+    let (_local_test, local_node) = pair();
+    let config = gateway_config(&state);
+    let store = ControlStore::in_dir(&config.state_dir);
+    let floor = control_floor(&store, wall_clock_ms());
+    let device = DeviceParts {
+        flash: open_state_flash(&state).expect("state"),
+        facts: facts(NODE),
+        limits: limits(1024 * 1024),
+        certs: None,
+        local: Some(local_node),
+        driver: Box::new(mw_posix_node::driver::NoDriver),
+        provision: Some(Provision::new(&state)),
+        os: None,
+    };
+    let gateway = GatewayParts {
+        bridge: config.bridge_with_floor(floor),
+        options: config.shell_options(),
+        store,
+    };
+    let (pi, sys) = start(device, gateway, session).await.expect("start");
+    let tasks = mw_posix_node::sysnode::serve(&front, &sys, &pi.direct(), [STATUS.to_owned()])
+        .await
+        .expect("serve");
+    let opts = RequestOptions::DEFAULT
+        .with_target(Target::Node(NODE))
+        .with_timeout(Duration::from_secs(5));
+    let mut out = vec![0u8; 1024];
+    let body = tokio::time::timeout(TIMEOUT, async {
+        loop {
+            match cluster
+                .request_with(Key::from_static(STATUS), &[], &mut out, &opts)
+                .await
+            {
+                Ok(r) => return r.to_vec(),
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+    })
+    .await
+    .expect("answered");
+    let record = String::from_utf8(body).expect("text");
+    let lines: Vec<&str> = record.lines().collect();
+    assert_eq!(lines[0], format!("id={}", node_id::hex(NODE)));
+    assert!(lines[1].starts_with("host="), "{record}");
+    assert_eq!(lines[2], "claim=unclaimed");
+    assert_eq!(lines[3], "pinned=");
+    assert_eq!(lines[4], "pending=");
+    assert_eq!(lines[5], "origin=");
+    // `up` only the status answer carries, and only where /proc/uptime is.
+    assert!(
+        lines[6].starts_with("up=") && lines[6]["up=".len()..].parse::<u64>().is_ok(),
+        "{record}"
+    );
+
+    for t in tasks {
+        t.abort();
+    }
+    let _ = pi.stop().await;
+    let _ = std::fs::remove_dir_all(&state);
+}
