@@ -1,0 +1,69 @@
+name: Release KD240 image
+
+# On a tag `kd240-v<version>`, builds the Kria KD240 SD card image (nix,
+# cross-compiled on x86_64), runs the eval check and attaches it to that
+# tag's release as `mw-kd240-<tag>.img.zst` with its `.sha256`.
+#
+# A manual run (workflow_dispatch) builds and checks the image and keeps
+# it as a workflow artifact without publishing anything.
+
+on:
+  push:
+    tags: [ "kd240-v*" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-kd240-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sd-image:
+    name: Kria KD240 SD image (x86_64, cross-compiled, nix)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - name: Evaluate and build the image
+        run: |
+          nix build -L --no-link .#checks.x86_64-linux.kd240-eval
+          nix build -L --out-link sd .#sd-image-kd240
+      - name: Name and checksum
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          name="mw-kd240-${REF_NAME//\//-}.img.zst"
+          mkdir out
+          cp sd/sd-image/*.img.zst "out/$name"
+          (cd out && sha256sum "$name" | tee "$name.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sd-image
+          path: out/
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    name: Attach the SD image to the release
+    if: startsWith(github.ref, 'refs/tags/kd240-v')
+    needs: [ sd-image ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: sd-image
+          path: sd-image
+      - name: Create the release if needed and upload the image
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 ||
+            gh release create "$TAG" --verify-tag --title "KD240 image ${TAG#kd240-v}" \
+              --notes "Kria KD240 middleware node SD image. See README, \"Kria KD240 image\"."
+          gh release upload "$TAG" sd-image/*.img.zst sd-image/*.img.zst.sha256 --clobber
