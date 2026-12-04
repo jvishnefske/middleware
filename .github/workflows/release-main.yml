@@ -21,6 +21,7 @@ name: Release from main
 #   <name>-<arch>-linux-musl                             (static: every mw-* flake binary, zenohd)
 #   mw-x86-base-x86_64.raw.zst                           (once packages.x86-base-image is on main)
 #   mw-robot-pi-aarch64.img.zst                          (best effort)
+#   mw-kd240-aarch64.img.zst                             (best effort)
 #   SHA256SUMS
 #
 # A part whose directory or flake output is not on the branch is skipped, as
@@ -346,9 +347,29 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  kd240-image:
+    name: Kria KD240 SD image (nix, best effort)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - name: Evaluate and build
+        run: |
+          nix build -L --no-link .#checks.x86_64-linux.kd240-eval
+          nix build -L --out-link sd .#sd-image-kd240
+          mkdir out
+          cp sd/sd-image/*.img.zst out/mw-kd240-aarch64.img.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rel-kd240-image
+          path: out/
+          if-no-files-found: error
+          compression-level: 0
+
   release:
     name: Publish the release
-    needs: [rp, imxrt, nrf52, stm32, esp32, esp8266, mwctl, nix-binaries, x86-image, pi-image]
+    needs: [rp, imxrt, nrf52, stm32, esp32, esp8266, mwctl, nix-binaries, x86-image, pi-image, kd240-image]
     # The best-effort jobs (continue-on-error) count as success here.
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
@@ -385,6 +406,7 @@ jobs:
             missing=()
             ls dist/esp-base-esp8266.bin >/dev/null 2>&1 || missing+=("the ESP8266 image")
             ls dist/mw-robot-pi-aarch64.img.zst >/dev/null 2>&1 || missing+=("the Raspberry Pi SD image")
+            ls dist/mw-kd240-aarch64.img.zst >/dev/null 2>&1 || missing+=("the Kria KD240 SD image")
             ls dist/firmware-nrf52-microbit-v2.hex >/dev/null 2>&1 || missing+=("the micro:bit firmware")
             ls dist/mw-x86-base-x86_64.raw.zst >/dev/null 2>&1 || missing+=("the x86_64 base image")
             if [[ ${#missing[@]} -gt 0 ]]; then

@@ -207,7 +207,7 @@ COMMANDS:
                                [--timeout default 500]
     scout [--seconds <N>]      List the middleware nodes on the local network (mwctl built
                                with --features zenoh): Zenoh multicast scouting for N s
-                               [default 3], each router's and peer's sessions from its
+                               [default 1], each router's and peer's sessions from its
                                admin space (clients such as the RT1050 appear there), and
                                every node's sys/info. Not seen: ESP-NOW nodes (ask a
                                gateway's `peers`), sessions behind no scouted router, and
@@ -1384,7 +1384,7 @@ mod tests {
 
     #[test]
     fn h4_scout_needs_no_link_and_takes_only_seconds() {
-        assert_eq!(p("scout"), Ok(Parsed::Scout { seconds: 3 }));
+        assert_eq!(p("scout"), Ok(Parsed::Scout { seconds: 1 }));
         assert_eq!(p("scout --seconds 10"), Ok(Parsed::Scout { seconds: 10 }));
         assert_eq!(p("--seconds 1 scout"), Ok(Parsed::Scout { seconds: 1 }));
         assert!(p("scout --seconds 0").unwrap_err().contains("positive"));

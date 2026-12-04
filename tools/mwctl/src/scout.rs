@@ -28,7 +28,7 @@ use crate::report::status_name;
 use middleware::SenderId;
 
 /// Default scouting time of `mwctl scout`.
-pub const DEFAULT_SECONDS: u64 = 3;
+pub const DEFAULT_SECONDS: u64 = 1;
 
 /// A Zenoh `Hello`: a router or peer that answered the scout.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -387,9 +387,14 @@ mod shell {
     use zenoh::query::{ConsolidationMode, QueryTarget};
 
     /// How long the admin and `sys/info` queries wait for replies.
-    const QUERY_WAIT: Duration = Duration::from_secs(2);
+    const QUERY_WAIT: Duration = Duration::from_millis(500);
     /// Time for the session's connections to come up before querying.
-    const SETTLE: Duration = Duration::from_millis(500);
+    const SETTLE: Duration = Duration::from_millis(50);
+    /// Stop scouting early when no new Hello arrives within this window
+    /// and at least one peer has been heard. On a LAN with μs latency
+    /// every peer answers in the first few ms; waiting the full `seconds`
+    /// after that is dead air.
+    const IDLE: Duration = Duration::from_millis(100);
 
     fn zerr(e: impl std::fmt::Display) -> Error {
         Error::Io(std::io::Error::other(format!("zenoh: {e}")))
@@ -429,8 +434,22 @@ mod shell {
             .await
             .map_err(zerr)?;
             let end = Instant::now() + within;
+            let mut last_heard = Instant::now();
             while let Some(left) = end.checked_duration_since(Instant::now()) {
-                match tokio::time::timeout(left, scout.recv_async()).await {
+                // On a fast LAN every peer answers in the first few ms.
+                // Once we have heard at least one and nothing new arrives
+                // within IDLE, stop early instead of burning the full
+                // `within` budget.
+                let wait = if heard.is_empty() {
+                    left
+                } else {
+                    let idle_left = IDLE.saturating_sub(last_heard.elapsed());
+                    left.min(idle_left)
+                };
+                if wait.is_zero() {
+                    break;
+                }
+                match tokio::time::timeout(wait, scout.recv_async()).await {
                     Ok(Ok(h)) => {
                         let zid = h.zid().to_string();
                         if heard.iter().all(|x| x.zid != zid) {
@@ -440,8 +459,14 @@ mod shell {
                                 locators: h.locators().iter().map(|l| l.to_string()).collect(),
                             });
                         }
+                        last_heard = Instant::now();
                     }
-                    Ok(Err(_)) | Err(_) => break,
+                    Ok(Err(_)) => break,
+                    Err(_) => {
+                        // Timeout — if we have results the idle window
+                        // expired; if not, the full budget ran out.
+                        break;
+                    }
                 }
             }
         }
@@ -459,7 +484,7 @@ mod shell {
             ("scouting/gossip/enabled", "false"),
             ("listen/endpoints", "[]"),
             ("connect/endpoints", list.as_str()),
-            ("connect/timeout_ms", "2000"),
+            ("connect/timeout_ms", "50"),
             ("connect/exit_on_failure", "false"),
         ] {
             config.insert_json5(k, v).map_err(zerr)?;
@@ -511,7 +536,15 @@ mod shell {
                 info: Info::decode(&sample.payload().to_bytes()),
             });
         }
-        session.close().await.map_err(zerr)?;
+        // The session may have pending connections to unreachable
+        // locators (e.g. internal 10.x addresses seen on a peer's
+        // Hello). A graceful close waits for those to drain, which
+        // can take 10+ seconds. We're a CLI tool about to exit: cap
+        // it and let the OS reclaim the sockets.
+        let _ = tokio::time::timeout(
+            Duration::from_millis(100),
+            session.close(),
+        ).await;
         let ids: Vec<(String, middleware::SenderId)> = heard
             .iter()
             .map(|h| h.zid.as_str())

@@ -147,6 +147,23 @@
       robotPiCross = robotPi { native = false; };
       sdImageOf = c: c.config.system.build.sdImage;
 
+      # The Kria KD240 middleware node (nix/kd240.nix on nix/kd240-sd.nix):
+      # the base image the cnc-lathe-emco-makeict repo extends. Cross-
+      # compiled on x86_64 (the kernel cannot come from the cache).
+      kd240Packages = bs: {
+        posixNodePackage = bs.mw-posix-node;
+        gatewayPackage = bs.mw-gateway;
+        zenohdPackage = rust.zenohd;
+      };
+      kd240 = nixpkgs.lib.nixosSystem {
+        modules = [
+          (import ./nix/kd240.nix (kd240Packages rustArmCross.binaries))
+          ./nix/kd240-sd.nix
+        ];
+      };
+      kd240Services = [ "mw-posix-node" "mw-zenohd" "sshd" ]
+        ++ lib.optional (binaryList ? mw-gateway) "mw-gateway";
+
       # The x86_64 base system (nix/x86-base-image.nix) with the TPM key on.
       x86Base = nixpkgs.lib.nixosSystem {
         inherit system;
@@ -209,6 +226,7 @@
         inherit e2e;
         default = rust.binaries.hello;
         sd-image-robot-pi = sdImageOf robotPiCross;
+        sd-image-kd240 = sdImageOf kd240;
         x86-base-image = x86Base.config.system.build.image;
         x86-demo-vm = x86Demo.config.virtualisation.vmVariant.system.build.vm;
       };
@@ -252,6 +270,11 @@
       nixosConfigurations.robot-vm = robotVm;
       nixosConfigurations.robot-pi = robotPiNative;
       nixosConfigurations.robot-pi-cross = robotPiCross;
+      nixosConfigurations.kd240 = kd240;
+
+      # The KD240 hardware module: a downstream (the cnc repo) imports it
+      # alongside its own services instead of nix/kd240.nix.
+      nixosModules.kd240-sd = ./nix/kd240-sd.nix;
 
       checks.${system} = imageChecks // {
         clippy = rust.clippy;
@@ -275,6 +298,13 @@
         robot-pi-boots = import ./nix/tests/robot-pi-boots.nix {
           inherit pkgs;
           piModule = import ./nix/robot-pi.nix (piPackages rust.binaries);
+        };
+
+        # The KD240 system evaluates with its services, DHCP on Ethernet,
+        # and the Zenoh firewall ports.
+        kd240-eval = import ./nix/tests/kd240-eval.nix {
+          inherit pkgs lib kd240Services;
+          config = kd240;
         };
         # The aarch64 binaries are static aarch64 executables (MS49).
         static-startup = import ./nix/tests/static-startup.nix {

@@ -19,13 +19,13 @@ default:
 #     repo kd240/nix/mesh.nix);
 #   - other subnets (multicast stays on the link) and firewalled UDP 7446.
 [doc("List the middleware nodes on the local network (Zenoh scouting)")]
-lan seconds="3":
+lan seconds="1":
     cargo run --quiet --release -p mwctl --features zenoh -- scout --seconds {{seconds}}
 
 # Zenoh scouting finds the nodes that speak Zenoh; DNS-SD finds the ones that
 # announce themselves on the link (posix-node: _mw-node._tcp, with its port).
 [doc("List middleware devices on the network: Zenoh scouting and DNS-SD (_mw-node._tcp)")]
-devices seconds="3":
+devices seconds="1":
     just lan {{seconds}}
     python3 -I scripts/mdns-browse.py --seconds {{seconds}}
     just provision --list --no-lan --no-mdns
