@@ -147,7 +147,12 @@ fn ms64_every_command_dry_runs_without_side_effects() {
     let robot = ok(
         "robot",
         &["robot", "enroll", "r1", "--robot-host", "10.9.0.20"],
-        &[("MW_KUBECONFIG", "/k.yaml")],
+        &[
+            ("MW_KUBECONFIG", "/k.yaml"),
+            ("MW_LAB_NODES", "10.9.0.1"),
+            ("MW_GATEWAY_SNI", "apps.example.test"),
+            ("MW_ZENOH_SNI", "zenohd.apps.example.test"),
+        ],
     );
     assert!(
         robot.contains("KUBECONFIG=/k.yaml just helm::robot-join r1 unix:uid:1000"),
@@ -164,9 +169,39 @@ fn ms64_usage_and_plan_errors_exit_2() {
     let (out, _) = mw("bad-name", &["build", "Bad_Name"], &[]);
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("not a valid name"));
+    // No server is built in: a command that needs one names the variable.
+    let (out, _) = mw("no-nodes", &["load", "demo-echo"], &[]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "mw: MW_LAB_NODES is not set: set it to the comma-separated node addresses, server first\n"
+    );
+    assert!(out.stdout.is_empty());
+    let (out, _) = mw(
+        "empty-nodes",
+        &["load", "demo-echo"],
+        &[("MW_LAB_NODES", " ")],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("MW_LAB_NODES is not set"));
+    let nodes = ("MW_LAB_NODES", "10.9.0.1");
+    let (out, _) = mw("no-sni", &["robot", "enroll", "r1"], &[nodes]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).starts_with("mw: MW_GATEWAY_SNI is not set: "));
+    let (out, _) = mw(
+        "no-zenoh-sni",
+        &["robot", "enroll", "r1"],
+        &[nodes, ("MW_GATEWAY_SNI", "apps.example.test")],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).starts_with("mw: MW_ZENOH_SNI is not set: "));
     let (out, _) = mw("bad-cmd", &["frobnicate"], &[]);
     assert_eq!(out.status.code(), Some(2));
     let (out, _) = mw("help", &["--help"], &[]);
     assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("robot enroll <name>"));
+    let help = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(help.contains("robot enroll <name>"));
+    assert!(help.contains("MW_LAB_NODES"), "{help}");
+    assert!(help.contains("required by load and robot enroll"), "{help}");
+    assert!(!help.contains("192.168."), "{help}");
 }

@@ -1,10 +1,15 @@
 """Find every supported board and install the current firmware on those that
-need it (silent, in BOOTSEL, or on another ABI), through `just provision-<chip>`.
+need it (silent, in BOOTSEL, or on another ABI), through the justfile's
+private `_install-<chip>` recipes.
 
     just provision               # list, then provision the boards that need it
+    just provision 2             # only board 2 (its index in `just discover`)
     just provision --build       # build each chip's firmware first
     just provision --all         # every board, even ones already current
-    just provision --list        # only list
+
+A Linux board is given its mesh identity instead (enroll): that needs
+MW_ZENOH_ROUTER and, to sign through the admin server, MW_ADMIN_URL and
+MW_AUTH_ISSUER, each from the environment or from what `just remote` stored.
 """
 
 from __future__ import annotations
@@ -18,21 +23,14 @@ import subprocess
 import sys
 import tempfile
 import urllib.error
-import urllib.parse
 import urllib.request
 import uuid
 
 import boards as B
+import remote
 
 
-def row(b: B.Board) -> str:
-    i = b.info or {}
-    where = b.address or f"BOOTSEL {b.serial or b.usb_path}"
-    if b.info is None:
-        state = "BOOTSEL" if b.kind and b.kind.bootsel else f"silent ({(b.error or '')[:60]})"
-    else:
-        state = f"{i.get('firmware')} ABI {i.get('ABI')} payload {i.get('payload status')}"
-    return f"  {b.transport:<5} {where:<22} {b.chip or (b.kind.family if b.kind else '?'):<14} {state}"
+row = B.row
 
 
 NODE_ID = re.compile(r"[0-9a-f]{16}")
@@ -148,16 +146,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def admin_url_ok(admin: str) -> bool:
-    """`https://<host>`, or plain `http://` to localhost or 127.0.0.1 only;
-    never with userinfo (`user@`). Raises ValueError for a malformed URL."""
-    u = urllib.parse.urlsplit(admin)
-    _ = u.port  # raises ValueError for a bad port
-    if "@" in u.netloc or u.username is not None or u.password is not None or not u.hostname:
-        return False
-    if u.scheme == "https":
-        return True
-    return u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1")
+admin_url_ok = remote.url_ok
 
 
 def sign_by_admin(csr: str, cn: str, mw: B.Mwctl, admin: str) -> str:
@@ -185,9 +174,14 @@ def sign_by_admin(csr: str, cn: str, mw: B.Mwctl, admin: str) -> str:
         raise B.InstallError(
             "refusing to enrol through the admin server without a pinned mesh CA: "
             "set MW_PKI_CA (the CA certificate) or MW_MESH_CA_SHA256 (its SHA-256, DER)")
-    tok = subprocess.run([mw.exe, "auth", "token"], capture_output=True, text=True, timeout=60)
+    try:
+        remote.require("MW_AUTH_ISSUER")
+        env = remote.environ()  # MW_AUTH_ISSUER for mwctl, from the file when not exported
+    except remote.RemoteError as e:
+        raise B.InstallError(str(e)) from None
+    tok = subprocess.run([mw.exe, "auth", "token"], capture_output=True, text=True, timeout=60, env=env)
     if tok.returncode != 0:
-        raise B.InstallError(f"no sign-in ({tok.stderr.strip()}); run: {mw.exe} auth login")
+        raise B.InstallError(f"no sign-in ({tok.stderr.strip()}); run: just auth login")
     body = json.dumps({"cn": cn, "csr": csr, "request_id": str(uuid.uuid4())}).encode()
     opener = urllib.request.build_opener(_NoRedirect)
     for attempt in (1, 2):
@@ -233,7 +227,8 @@ def enroll(b: B.Board, mw: B.Mwctl, enroll_lan: bool = False) -> str:
     signs the CSR as kd240-<node id>, and the board takes back the chain and
     the router URL. The key never leaves the board (MESH.md).
 
-    Needs MW_ZENOH_ROUTER (the router's locator, e.g. tls/mesh.example:443).
+    Needs MW_ZENOH_ROUTER (the router's locator, e.g. tls/mesh.example:443;
+    like MW_ADMIN_URL and MW_AUTH_ISSUER, from the environment or `just remote`).
     With MW_ADMIN_URL set, the admin server signs (sign_by_admin: needs
     `mwctl auth login` against MW_AUTH_ISSUER first, and the mesh CA pinned
     by MW_PKI_CA or MW_MESH_CA_SHA256); otherwise the operator's token does
@@ -242,10 +237,11 @@ def enroll(b: B.Board, mw: B.Mwctl, enroll_lan: bool = False) -> str:
     (--enroll-lan); otherwise it is left without one, which the returned
     line says. Returns what was done; raises InstallError on failure.
     """
-    router = os.environ.get("MW_ZENOH_ROUTER", "")
-    admin = os.environ.get("MW_ADMIN_URL", "")
-    if not router:
-        raise B.NotInstalled("the mesh identity needs MW_ZENOH_ROUTER")
+    try:
+        router = remote.require("MW_ZENOH_ROUTER")
+        admin = remote.lookup("MW_ADMIN_URL")[0] or ""
+    except remote.RemoteError as e:
+        raise B.NotInstalled(f"no mesh identity: {e}") from None
     info = b.info or {}
     node = info.get("node", "")
     if not node:
@@ -271,15 +267,16 @@ def enroll(b: B.Board, mw: B.Mwctl, enroll_lan: bool = False) -> str:
     return f"enrolled as kd240-{node}; the node uses it after its next start"
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--build", action="store_true", help="just fw-build <chip> before installing")
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(prog="just provision", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("index", nargs="?", help="only this board: its index in `just discover`")
+    ap.add_argument("--build", action="store_true", help="just provision build <chip> before installing")
     ap.add_argument("--all", action="store_true", help="also boards already on this ABI")
-    ap.add_argument("--list", action="store_true", help="list only")
     ap.add_argument("--no-lan", action="store_true")
     ap.add_argument("--no-mdns", action="store_true", help="LAN without DNS-SD")
-    ap.add_argument("--scout-seconds", type=float, default=1.0,
-                    help="how long the LAN is listened to (Zenoh scouting and DNS-SD together)")
+    ap.add_argument("--scout-seconds", type=int, default=B.SCAN_SECONDS,
+                    help="how long the LAN is listened to, in whole seconds (Zenoh scouting and DNS-SD together)")
     ap.add_argument("--env-only", action="store_true",
                     help="only the boards MW_HIL_LAN names: no USB, no scouting, no DNS-SD "
                          "(a demo or a CI run that must not touch the boards on this machine's bench or LAN)")
@@ -287,30 +284,53 @@ def main() -> int:
     ap.add_argument("--enroll-lan", action="store_true",
                     help="also give mesh identities to Linux boards found on the LAN "
                          "(their node ids can be spoofed; by default only USB boards are enrolled)")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
+    if a.index is not None and not a.index.isdigit():
+        ap.error(f"{a.index!r} is not a board index (a number from `just discover`)")
+    if a.scout_seconds < 1:
+        ap.error("--scout-seconds must be positive")
+    return a
+
+
+def todo(boards: list[B.Board], index: str | None, every: bool) -> list[B.Board]:
+    """The boards to install on: the one `index` names (boards.select, whether
+    or not it needs it), else those that need firmware, or all with `every`."""
+    if index is not None:
+        return [B.select(boards, index)]
+    return [b for b in boards if every or B.needs_firmware(b)]
+
+
+def main(argv: list[str] | None = None) -> int:
+    a = parse_args(argv)
     sys.stdout.reconfigure(line_buffering=True)  # keep our lines in order with the recipes'
 
     mw = B.Mwctl(a.mwctl) if a.mwctl else B.build_mwctl()
-    boards = B.discover(
-        mw,
-        usb=not a.env_only,
-        lan=not a.no_lan,
-        mdns=not a.no_mdns,
-        scout_seconds=a.scout_seconds,
-        scout=not a.env_only,
-    )
+    kinds = tuple(k for k, on in (("usb", not a.env_only), ("lan", not a.no_lan)) if on)
+    try:
+        boards = B.discover(
+            mw,
+            kinds=kinds,
+            mdns=not a.no_mdns,
+            scout_seconds=a.scout_seconds,
+            scout=not a.env_only,
+        )
+    except ValueError as e:  # MW_HIL_LAN or a timeout variable
+        print(f"provision: {e}", file=sys.stderr)
+        return 1
     print(f"{len(boards)} board(s) found:")
-    for b in boards:
-        print(row(b))
-    if a.list:
-        return 0
-    todo = [b for b in boards if a.all or B.needs_firmware(b)]
-    if not todo:
+    for line in B.numbered(boards):
+        print(line)
+    try:
+        chosen = todo(boards, a.index, a.all)
+    except B.SelectError as e:
+        print(f"provision: {e}", file=sys.stderr)
+        return 1
+    if not chosen:
         print("nothing to provision")
         return 0
     failed = 0
     built: set[str] = set()
-    for b in todo:
+    for b in chosen:
         print(f"\n== provisioning {b.address or b.serial}")
         try:
             chip = B.chip_to_install(b)

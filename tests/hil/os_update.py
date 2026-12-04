@@ -3,7 +3,7 @@ A/B root (OS)"): the squashfs store is written into the inactive slot over
 Zenoh (the serial console would take about 70 hours for a gigabyte), committed
 with its root-signed `Os` cert, booted on trial, and confirmed once it runs.
 
-    just os-update <IMAGE> <CERT> <VERSION>
+    just provision os <IMAGE> <CERT> <VERSION>
 
 IMAGE is the store (`rootfs.squashfs`), CERT the `mw-release publish --kind os`
 output, VERSION the release's version (above the board's floor). The board must
@@ -21,9 +21,14 @@ import time
 
 import boards as B
 
+# One request to the board during the update, in milliseconds. The update's
+# own steps are real work, not discovery, so they keep the longer wait
+# whatever MW_NET_TIMEOUT_MS says.
+OS_TIMEOUT_MS = 1500
+
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(prog="just provision os", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("image")
     ap.add_argument("cert")
     ap.add_argument("version", type=int)
@@ -34,7 +39,7 @@ def main() -> int:
     mw = B.Mwctl(a.mwctl) if a.mwctl else B.build_mwctl()
     lan = [
         b
-        for b in B.discover(mw, usb=False)
+        for b in B.discover(mw, kinds=("lan",))
         if (b.chip or "").startswith("linux-") and b.transport in ("zenoh", "zenoh-listen")
     ]
     if not lan:
@@ -47,12 +52,12 @@ def main() -> int:
         return 1
     print(f"== root {a.image} v{a.version} to {b.id} ({b.address or b.node})")
 
-    r = mw.run(b, "os", "update", a.image, a.cert, "--version", str(a.version), timeout=3600)
+    r = mw.run(b, "os", "update", a.image, a.cert, "--version", str(a.version), timeout=3600, timeout_ms=OS_TIMEOUT_MS)
     print((r.stdout or r.stderr).strip())
     if r.returncode != 0:
         print("FAILED: os update", file=sys.stderr)
         return 1
-    r = mw.run(b, "os", "reboot", *sign)
+    r = mw.run(b, "os", "reboot", *sign, timeout_ms=OS_TIMEOUT_MS)
     if r.returncode != 0:
         print(f"FAILED: os reboot: {(r.stderr or r.stdout).strip()}", file=sys.stderr)
         return 1
@@ -61,7 +66,7 @@ def main() -> int:
     fields: dict[str, str] = {}
     while time.monotonic() < deadline:
         time.sleep(5)
-        r = mw.run(b, "os", "info", timeout=20)
+        r = mw.run(b, "os", "info", timeout=20, timeout_ms=OS_TIMEOUT_MS)
         if r.returncode == 0:
             fields = B.parse_fields(r.stdout)
             if fields.get("state") == "trial":
@@ -70,7 +75,7 @@ def main() -> int:
         print(f"FAILED: no trial came up: {fields or 'no answer'}", file=sys.stderr)
         return 1
 
-    r = mw.run(b, "os", "confirm", *sign, timeout=180)
+    r = mw.run(b, "os", "confirm", *sign, timeout=180, timeout_ms=OS_TIMEOUT_MS)
     print((r.stdout or r.stderr).strip())
     return 0 if r.returncode == 0 else 1
 

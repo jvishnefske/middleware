@@ -22,6 +22,17 @@ pkgs.testers.runNixOSTest {
 
   nodes.pi = { lib, ... }: {
     imports = [ piModule ];
+    # The test's site, built in so Envoy runs before any robot.env: a
+    # documentation address (RFC 5737) and names under .test, where
+    # nothing answers.
+    services.mw-robot.environmentDefaults = {
+      MW_SPIRE_SERVER_ADDRESS = "192.0.2.1";
+      MW_GATEWAY_ADDRESS = "192.0.2.1";
+      MW_GATEWAY_PORT = "30443";
+      MW_GATEWAY_SNI = "apps.example.test";
+      MW_ZENOH_GATEWAY_PORT = "30443";
+      MW_ZENOH_SNI = "zenohd.apps.example.test";
+    };
     # The test driver sets its own root password file.
     users.users.root.hashedPassword = lib.mkForce null;
     virtualisation.memorySize = 512;

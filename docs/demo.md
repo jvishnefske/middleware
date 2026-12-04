@@ -23,11 +23,11 @@ must be refused. The same command runs in CI (`.github/workflows/demo.yml`).
 ## Run it
 
 ```sh
-just demo           # everything, then tears down; exit status 0 = every check passed
-just demo-up        # or step by step, leaving things up to look at:
-just demo-provision
-just demo-verify
-just demo-down
+just demo            # everything, then tears down; exit status 0 = every check passed
+just demo up         # or step by step, leaving things up to look at:
+just demo provision
+just demo verify
+just demo down
 ```
 
 Needs `docker` (the hub, `eclipse/zenoh:1.10.1`), `softhsm2-util` and `openssl`
@@ -37,6 +37,11 @@ the boot takes minutes instead of seconds). The first run builds the VM, a Rust
 build: tens of minutes, then cached. Everything lives in `target/demo`
 (`DEMO_DIR` moves it); the ports are `DEMO_HUB_PORT`, `DEMO_NODE_PORT`,
 `DEMO_IDP_PORT` and `DEMO_ADMIN_PORT`. `DEMO_KEEP=1 just demo` leaves it up.
+
+The demo names its own servers in the environment of each command it runs
+(`MW_AUTH_ISSUER`, `MW_ADMIN_URL`, `MW_ZENOH_ROUTER`). The environment comes
+before `~/.config/mwctl/remote.env`, so servers stored with `just remote` do
+not change what the demo talks to.
 
 ## What happens
 

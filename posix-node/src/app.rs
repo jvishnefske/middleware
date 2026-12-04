@@ -152,7 +152,7 @@ async fn run(
     }
     if let Some(endpoint) = &listen {
         // A node that listens also answers multicast scouts, so `mwctl scout`
-        // (`just lan`) lists it; it never auto-connects to what it hears.
+        // (`just discover lan`) lists it; it never auto-connects to what it hears.
         zenoh_config = zenoh_config.listen(endpoint.clone()).answer_scouts();
     }
     let zenoh = zenoh_config

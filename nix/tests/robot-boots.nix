@@ -9,10 +9,12 @@
 #            certificate is in the lab.
 #   robot    nix/robot.nix exactly as the robot VM runs it.
 #
-# The script first checks the unprovisioned robot (Envoy and the robot app
-# up, spire-agent held back by its path condition), then provisions it the
-# way the README tells a user to (join token, SPIFFE bundle, robot.env in
-# /var/lib/mw-robot) and follows the identity end to end: attestation,
+# The script first checks the unprovisioned robot (the robot app up; Envoy
+# and spire-agent held back by their path conditions, since no server is
+# built in), then that a robot.env leaving a server setting out stops
+# Envoy and spire-agent with a line naming it, then provisions the robot
+# the way the README tells a user to (join token, SPIFFE bundle, robot.env
+# in /var/lib/mw-robot) and follows the identity end to end: attestation,
 # spiffe-helper's files, Envoy's loaded SVID, and an h2c request and a TCP
 # stream through Envoy that the gateway accepts only with that SVID.
 { pkgs, robotPackage }:
@@ -81,6 +83,8 @@ pkgs.testers.runNixOSTest {
       enable = true;
       package = robotPackage;
       name = "test";
+      # As the robot VM: no server built in, robot.env names them.
+      serverFromEnvFile = true;
     };
     environment.systemPackages = [ pkgs.curl pkgs.openssl ];
   };
@@ -88,14 +92,14 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     start_all()
 
-    with subtest("unprovisioned robot boots: envoy and the app up, agent held back"):
+    with subtest("unprovisioned robot boots: the app up, envoy and the agent held back, nothing failed"):
         robot.wait_for_unit("multi-user.target")
-        robot.wait_for_unit("mw-envoy.service")
-        robot.wait_until_succeeds("curl -sf http://127.0.0.1:15000/ready")
-        robot.wait_for_open_port(15001)
-        robot.wait_for_open_port(17447)
         robot.succeed("systemctl cat spire-agent.service spiffe-helper.service mw-robot.service")
         t.assertIn("ConditionResult=no", robot.succeed("systemctl show -p ConditionResult spire-agent.service"))
+        # No server is built in and there is no robot.env yet.
+        t.assertIn("ConditionResult=no", robot.succeed("systemctl show -p ConditionResult mw-envoy.service"))
+        t.assertNotIn("MW_GATEWAY", robot.succeed("systemctl show -p Environment mw-envoy.service"))
+        t.assertEqual("", robot.succeed("systemctl list-units --failed --no-legend --plain").strip())
         t.assertEqual("1000", robot.succeed("id -u robot").strip())
         t.assertIn("User=robot", robot.succeed("systemctl show -p User mw-robot.service"))
         # The robot app was started (the placeholder app may exit until the
@@ -124,15 +128,36 @@ pkgs.testers.runNixOSTest {
         gateway.wait_for_open_port(30443)
         gateway.wait_for_open_port(30444)
 
-    with subtest("provision the robot through /var/lib/mw-robot"):
+    with subtest("a robot.env that leaves a server setting out stops the unit, naming it"):
         robot.succeed(f"printf %s '{token}' > /var/lib/mw-robot/join-token")
         robot.succeed(f"cat > /var/lib/mw-robot/bundle.spiffe <<'EOF'\n{bundle}\nEOF")
         robot.succeed(
+            "printf '%s\\n' MW_GATEWAY_ADDRESS=gateway MW_GATEWAY_SNI=apps.${trustDomain} "
+            "MW_ZENOH_GATEWAY_PORT=30444 > /var/lib/mw-robot/robot.env"
+        )
+        robot.succeed("systemctl restart --no-block mw-envoy.service spire-agent.service")
+        for unit, missing in [("mw-envoy", ["MW_GATEWAY_PORT", "MW_ZENOH_SNI"]), ("spire-agent", ["MW_SPIRE_SERVER_ADDRESS"])]:
+            robot.wait_until_succeeds(f"systemctl is-failed {unit}.service")
+            log = robot.succeed(f"journalctl -u {unit}.service -o cat")
+            for var in missing:
+                t.assertIn(f"{unit}: {var} is not set: set it in /var/lib/mw-robot/robot.env", log)
+            show = robot.succeed(f"systemctl show -p ExecMainStatus,NRestarts {unit}.service")
+            t.assertIn("ExecMainStatus=78", show)
+            t.assertIn("NRestarts=0", show)
+        robot.fail("curl -sf http://127.0.0.1:15000/ready")
+
+    with subtest("provision the robot through /var/lib/mw-robot"):
+        robot.succeed(
             "printf '%s\\n' MW_SPIRE_SERVER_ADDRESS=gateway MW_GATEWAY_ADDRESS=gateway "
-            "MW_GATEWAY_SNI=apps.${trustDomain} MW_ZENOH_GATEWAY_PORT=30444 "
+            "MW_GATEWAY_PORT=30443 MW_GATEWAY_SNI=apps.${trustDomain} "
+            "MW_ZENOH_GATEWAY_PORT=30444 MW_ZENOH_SNI=zenohd.apps.${trustDomain} "
             "> /var/lib/mw-robot/robot.env"
         )
         robot.succeed("systemctl restart mw-envoy.service spire-agent.service")
+        robot.wait_for_unit("mw-envoy.service")
+        robot.wait_until_succeeds("curl -sf http://127.0.0.1:15000/ready")
+        robot.wait_for_open_port(15001)
+        robot.wait_for_open_port(17447)
 
     with subtest("attestation: agent healthy, SVID for unix:uid:1000 on disk"):
         robot.wait_for_unit("spire-agent.service")

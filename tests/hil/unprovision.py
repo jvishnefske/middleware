@@ -1,11 +1,11 @@
 """Unprovision one board: remove its pinned key (the trust record).
 
-    just unprovision                 # list the boards with index numbers
-    just unprovision 2               # the board with index 2
-    just unprovision /dev/ttyACM0    # or by name: tty, host, USB serial, node, chip
+    just provision erase                 # list the boards with index numbers
+    just provision erase 2               # the board with index 2
+    just provision erase /dev/ttyACM0    # or by name: tty, host, USB serial, node, chip
 
 A target is required: with none, the boards are listed with their index
-numbers and nothing else happens. A name or index that matches no board, or
+numbers (the ones `just discover` prints) and nothing else happens. A name or index that matches no board, or
 more than one, is an error. The erase itself is per chip (the trust record
 sits at a different flash address on each); it is refused for every chip
 until that path is written and approved.
@@ -20,47 +20,10 @@ import sys
 import time
 
 import boards as B
-import provision
 
 
 class UnprovisionError(Exception):
     pass
-
-
-def numbered(boards: list[B.Board]) -> list[str]:
-    """One line per board, its index (1-based) first."""
-    return [f"{i:>3}  {provision.row(b).strip()}" for i, b in enumerate(boards, 1)]
-
-
-def select(boards: list[B.Board], target: str) -> B.Board:
-    """The board `target` names: a 1-based index, or a name matching the
-    board's tty or host, USB serial, LAN node, chip or id (case-insensitive).
-    Raises UnprovisionError for no match or an ambiguous name."""
-    if target.isdigit():
-        i = int(target)
-        if not 1 <= i <= len(boards):
-            raise UnprovisionError(f"no board with index {i} (there are {len(boards)})")
-        return boards[i - 1]
-    t = target.lower()
-    hits = [
-        b
-        for b in boards
-        if t in {
-            (b.address or "").lower(),
-            (b.serial or "").lower(),
-            (b.node or "").lower(),
-            (b.chip or "").lower(),
-            b.id.lower(),
-        }
-    ]
-    if not hits:
-        raise UnprovisionError(f"no board named {target!r}; list them with: just unprovision")
-    if len(hits) > 1:
-        raise UnprovisionError(
-            f"{target!r} names {len(hits)} boards; use the index instead: "
-            + ", ".join(str(boards.index(b) + 1) for b in hits)
-        )
-    return hits[0]
 
 
 #: The RT1050's trust record: two 256 KiB HyperFlash blocks at 0xC0000
@@ -136,24 +99,28 @@ def unpin(board: B.Board, mw=None) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(prog="just provision erase", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("target", nargs="?", help="board index (from the list) or name")
     ap.add_argument("--no-lan", action="store_true")
     a = ap.parse_args(argv)
     sys.stdout.reconfigure(line_buffering=True)
     mw = B.build_mwctl()
-    boards = B.discover(mw, lan=not a.no_lan)
+    try:
+        boards = B.discover(mw, kinds=("usb",) if a.no_lan else B.KINDS)
+    except ValueError as e:  # MW_HIL_LAN or a timeout variable
+        print(f"provision erase: {e}", file=sys.stderr)
+        return 1
     if a.target is None:
-        print(f"{len(boards)} board(s) found; pick one: just unprovision <index|name>")
-        for line in numbered(boards):
+        print(f"{len(boards)} board(s) found; pick one: just provision erase <index|name>")
+        for line in B.numbered(boards):
             print(line)
         return 2
     try:
-        board = select(boards, a.target)
+        board = B.select(boards, a.target)
         print(f"unprovisioning {board.id} ({board.address or board.serial})")
         unpin(board, mw)
-    except UnprovisionError as e:
-        print(f"unprovision: {e}", file=sys.stderr)
+    except (UnprovisionError, B.SelectError) as e:
+        print(f"provision erase: {e}", file=sys.stderr)
         return 1
     return 0
 

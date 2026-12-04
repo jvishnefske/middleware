@@ -43,7 +43,8 @@ USAGE:
     mwctl --port <PATH> [--baud <N>] [--timeout <MS>] <COMMAND>
     mwctl --port <BRIDGE> --espnow <MAC> <COMMAND>    (over the air, see below)
     mwctl --udp <HOST[:PORT]> [--timeout <MS>] <COMMAND>   (over UDP, see below)
-    mwctl --zenoh <ENDPOINT> | --zenoh-listen <ENDPOINT> --node <ID> <COMMAND>  (network)
+    mwctl --zenoh <ENDPOINT> | --zenoh-listen <ENDPOINT> --node <ID> [--timeout <MS>] <COMMAND>
+                                                    (network, see below)
     mwctl scout [--seconds <N>]                     (Zenoh nodes on the LAN, see below)
     mwctl [--port <PATH>] wire <STATEMENT>... | --json <FILE>   (signal wiring, see below)
     mwctl --port <PATH> probe [--usb <VID:PID>]     (ready to flash or to update?)
@@ -233,8 +234,19 @@ COMMANDS:
 OPTIONS:
     --port <PATH>      Serial port to open, e.g. /dev/ttyUSB0 (required; never scanned)
     --baud <N>         Baud rate [default: 115200]
-    --timeout <MS>     Per-attempt response timeout [default: 1000]; each request is
-                       retried once on timeout, sys/loader/begin waits at least 5000 ms
+    --timeout <MS>     Per-attempt response timeout [default: 300 on a serial port and
+                       over UDP, 2000 over Zenoh]; on a serial port and over UDP each
+                       request is retried once on timeout. A request the device
+                       answers only after some work waits at least its floor, however
+                       short MS is: 1000 ms for payload start and bind, a net set, fw
+                       chunk, abort and reboot and a peer's info, manifest or board;
+                       5000 ms (8000 over Zenoh) for upload begin and commit, trust
+                       claim, fw begin and confirm; 15000 ms (8000 over Zenoh) for fw
+                       commit; 8000 ms for every os request but os info. Over Zenoh
+                       the first sys/info is asked again until the board answers, for
+                       5 s; MS does not shorten that wait (the board may still be
+                       connecting) and lengthens it only when MS is more than 5000.
+                       Not with --espnow, which has its own timing (below)
     --espnow <MAC>     Talk to the device with this Wi-Fi MAC over ESP-NOW, through the
                        USB-ESP-NOW bridge (tools/espnow-bridge) on --port [baud default
                        460800]. Requests go unicast with retransmission (300 ms per
@@ -303,12 +315,17 @@ pub struct ZenohTarget {
     /// `--zenoh-tls-dir`: the directory with `ca`, `cert` and `key` (PEM) for
     /// mutual TLS to a `tls/` router (`mwctl::zlink::tls_from_dir`).
     pub tls_dir: Option<std::path::PathBuf>,
+    /// `--timeout`, when given: the per-query timeout of ordinary keys
+    /// (`mwctl::zlink::query_timeout`); `None` uses Zenoh's own default,
+    /// not [`DEFAULT_TIMEOUT`].
+    pub timeout: Option<Duration>,
 }
 
 /// Default baud rate of the base firmware's console UART.
 pub const DEFAULT_BAUD: u32 = 115_200;
-/// Default per-attempt timeout.
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_millis(1000);
+/// Default per-attempt timeout on a serial port and over UDP. Requests
+/// that take longer have floors ([`crate::link::Timeouts::for_key`]).
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_millis(300);
 
 /// Where a signing key lives.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -811,7 +828,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
     let mut baud = None;
     let mut espnow = None;
     let mut udp = None;
-    let mut timeout = DEFAULT_TIMEOUT;
+    let mut timeout_given: Option<Duration> = None;
     let mut positional: Vec<String> = Vec::new();
     let mut start = false;
     let mut corrupt_chunk = None;
@@ -850,7 +867,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
                         .ok_or_else(|| format!("--espnow: '{v}' is not a MAC"))?,
                 );
             }
-            "--timeout" => timeout = Duration::from_millis(number("--timeout", args.next())?),
+            "--timeout" => {
+                timeout_given = Some(Duration::from_millis(number("--timeout", args.next())?));
+            }
             "--start" => start = true,
             "--corrupt-chunk" => corrupt_chunk = Some(number("--corrupt-chunk", args.next())?),
             "--seconds" => seconds = Some(number("--seconds", args.next())?),
@@ -951,9 +970,10 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
     if baud == 0 {
         return Err("--baud must be positive".into());
     }
-    if timeout.is_zero() {
+    if timeout_given.is_some_and(|t| t.is_zero()) {
         return Err("--timeout must be positive".into());
     }
+    let timeout = timeout_given.unwrap_or(DEFAULT_TIMEOUT);
     if zroutes > 1 {
         return Err("give one of --zenoh <ENDPOINT> or --zenoh-listen <ENDPOINT>".into());
     }
@@ -966,6 +986,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
             node,
             target: ztarget,
             tls_dir: ztls_dir,
+            timeout: timeout_given,
         }),
         (Some(_), None) => {
             return Err("--zenoh needs --node <ID> (the board's node id, from `info`)".into());
@@ -1385,6 +1406,8 @@ mod tests {
     #[test]
     fn h4_scout_needs_no_link_and_takes_only_seconds() {
         assert_eq!(p("scout"), Ok(Parsed::Scout { seconds: 1 }));
+        assert_eq!(crate::scout::DEFAULT_SECONDS, 1);
+        assert!(HELP.contains("scouting for N s\n                               [default 1]"));
         assert_eq!(p("scout --seconds 10"), Ok(Parsed::Scout { seconds: 10 }));
         assert_eq!(p("--seconds 1 scout"), Ok(Parsed::Scout { seconds: 1 }));
         assert!(p("scout --seconds 0").unwrap_err().contains("positive"));
@@ -1693,6 +1716,47 @@ mod tests {
             Duration::from_millis(250)
         );
         assert_eq!(p("info --help"), Ok(Parsed::Help));
+    }
+
+    #[test]
+    fn the_default_timeout_is_300_ms_on_a_port_and_over_udp() {
+        assert_eq!(DEFAULT_TIMEOUT, Duration::from_millis(300));
+        assert_eq!(run("--port p info").timeout, DEFAULT_TIMEOUT);
+        assert_eq!(run("--udp 10.0.0.9 info").timeout, DEFAULT_TIMEOUT);
+        assert_eq!(
+            run("--udp 10.0.0.9 --timeout 40 info").timeout,
+            Duration::from_millis(40)
+        );
+        assert!(
+            p("--port p --timeout 0 info")
+                .unwrap_err()
+                .contains("positive")
+        );
+        assert!(HELP.contains("[default: 300 on a serial port and"));
+        assert!(!HELP.contains("[default: 1000]"));
+    }
+
+    #[test]
+    fn timeout_is_kept_for_a_zenoh_route_only_when_given() {
+        let z = |line: &str| run(line).zenoh.unwrap();
+        // Not given: Zenoh's own default applies, not the serial 300 ms.
+        assert_eq!(
+            z("--zenoh tcp/10.0.0.1:7447 --node 310441d265f82484 info").timeout,
+            None
+        );
+        assert_eq!(
+            z("--zenoh tcp/10.0.0.1:7447 --node 310441d265f82484 --timeout 750 info").timeout,
+            Some(Duration::from_millis(750))
+        );
+        assert_eq!(
+            z("--timeout 9000 --zenoh-listen tcp/0.0.0.0:7447 --node 310441d265f82484 fw info")
+                .timeout,
+            Some(Duration::from_millis(9000))
+        );
+        let zero = p("--zenoh tcp/10.0.0.1:7447 --node 310441d265f82484 --timeout 0 info");
+        assert!(zero.unwrap_err().contains("positive"));
+        assert!(HELP.contains("2000 over Zenoh"));
+        assert!(HELP.contains("MS does not shorten that wait"));
     }
 
     #[test]

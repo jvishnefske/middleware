@@ -397,6 +397,7 @@ mod tests {
         // dropped reply as an immediate read timeout anyway.
         let t = Timeouts {
             request: Duration::from_millis(50),
+            settle: Duration::from_millis(50),
             begin: Duration::from_millis(50),
             retries: 1,
         };

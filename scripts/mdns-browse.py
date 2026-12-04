@@ -5,7 +5,7 @@ Lists the middleware nodes announcing themselves on the local link: each
 instance of a service type (default `_mw-node._tcp`, the type posix-node
 announces), its host, port and addresses. Standard library only.
 
-    python3 scripts/mdns-browse.py                 # 3 s, _mw-node._tcp
+    python3 scripts/mdns-browse.py                 # 1 s, _mw-node._tcp
     python3 scripts/mdns-browse.py --seconds 5 --type _mw-node._tcp
     python3 scripts/mdns-browse.py --json          # one JSON list, for scripts
 
@@ -163,7 +163,7 @@ def _query_messages(service: str, seconds: float, q: bytes | None = None) -> lis
     return msgs
 
 
-def browse(seconds: float = 3.0, service_type: str = "_mw-node._tcp") -> list[Service]:
+def browse(seconds: float = 1.0, service_type: str = "_mw-node._tcp") -> list[Service]:
     """The instances of `service_type` that answer within `seconds`.
 
     Raises OSError when the multicast socket cannot be set up (no network).
@@ -186,7 +186,7 @@ def browse(seconds: float = 3.0, service_type: str = "_mw-node._tcp") -> list[Se
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--seconds", type=float, default=3.0)
+    ap.add_argument("--seconds", type=float, default=1.0)
     ap.add_argument("--type", default="_mw-node._tcp", help="DNS-SD service type")
     ap.add_argument("--json", action="store_true", help="print a JSON list instead of the table")
     a = ap.parse_args(argv)

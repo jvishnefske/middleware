@@ -149,8 +149,11 @@ pub enum PlanError {
     EmptyRobotDir,
     /// `--replicas 0` (use `mw down`).
     ZeroReplicas,
-    /// `MW_LAB_NODES` is empty.
+    /// `MW_LAB_NODES` is unset or names no node; there is no default.
     NoNodes,
+    /// The named gateway host name variable (`MW_GATEWAY_SNI` or
+    /// `MW_ZENOH_SNI`) is unset; there is no default.
+    NoSni(&'static str),
 }
 
 impl fmt::Display for PlanError {
@@ -182,7 +185,19 @@ impl fmt::Display for PlanError {
             PlanError::InvalidHost(h) => write!(f, "'{h}' is not a host name or address"),
             PlanError::EmptyRobotDir => f.write_str("--robot-dir is empty"),
             PlanError::ZeroReplicas => f.write_str("--replicas must be at least 1 (use mw down)"),
-            PlanError::NoNodes => f.write_str("MW_LAB_NODES names no node"),
+            PlanError::NoNodes => f.write_str(
+                "MW_LAB_NODES is not set: set it to the comma-separated node addresses, server first",
+            ),
+            PlanError::NoSni(var) => write!(
+                f,
+                "{var} is not set: set it to the host name the mesh gateway serves {} under \
+                 (the TLS server name the robot's Envoy sends)",
+                if *var == "MW_ZENOH_SNI" {
+                    "the Zenoh router"
+                } else {
+                    "robots' h2c"
+                }
+            ),
         }
     }
 }
@@ -489,8 +504,8 @@ pub enum Step {
         name: Name,
         /// Directory.
         dir: PathBuf,
-        /// Address of a lab node (SPIRE server and mesh gateway).
-        node_address: String,
+        /// The servers the robot is told about.
+        site: robot::Site,
     },
 }
 
@@ -881,6 +896,20 @@ fn nodes(env: &Env) -> Result<Vec<Node>, PlanError> {
         .collect()
 }
 
+/// A gateway host name for `robot.env`, from the variable `var`: a DNS
+/// name, so nothing in it can start another line or option.
+fn sni(var: &'static str, value: Option<&String>) -> Result<String, PlanError> {
+    let v = value.ok_or(PlanError::NoSni(var))?;
+    let ok = v.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'));
+    if ok {
+        Ok(v.clone())
+    } else {
+        Err(PlanError::InvalidHost(v.clone()))
+    }
+}
+
 /// Plans `cmd` in `env` (module docs).
 pub fn plan(cmd: &Command, env: &Env) -> Result<Vec<Step>, PlanError> {
     match cmd {
@@ -1145,6 +1174,11 @@ pub fn plan(cmd: &Command, env: &Env) -> Result<Vec<Step>, PlanError> {
                 .first()
                 .map(|n| n.host.clone())
                 .ok_or(PlanError::NoNodes)?;
+            let site = robot::Site {
+                node_address,
+                gateway_sni: sni("MW_GATEWAY_SNI", env.gateway_sni.as_ref())?,
+                zenoh_sni: sni("MW_ZENOH_SNI", env.zenoh_sni.as_ref())?,
+            };
             let host = match target {
                 RobotTarget::Host(h) => Some(Node::parse(&env.ssh_user, h)?),
                 _ => None,
@@ -1164,7 +1198,7 @@ pub fn plan(cmd: &Command, env: &Env) -> Result<Vec<Step>, PlanError> {
             steps.push(Step::WriteEnrollment {
                 name,
                 dir: dir.clone(),
-                node_address,
+                site,
             });
             if let Some(node) = host {
                 steps.push(Step::SshRun {
@@ -1197,10 +1231,73 @@ mod tests {
             lab_dir: PathBuf::from("/lab"),
             nodes: vec!["192.168.66.11".into(), "192.168.66.12".into()],
             kubeconfig: Kubeconfig::Cached(PathBuf::from("/repo/target/mw/lab.yaml")),
+            gateway_sni: Some("apps.example.test".into()),
+            zenoh_sni: Some("zenohd.apps.example.test".into()),
             tempo_url: None,
             tag: "latest".into(),
             ssh_user: "root".into(),
             now_unix: 10_000,
+        }
+    }
+
+    /// An environment that names no server.
+    fn bare() -> Env {
+        Env {
+            nodes: Vec::new(),
+            gateway_sni: None,
+            zenoh_sni: None,
+            ..env()
+        }
+    }
+
+    #[test]
+    fn no_server_is_built_in() {
+        // The commands that reach a node say which variable is missing
+        // and what it holds.
+        for args in [&["load", "a"][..], &["robot", "enroll", "r1"][..]] {
+            let e = plan(&cmd(args), &bare()).unwrap_err();
+            assert_eq!(e, PlanError::NoNodes, "{args:?}");
+        }
+        assert_eq!(
+            PlanError::NoNodes.to_string(),
+            "MW_LAB_NODES is not set: set it to the comma-separated node addresses, server first"
+        );
+        // `robot enroll` also writes the two gateway host names.
+        let mut e = bare();
+        e.nodes = vec!["10.0.0.1".into()];
+        let err = plan(&cmd(&["robot", "enroll", "r1"]), &e).unwrap_err();
+        assert_eq!(err, PlanError::NoSni("MW_GATEWAY_SNI"));
+        assert_eq!(
+            err.to_string(),
+            "MW_GATEWAY_SNI is not set: set it to the host name the mesh gateway serves robots' h2c under (the TLS server name the robot's Envoy sends)"
+        );
+        e.gateway_sni = Some("apps.example.test".into());
+        let err = plan(&cmd(&["robot", "enroll", "r1"]), &e).unwrap_err();
+        assert_eq!(err, PlanError::NoSni("MW_ZENOH_SNI"));
+        assert_eq!(
+            err.to_string(),
+            "MW_ZENOH_SNI is not set: set it to the host name the mesh gateway serves the Zenoh router under (the TLS server name the robot's Envoy sends)"
+        );
+        // A name that is not a host name never reaches robot.env.
+        for bad in ["a b", "-x", "a\nMW_X=1", "a/b", ".a", ""] {
+            e.zenoh_sni = Some(bad.into());
+            assert_eq!(
+                plan(&cmd(&["robot", "enroll", "r1"]), &e),
+                Err(PlanError::InvalidHost(bad.into())),
+                "{bad:?}"
+            );
+        }
+        // Every other command plans without any of them.
+        for args in [
+            &["build", "a"][..],
+            &["apply", "a"][..],
+            &["zenoh", "apply", "a"][..],
+            &["status"][..],
+            &["logs", "a"][..],
+            &["down", "a"][..],
+            &["trace", "req-1"][..],
+        ] {
+            assert!(plan(&cmd(args), &bare()).is_ok(), "{args:?}");
         }
     }
 
@@ -1480,7 +1577,11 @@ mod tests {
             Step::WriteEnrollment {
                 name: Name::parse("robot", "r1").unwrap(),
                 dir: PathBuf::from("/repo/target/mw/robot/r1"),
-                node_address: "192.168.66.11".into(),
+                site: robot::Site {
+                    node_address: "192.168.66.11".into(),
+                    gateway_sni: "apps.example.test".into(),
+                    zenoh_sni: "zenohd.apps.example.test".into(),
+                },
             }
         );
         assert_eq!(steps.len(), 2);

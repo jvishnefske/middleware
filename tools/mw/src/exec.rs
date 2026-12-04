@@ -280,12 +280,12 @@ fn http_get(url: &str, render: &Render) -> Result<(), Cause> {
 fn write_enrollment(
     name: &Name,
     dir: &Path,
-    node_address: &str,
+    site: &robot::Site,
     state: &mut State,
 ) -> Result<(), Cause> {
     let out = state.join_output.take().ok_or(Cause::NoJoinOutput)?;
     let join = robot::parse_join(&out).map_err(Cause::Join)?;
-    let files = robot::files(name, &join, node_address).map_err(Cause::Join)?;
+    let files = robot::files(name, &join, site).map_err(Cause::Join)?;
     std::fs::create_dir_all(dir).map_err(io(dir))?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(io(dir))?;
     for f in files {
@@ -341,11 +341,7 @@ fn run_step(step: &Step, state: &mut State) -> Result<(), Cause> {
             state.join_output = Some(String::from_utf8_lossy(&out).into_owned());
             Ok(())
         }
-        Step::WriteEnrollment {
-            name,
-            dir,
-            node_address,
-        } => write_enrollment(name, dir, node_address, state),
+        Step::WriteEnrollment { name, dir, site } => write_enrollment(name, dir, site, state),
     }
 }
 

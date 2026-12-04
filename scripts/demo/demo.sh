@@ -3,7 +3,8 @@
 # OAuth login, and a QEMU client that is provisioned over the network and then
 # talks to the hub with its own certificate.
 #
-#   scripts/demo/demo.sh [all|up|provision|verify|down|status]      (just demo)
+#   scripts/demo/demo.sh [all|up|provision|verify|down|status]
+#   just demo [all|up|provision|verify|down]      (the same steps; no argument = all)
 #
 #   root of trust  scripts/zenoh-pki.sh: the CA key is made on a SoftHSM token
 #                  and never leaves it; mw-pki signs through the token

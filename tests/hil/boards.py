@@ -19,7 +19,7 @@ Supported boards and how each is recognised:
   1366:0105     J-Link OpenSDA VCOM       MIMXRT1050-EVKB       mwctl fw update (A/B)
   1fc9:0094     middleware imxrt-base     MIMXRT1050-EVKB USB   mwctl fw update (A/B)
   0403:6011     "KD Carrier Card", if 01  Kria KD240 console    (linux-aarch64: deployed by
-                                          (ttyPS1, FT4232H ch B)  `just os-update`, not installed)
+                                          (ttyPS1, FT4232H ch B)  `just provision os`, not installed)
 
   0403:6011 is also the Colorlight 5A-75B's FT4232H MiniModule (product
   "FT4232H MiniModule"): only the KD240 carrier's interface 01 matches, by
@@ -36,15 +36,33 @@ Supported boards and how each is recognised:
 Never probed: FT2232/FT4232 other than the KD240 console (JTAG adapters such
 as the Colorlight's MiniModule), other CMSIS-DAP probes such as the micro:bit,
 and anything not in the table.
+
+Every command that takes a board by number (`just discover`, `just provision
+[index]`, `just provision erase <index>`, `just push lan <file> [index]`)
+lists the boards with `discover` and `numbered` below and picks with
+`select`, so a board has one index: USB boards first, in tty order, then the
+LAN boards by node id.
+
+Waits (each a default; the environment overrides it):
+  SCAN_SECONDS             1 s     the LAN scan window (Zenoh scouting, DNS-SD)
+  MW_USB_TIMEOUT_MS        300 ms  one request over a serial port (mwctl --timeout)
+  MW_NET_TIMEOUT_MS        300 ms  one request over UDP or Zenoh (mwctl --timeout)
+  MW_HIL_KD240_WAIT_S      0 s     how long discovery waits for a KD240 that is
+                                   still booting (0: one 300 ms probe)
+  MW_HIL_BOOTSEL_WAIT_S    30 s    a person holding BOOTSEL (justfile, _install-rp2350)
+The waits for a board to come back after an install or an erase are not
+discovery and stay long (reattach, unprovision.SETTLE_SECONDS, os_update).
 """
 
 from __future__ import annotations
 
 import dataclasses
 import importlib.util
+import math
 import os
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 from types import ModuleType
@@ -92,12 +110,42 @@ USB_KINDS: dict[tuple[int, int], UsbKind] = {
     (0x0D28, 0x0204): UsbKind("microbit-daplink", frozenset({"nrf52833"})),
 }
 
+# The LAN scan window in seconds (Zenoh scouting and DNS-SD listen together).
+SCAN_SECONDS = 1
+# One request's timeout in milliseconds, unless the environment says otherwise.
+TIMEOUT_MS = 300
+
+
+def env_number(name: str, default: int, least: int = 1) -> int:
+    """The whole number in environment variable `name`, else `default`.
+    Raises ValueError, naming the variable, for anything else."""
+    text = os.environ.get(name, "").strip()
+    if not text:
+        return default
+    if not text.isdigit() or int(text) < least:
+        raise ValueError(f"{name}={text!r}: expected a whole number, {least} or more")
+    return int(text)
+
+
+def usb_timeout_ms(default: int = TIMEOUT_MS) -> int:
+    """MW_USB_TIMEOUT_MS: one request over a serial port."""
+    return env_number("MW_USB_TIMEOUT_MS", default)
+
+
+def net_timeout_ms(default: int = TIMEOUT_MS) -> int:
+    """MW_NET_TIMEOUT_MS: one request over UDP or Zenoh."""
+    return env_number("MW_NET_TIMEOUT_MS", default)
+
+
+def kd240_wait_s() -> int:
+    """MW_HIL_KD240_WAIT_S: how long the KD240 console probe waits for the
+    board's Linux posix-node to answer (a cold boot takes about 45 s). The
+    default is no wait: one probe, like every other board."""
+    return env_number("MW_HIL_KD240_WAIT_S", 0, least=0)
+
+
 # VID:PID entries that also need the product and interface (0403:6011 is
 # the Colorlight's FT4232H too). Checked before USB_KINDS.
-# How long the KD240 console probe waits for its Linux posix-node to answer
-# (a cold boot of the board takes about this long).
-KD240_CONSOLE_WAIT_S = 45
-
 USB_KINDS_MATCHED: list[tuple[int, int, UsbKind]] = [
     (0x0403, 0x6011, UsbKind("kd240-console", frozenset({"linux-aarch64"}),
                              product="KD Carrier Card", interface=1)),
@@ -331,43 +379,83 @@ def parse_fields(text: str) -> dict[str, str]:
     return out
 
 
-@dataclasses.dataclass
+class ScoutError(Exception):
+    """`mwctl scout` failed: its exit status and what it wrote to stderr."""
+
+
+# One mwctl for every recipe and HIL script, so nothing relinks between
+# them: zenoh (scout, --zenoh, a TLS router with --zenoh-tls-dir) and auth
+# (`mwctl auth`, the bearer token for the admin server). DNS-SD is not mwctl's:
+# scripts/mdns-browse.py does it.
+MWCTL_FEATURES = "zenoh,auth"
+
+
 class Mwctl:
-    exe: str
-    timeout_ms: int = 1500
+    """The mwctl binary. Without `exe` it is built (build_mwctl) when first
+    used, so a command that finds nothing to ask builds nothing."""
+
+    def __init__(self, exe: str | None = None, timeout_ms: int = TIMEOUT_MS):
+        self._exe = exe
+        self.timeout_ms = timeout_ms
+
+    @property
+    def exe(self) -> str:
+        if self._exe is None:
+            subprocess.run(
+                ["cargo", "build", "--quiet", "--release", "-p", "mwctl", "--features", MWCTL_FEATURES],
+                cwd=REPO, check=True,
+            )
+            self._exe = str(REPO / "target/release/mwctl")
+        return self._exe
+
+    def timeout_for(self, board: Board) -> int | None:
+        """--timeout for this board's route in milliseconds: MW_USB_TIMEOUT_MS
+        on a serial port, MW_NET_TIMEOUT_MS over UDP or Zenoh, else
+        `timeout_ms`. None over zenoh-listen, where the board connects to us."""
+        if board.transport == "zenoh-listen":
+            return None
+        if board.transport == "usb":
+            return usb_timeout_ms(self.timeout_ms)
+        return net_timeout_ms(self.timeout_ms)
 
     def run(self, board: Board, *args: str, timeout: float = 60, timeout_ms: int | None = None) -> subprocess.CompletedProcess:
         cmd = [self.exe, *board.link]
-        if board.transport != "zenoh-listen":
-            cmd += ["--timeout", str(timeout_ms or self.timeout_ms)]
+        ms = self.timeout_for(board)
+        if ms is not None:
+            cmd += ["--timeout", str(timeout_ms or ms)]
         cmd += list(args)
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
     def info(self, board: Board) -> dict[str, str]:
+        r = self.run(board, "info", timeout=30)
         # A Linux console answers only if a posix-node serves it, and a board
-        # that is still booting (or stuck in U-Boot) does not: a short probe,
-        # retried until a deadline, so a slow Linux boot is waited for without
-        # lengthening the probe for every other board.
-        if board.kind is None or board.kind.family != "kd240-console":
-            r = self.run(board, "info", timeout=30)
-        else:
-            deadline = time.monotonic() + KD240_CONSOLE_WAIT_S
-            while True:
-                r = self.run(board, "info", timeout=30, timeout_ms=300)
-                if r.returncode == 0 or time.monotonic() >= deadline:
-                    break
+        # that is still booting (or stuck in U-Boot) does not. With
+        # MW_HIL_KD240_WAIT_S the probe is retried until that deadline, so a
+        # slow Linux boot is waited for without lengthening any other probe.
+        if r.returncode != 0 and board.kind is not None and board.kind.family == "kd240-console":
+            deadline = time.monotonic() + kd240_wait_s()
+            while r.returncode != 0 and time.monotonic() < deadline:
                 time.sleep(1)
+                r = self.run(board, "info", timeout=30)
         if r.returncode != 0:
             raise RuntimeError((r.stderr or r.stdout).strip())
         return parse_fields(r.stdout)
 
-    def scout(self, seconds: int) -> list[Board]:
+    def scout(self, seconds: float = SCAN_SECONDS) -> list[Board]:
+        """The boards `mwctl scout` lists. `mwctl scout --seconds` takes a whole
+        number: a fraction is rounded up. Raises ScoutError when mwctl fails."""
+        whole = math.ceil(float(seconds))
+        if whole < 1:
+            raise ValueError(f"scout seconds must be positive, not {seconds}")
         r = subprocess.run(
-            [self.exe, "scout", "--seconds", str(seconds)],
+            [self.exe, "scout", "--seconds", str(whole)],
             capture_output=True,
             text=True,
-            timeout=seconds + 60,
+            timeout=whole + 60,
         )
+        if r.returncode != 0:
+            why = (r.stderr or r.stdout).strip() or "no output"
+            raise ScoutError(f"mwctl scout failed (exit {r.returncode}): {why}")
         return parse_scout(r.stdout)
 
 
@@ -431,8 +519,8 @@ def hil_payload(message: str = "hil: started") -> bytes:
 
 # ---------------------------------------------------------------- install
 #
-# The install steps themselves are justfile recipes (`just provision-<chip>`),
-# so a person provisions a board with the same commands the tests run.
+# The install steps themselves are private justfile recipes (`_install-<chip>`),
+# reached through `just provision` and the tests alike.
 
 
 class InstallError(Exception):
@@ -441,7 +529,7 @@ class InstallError(Exception):
 
 class NotInstalled(Exception):
     """A board this tool finds but does not install: a Linux host, deployed
-    with `just os-update` (design.md, Linux A/B root)."""
+    with `just provision os` (design.md, Linux A/B root)."""
 
 
 def esp_chip_of(port: str) -> str | None:
@@ -466,23 +554,23 @@ def chip_to_install(board: Board) -> str | None:
 
 
 def install_command(board: Board, chip: str) -> list[str] | None:
-    """`just provision-<chip> ...` for this board, or None (not installable here)."""
+    """`just _install-<chip> ...` for this board, or None (not installable here)."""
     port, ser = board.address, board.serial or ""
     if chip.startswith("linux-"):
-        return None  # the Linux root is updated by `just os-update`
+        return None  # the Linux root is updated by `just provision os`
     if chip in ("esp32", "esp32s3", "esp32c3"):
-        return ["just", "provision-esp", chip, port]
+        return ["just", "_install-esp", chip, port]
     if chip == "esp8266":
-        return ["just", "provision-esp8266", port]
+        return ["just", "_install-esp8266", port]
     if chip == "rp2040":
-        return ["just", "provision-rp2040", ser]
+        return ["just", "_install-rp2040", ser]
     if chip == "rp2350":
-        return ["just", "provision-rp2350", port or "-", ser]
+        return ["just", "_install-rp2350", port or "-", ser]
     if chip in ("rt1050", "imxrt1052"):
-        return ["just", "provision-rt1050", port]
+        return ["just", "_install-rt1050", port]
     if chip == "nrf52833":
         # The probe's serial (the board's identity) selects the micro:bit.
-        return ["just", "provision-nrf52", ser]
+        return ["just", "_install-nrf52", ser]
     if chip == "stm32g0b1":
         # The EBB42 is installed over an SWD probe or its ROM's USB DFU
         # (BOOT held at reset); neither is named by the board's own USB id.
@@ -515,14 +603,14 @@ def install(b: Board, mw: Mwctl, build: bool) -> str:
     if chip is None:
         raise InstallError(f"cannot tell which firmware {b.address or b.usb_path} needs: {b.error}")
     if chip.startswith("linux-"):
-        raise NotInstalled(f"{chip}: deploy with `just os-update` (the Linux root is an A/B update)")
+        raise NotInstalled(f"{chip}: deploy with `just provision os` (the Linux root is an A/B update)")
     cmd = install_command(b, chip)
     if cmd is None:
         raise InstallError(f"{chip}: no bootloader install path")
     if build:
-        r = subprocess.run(["just", "fw-build", chip], cwd=REPO)
+        r = subprocess.run(["just", "provision", "build", chip], cwd=REPO)
         if r.returncode != 0:
-            raise InstallError(f"{chip}: just fw-build {chip} failed")
+            raise InstallError(f"{chip}: just provision build {chip} failed")
     env = dict(os.environ, MWCTL=mw.exe)
     r = subprocess.run(cmd, cwd=REPO, env=env, timeout=900)
     if r.returncode != 0:
@@ -535,15 +623,12 @@ def install(b: Board, mw: Mwctl, build: bool) -> str:
 
 
 def build_mwctl() -> Mwctl:
-    subprocess.run(
-        # auth: `mwctl auth token` for enrolment through the admin server.
-        ["cargo", "build", "--quiet", "--release", "-p", "mwctl", "--features", "zenoh,auth"],
-        cwd=REPO, check=True,
-    )
-    return Mwctl(str(REPO / "target/release/mwctl"))
+    """The one mwctl everything here uses (MWCTL_FEATURES), built when first
+    used; or the binary MWCTL names, as it is."""
+    return Mwctl(os.environ.get("MWCTL") or None)
 
 
-def dnssd_browse(seconds: float = 3.0) -> list[Board]:
+def dnssd_browse(seconds: float = SCAN_SECONDS) -> list[Board]:
     """`_mw-node._tcp` announcements on the link as boards; none when the
     multicast socket cannot be opened."""
     try:
@@ -552,21 +637,42 @@ def dnssd_browse(seconds: float = 3.0) -> list[Board]:
         return []
 
 
+KINDS = ("usb", "lan")
+
+
+def kind_of(b: Board) -> str:
+    """"usb" or "lan": where the board was found."""
+    return "usb" if b.transport == "usb" else "lan"
+
+
 def discover(
     mw: Mwctl,
-    usb: bool = True,
-    lan: bool = True,
-    scout_seconds: int = 3,
+    kinds: tuple[str, ...] = KINDS,
+    scout_seconds: int = SCAN_SECONDS,
     mdns: bool = True,
     scout: bool = True,
+    problems: list[str] | None = None,
 ) -> list[Board]:
-    """Every supported board on USB and the LAN, each asked for sys/info.
-    A silent board stays in the list with `error` set."""
-    found: list[Board] = []
-    if usb:
+    """Every supported board of `kinds` ("usb", "lan"), each asked for
+    sys/info. A silent board stays in the list with `error` set.
+
+    The order is the numbering every command shares: USB boards first (ttys
+    in name order, then BOOTSEL devices), then the LAN boards by node id. A
+    board found on both is listed once, under USB, so the USB boards keep
+    their numbers whether or not the LAN is scanned.
+
+    A scan that fails (`mwctl scout`) is written to stderr and appended to
+    `problems`; the boards the other sources found are still returned.
+    """
+    for k in kinds:
+        if k not in KINDS:
+            raise ValueError(f"unknown kind {k!r}: usb or lan")
+    usb: list[Board] = []
+    lan: list[Board] = []
+    if "usb" in kinds:
         only = {p for p in os.environ.get("MW_HIL_PORTS", "").split(",") if p}
-        found += [b for b in usb_candidates(usb_ttys(), usb_devices()) if not only or b.address in only]
-    if lan:
+        usb = [b for b in usb_candidates(usb_ttys(), usb_devices()) if not only or b.address in only]
+    if "lan" in kinds:
         # Zenoh scouting and DNS-SD listen at the same time: one window, not two.
         from concurrent.futures import ThreadPoolExecutor
 
@@ -574,17 +680,29 @@ def discover(
             with ThreadPoolExecutor(max_workers=2) as pool:
                 scouted = pool.submit(mw.scout, scout_seconds)
                 announced = pool.submit(dnssd_browse, scout_seconds) if mdns else None
-                found += scouted.result()
+                try:
+                    lan += scouted.result()
+                except (ScoutError, OSError, subprocess.SubprocessError) as e:
+                    print(f"discover: {e}", file=sys.stderr)
+                    if problems is not None:
+                        problems.append(str(e))
                 if announced is not None:
-                    found += announced.result()
-        found += parse_lan_env(os.environ.get("MW_HIL_LAN", ""))
+                    lan += announced.result()
+        lan += parse_lan_env(os.environ.get("MW_HIL_LAN", ""))
+
+    def ask(found: list[Board]) -> None:
+        for b in found:
+            if not (b.kind and b.kind.bootsel):
+                try:
+                    b.info = mw.info(b)
+                except Exception as e:  # noqa: BLE001 - reported per board
+                    b.error = str(e)
+
+    ask(usb)
+    ask(lan)
+    lan.sort(key=lambda b: ((b.info or {}).get("node") or b.node or "", b.transport, b.address))
     seen, out = set(), []
-    for b in found:
-        if not (b.kind and b.kind.bootsel):
-            try:
-                b.info = mw.info(b)
-            except Exception as e:  # noqa: BLE001 - reported per board
-                b.error = str(e)
+    for b in usb + lan:
         key = (b.info or {}).get("node") or (b.transport, b.address, b.serial)
         if key in seen:  # one board over two links (VCOM and USB CDC, or USB and LAN)
             continue
@@ -593,6 +711,65 @@ def discover(
     return out
 
 
+class SelectError(Exception):
+    """No board, or more than one, for an index or a name."""
+
+
+def row(b: Board) -> str:
+    """One board on one line: transport, where, chip, and what it said."""
+    i = b.info or {}
+    where = b.address or f"BOOTSEL {b.serial or b.usb_path}"
+    if b.info is None:
+        state = "BOOTSEL" if b.kind and b.kind.bootsel else f"silent ({(b.error or '')[:60]})"
+    else:
+        state = f"{i.get('firmware')} ABI {i.get('ABI')} payload {i.get('payload status')}"
+    return f"  {b.transport:<5} {where:<22} {b.chip or (b.kind.family if b.kind else '?'):<14} {state}"
+
+
+def numbered(boards: list[Board], kinds: tuple[str, ...] = KINDS) -> list[str]:
+    """One line per board of `kinds`, its index (1-based) first. The index is
+    the board's place in `boards`, whatever `kinds` leaves out."""
+    return [f"{i:>3}  {row(b).strip()}" for i, b in enumerate(boards, 1) if kind_of(b) in kinds]
+
+
+def select(boards: list[Board], target: str) -> Board:
+    """The board `target` names: a 1-based index (the one `numbered` prints),
+    or a name matching the board's tty or host, USB serial, LAN node, chip or
+    id (case-insensitive). Raises SelectError for no match or an ambiguous
+    name."""
+    if target.isdigit():
+        i = int(target)
+        if not 1 <= i <= len(boards):
+            raise SelectError(f"no board with index {i} (there are {len(boards)}; list them with: just discover)")
+        return boards[i - 1]
+    t = target.lower()
+    hits = [
+        b
+        for b in boards
+        if t in {
+            (b.address or "").lower(),
+            (b.serial or "").lower(),
+            (b.node or "").lower(),
+            (b.chip or "").lower(),
+            b.id.lower(),
+        }
+    ]
+    if not hits:
+        raise SelectError(f"no board named {target!r}; list them with: just discover")
+    if len(hits) > 1:
+        raise SelectError(
+            f"{target!r} names {len(hits)} boards; use the index instead: "
+            + ", ".join(str(boards.index(b) + 1) for b in hits)
+        )
+    return hits[0]
+
+
 def needs_firmware(b: Board) -> bool:
     """Silent, in BOOTSEL, or on another ABI than this middleware."""
     return b.info is None or "expects" in b.info.get("ABI", "")
+
+
+if __name__ == "__main__":
+    # `python3 tests/hil/boards.py`: build the one mwctl and print its path
+    # (the justfile's recipes that call mwctl themselves).
+    print(build_mwctl().exe)

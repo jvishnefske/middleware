@@ -78,10 +78,10 @@ impl<L: Endpoint> Device<L> {
                 version.0
             )));
         }
-        if let Some(c) = &cert {
-            if c.cert.len as usize != image.len() || c.cert.sha256 != image_sha256(image) || c.cert.version != version {
-                return Err(Error::Fw("the cert is not for this image and version".into()));
-            }
+        if let Some(c) = &cert
+            && (c.cert.len as usize != image.len() || c.cert.sha256 != image_sha256(image) || c.cert.version != version)
+        {
+            return Err(Error::Fw("the cert is not for this image and version".into()));
         }
         let len = u32::try_from(image.len()).map_err(|_| Error::Fw("image too large".into()))?;
         let steps = 2 + image.len().div_ceil(CHUNK_LEN);

@@ -187,4 +187,4 @@ def test_linux_board_reports_its_payload_slot_and_root_state(board: Board, mwctl
     fields = B.parse_fields(r.stdout)
     assert fields.get("running") in ("a", "b"), fields
     assert fields.get("state") in ("idle", "receiving", "committed", "trial", "confirmed", "rolled back"), fields
-    assert fields.get("state") != "trial", "a root on trial: `just os-update` confirms it, or `os abort`"
+    assert fields.get("state") != "trial", "a root on trial: `just provision os` confirms it, or `os abort`"
