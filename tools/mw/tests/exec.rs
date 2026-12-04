@@ -91,7 +91,14 @@ impl Lab {
     }
 
     fn mw(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
-        let path = format!("{}:/usr/bin:/bin", self.root.join("bin").display());
+        // The fakes first; then the system's own directories for the
+        // utilities the fakes run (`cat`), and the caller's PATH for
+        // systems that keep them elsewhere (NixOS has no /usr/bin/cat).
+        let mut path = format!("{}:/usr/bin:/bin", self.root.join("bin").display());
+        if let Ok(outer) = std::env::var("PATH") {
+            path.push(':');
+            path.push_str(&outer);
+        }
         let mut c = Command::new(env!("CARGO_BIN_EXE_mw"));
         c.args(args)
             .env_clear()
@@ -102,6 +109,11 @@ impl Lab {
             .env("FAKE_LOG", self.root.join("log"))
             .env("FIXTURES", FIXTURES)
             .current_dir(self.repo());
+        // Under cargo-llvm-cov the child is instrumented too: keep its
+        // profile path, or it writes default.profraw into the repository.
+        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+            c.env("LLVM_PROFILE_FILE", profile);
+        }
         for (k, v) in env {
             c.env(k, v);
         }
