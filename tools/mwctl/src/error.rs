@@ -6,6 +6,11 @@
 //! no WASM runtime" rather than a bare code, and `Denied` on
 //! `sys/loader/commit` or `sys/trust/claim` says what the pinned key
 //! requires.
+//!
+//! [`Error::code`] and [`Error::exit_status`] are the other side of the
+//! same errors: the stable snake_case word a `--json` run reports and the
+//! typed exit status `main` ends with, both meant to be matched on where
+//! the explanations above are meant to be read.
 
 use crate::plan::PlanError;
 use crate::sign::{KeyError, SignError};
@@ -111,6 +116,66 @@ impl Error {
             e.kind(),
             std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::NotConnected
         ) || matches!(e.raw_os_error(), Some(5 | 6 | 19 | 32))
+    }
+
+    /// This error's word in the machine contract's vocabulary: one
+    /// snake_case name per variant, what `mwctl --json` puts in
+    /// `error.code` ([`crate::report::envelope_error`]). It is the part a
+    /// caller is allowed to match on; [`Display`](fmt::Display), which
+    /// names keys, paths and statuses, is for people and may be reworded.
+    ///
+    /// Every variant has its own code: an [`Error::Upload`] stays
+    /// `upload_step` (the failing step is what happened) and its cause
+    /// appears in the message, while [`Error::status`] and
+    /// [`Error::exit_status`] look through it.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Error::Io(_) => "port_io",
+            Error::File(_) => "file_io",
+            Error::Timeout { .. } => "timeout",
+            Error::Device { .. } => "device_status",
+            Error::Malformed { .. } => "malformed_response",
+            Error::Frame(_) => "frame_encode",
+            Error::Plan(_) => "upload_plan",
+            Error::Key(_) => "key",
+            Error::Sign(_) => "sign",
+            Error::Bridge(_) => "bridge",
+            Error::Payload(_) => "payload",
+            Error::Image(_) => "image",
+            Error::Fw(_) => "fw_update",
+            Error::Upload { .. } => "upload_step",
+        }
+    }
+
+    /// The process exit status `main` ends with, so a script can tell the
+    /// cases apart without reading stderr:
+    ///
+    /// * `1` — anything else: the port or the bridge failed, the device
+    ///   answered with a status, a reply did not decode, or an image or
+    ///   payload was refused before it was sent.
+    /// * `2` — a usage error. Never an `Error`: [`crate::cli::parse`]
+    ///   returns a message and `main` exits with 2 on its own.
+    /// * `3` — [`Error::Timeout`]: nothing answered at all (wrong port,
+    ///   no device, still booting).
+    /// * `4` — the device understood the request and refused it by policy
+    ///   ([`HandlerError::Denied`]): an unsigned or wrongly signed commit
+    ///   on a claimed device, a stale control counter, an unclaimed
+    ///   device over the air. Retrying unchanged cannot help.
+    /// * `5` — [`Error::File`]: a local file could not be read or written.
+    /// * `6` — [`Error::Key`] or [`Error::Sign`]: the signing key or the
+    ///   token it lives in, nothing was sent to the device.
+    ///
+    /// An [`Error::Upload`] exits with its cause's status, as
+    /// [`Error::status`] looks through it.
+    pub fn exit_status(&self) -> u8 {
+        match self {
+            Error::Timeout { .. } => 3,
+            Error::Device { status, .. } if matches!(*status, HandlerError::Denied) => 4,
+            Error::File(_) => 5,
+            Error::Key(_) | Error::Sign(_) => 6,
+            Error::Upload { cause, .. } => cause.exit_status(),
+            _ => 1,
+        }
     }
 
     /// The device status behind this error, looking through upload context.
@@ -333,5 +398,110 @@ mod tests {
         assert!(explain("sys/payload/start", HandlerError::Denied).contains("--key"));
         assert!(explain("sys/trust/info", HandlerError::NotFound).contains("trust"));
         assert!(explain("sys/loader/begin", HandlerError::BufferTooSmall).contains("capacity"));
+    }
+
+    /// The machine contract: one row per [`Error`] variant, with the code
+    /// and the exit status it promises. A new variant has to be added
+    /// here (the `match` below is exhaustive, so it will not compile
+    /// otherwise), and its code has to be new.
+    #[test]
+    fn every_variant_has_a_distinct_code_and_a_documented_exit_status() {
+        let io = || std::io::Error::from(std::io::ErrorKind::BrokenPipe);
+        let key = || keys::COMMIT.as_str().to_string();
+        let table: &[(Error, &str, u8)] = &[
+            (Error::Io(io()), "port_io", 1),
+            (Error::File(io()), "file_io", 5),
+            (
+                Error::Timeout {
+                    key: key(),
+                    attempts: 2,
+                },
+                "timeout",
+                3,
+            ),
+            (
+                Error::Device {
+                    key: key(),
+                    status: HandlerError::InvalidRequest,
+                },
+                "device_status",
+                1,
+            ),
+            (Error::Malformed { key: key() }, "malformed_response", 1),
+            (Error::Frame(FrameError::TooLarge), "frame_encode", 1),
+            (Error::Plan(PlanError::Empty), "upload_plan", 1),
+            (Error::Key(KeyError::Length(31)), "key", 6),
+            (Error::Sign(SignError::Token("no PIN".into())), "sign", 6),
+            (Error::Bridge("no Hello".into()), "bridge", 1),
+            (Error::Payload("ABI v7".into()), "payload", 1),
+            (Error::Image(crate::fw::ImageError::Elf), "image", 1),
+            (Error::Fw("nothing committed".into()), "fw_update", 1),
+            (
+                Error::Upload {
+                    step: 0,
+                    steps: 1,
+                    key: key(),
+                    cause: Box::new(Error::Malformed { key: key() }),
+                },
+                "upload_step",
+                1,
+            ),
+        ];
+        // Exhaustive: every variant is in the table.
+        for (e, _, _) in table {
+            match e {
+                Error::Io(_)
+                | Error::File(_)
+                | Error::Timeout { .. }
+                | Error::Device { .. }
+                | Error::Malformed { .. }
+                | Error::Frame(_)
+                | Error::Plan(_)
+                | Error::Key(_)
+                | Error::Sign(_)
+                | Error::Bridge(_)
+                | Error::Payload(_)
+                | Error::Image(_)
+                | Error::Fw(_)
+                | Error::Upload { .. } => {}
+            }
+        }
+        let mut seen: Vec<&str> = Vec::new();
+        for (e, code, status) in table {
+            assert_eq!(e.code(), *code, "{e}");
+            assert_eq!(e.exit_status(), *status, "{e}");
+            // snake_case: lowercase letters and '_' only.
+            assert!(
+                !code.is_empty() && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
+                "'{code}' is not snake_case"
+            );
+            assert!(!seen.contains(code), "'{code}' is used by two variants");
+            seen.push(code);
+            // Only the statuses exit_status() documents, and never 0
+            // (success) or 2 (reserved for usage errors, which cli::parse
+            // reports as a message, not an Error).
+            assert!(
+                matches!(e.exit_status(), 1 | 3 | 4 | 5 | 6),
+                "{e}: undocumented exit status {}",
+                e.exit_status()
+            );
+            assert!(!e.to_string().is_empty(), "'{code}' has no message");
+        }
+        assert_eq!(seen.len(), table.len());
+        // Denied is its own status: the request was understood and
+        // refused, and it is the one device status worth telling apart.
+        let denied = Error::Device {
+            key: key(),
+            status: HandlerError::Denied,
+        };
+        assert_eq!(denied.exit_status(), 4);
+        // An upload's context does not hide the cause's status.
+        let wrapped = Error::Upload {
+            step: 2,
+            steps: 3,
+            key: key(),
+            cause: Box::new(denied),
+        };
+        assert_eq!((wrapped.code(), wrapped.exit_status()), ("upload_step", 4));
     }
 }

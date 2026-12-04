@@ -14,6 +14,11 @@ wasm-hdl-ref = { path = "../../wasm-hdl-ref" }
 # the firmwares' own pin maps (both no_std, no I/O).
 wire-core = { path = "../wire-core" }
 board-pins = { path = "../../board-pins" }
+# The machine contract: `--json` prints one envelope object
+# (report::envelope_ok and report::envelope_error), `scout` reads the Zenoh
+# routers' admin space and `auth` the sign-in provider's answers. Always
+# built, and no cloud crate (scripts/check-features.sh).
+serde_json = "1"
 # Payload signing (host only): the image SHA-256, Ed25519 signatures, and
 # P-256 (ECDSA) for keys in hardware tokens.
 sha2 = "0.10.9"
@@ -35,11 +40,11 @@ cryptoki = "0.10"
 # base firmware's Ethernet link). Off by default: it pulls in zenoh and
 # tokio, and the default mwctl stays free of cloud crates
 # (scripts/check-features.sh).
-zenoh = ["middleware/zenoh", "dep:tokio", "dep:zenoh", "dep:serde_json"]
+zenoh = ["middleware/zenoh", "dep:tokio", "dep:zenoh"]
 # `auth`: sign in to an OpenID Connect provider (MW_AUTH_ISSUER) and hand out
 # bearer tokens, for the admin server's certificate enrolment. Off by
 # default for the same reason as `zenoh`: HTTPS pulls in rustls and tokio.
-auth = ["dep:reqwest", "dep:serde_json"]
+auth = ["dep:reqwest"]
 
 # HTTPS for `auth` (rustls, the platform's roots); no JSON or form features:
 # mwctl encodes the form itself and parses with serde_json.
@@ -63,10 +68,6 @@ optional = true
 version = "1.10"
 optional = true
 features = ["unstable"]
-
-[dependencies.serde_json]
-version = "1"
-optional = true
 
 [dev-dependencies]
 # The fake device runs the real firmware updater on the in-memory RP2350
