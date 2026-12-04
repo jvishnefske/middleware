@@ -153,6 +153,18 @@ async fn router(dir: &Path, ca: &Ca, cert: &(String, String)) -> (zenoh::Session
     (zenoh::open(c).await.expect("router"), port)
 }
 
+/// Wait until the TLS port accepts a TCP connection (zenoh::open returns
+/// before the listener is ready on CI runners).
+async fn wait_listening(port: u16) {
+    for _ in 0..50 {
+        if TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("router port {port} never started listening");
+}
+
 async fn handshake(port: u16, id: &Identity, chip: &mut FlashKey<OsRng>, server_name: &str) -> Result<(), String> {
     let tcp = TcpStream::connect(("127.0.0.1", port)).await.map_err(|e| e.to_string())?;
     let (mut rb, mut wb) = (vec![0u8; RECORD_BUF], vec![0u8; RECORD_BUF]);
@@ -248,6 +260,7 @@ async fn a_board_joins_the_mtls_router_and_publishes_through_it() {
     let mesh = ca("mesh");
     let server = leaf(&mesh, "mesh-router", &["localhost"], ExtendedKeyUsagePurpose::ServerAuth);
     let (router, port) = router(&dir, &mesh, &server).await;
+    wait_listening(port).await;
     let sub = router.declare_subscriber("app/telemetry/**").await.unwrap();
     let (mut chip, id, _) = board(&mesh);
 
@@ -283,12 +296,14 @@ async fn the_board_refuses_a_router_it_should_not_trust() {
     // The router's certificate is from another CA.
     let d = tempdir("other-ca");
     let (_r, port) = router(&d, &other, &leaf(&other, "r", &["localhost"], ExtendedKeyUsagePurpose::ServerAuth)).await;
+    wait_listening(port).await;
     let e = handshake(port, &id, &mut chip, "localhost").await.unwrap_err();
     assert!(e.starts_with("tls"), "{e}");
 
     // The right CA, but the router is not who the board dials.
     let d = tempdir("name");
     let (_r, port) = router(&d, &mesh, &leaf(&mesh, "r", &["localhost"], ExtendedKeyUsagePurpose::ServerAuth)).await;
+    wait_listening(port).await;
     let e = handshake(port, &id, &mut chip, "mesh.example").await.unwrap_err();
     assert!(e.starts_with("tls"), "{e}");
     assert_eq!(handshake(port, &id, &mut chip, "localhost").await, Ok(()), "the same router, by its name");
@@ -296,6 +311,7 @@ async fn the_board_refuses_a_router_it_should_not_trust() {
     // A client certificate from the mesh CA, posing as the router.
     let d = tempdir("client-as-server");
     let (_r, port) = router(&d, &mesh, &leaf(&mesh, "localhost", &["localhost"], ExtendedKeyUsagePurpose::ClientAuth)).await;
+    wait_listening(port).await;
     let e = handshake(port, &id, &mut chip, "localhost").await.unwrap_err();
     assert!(e.starts_with("tls"), "{e}");
 }
@@ -326,6 +342,7 @@ async fn an_enrolled_device_cannot_forge_a_router_with_its_own_key() {
     let (forged, forged_key) = forged_by(tool, tool_key, "localhost", &["localhost"]);
     let d = tempdir("forged-chain");
     let (_r, port) = router(&d, &mesh, &(format!("{forged}{tool_pem}"), forged_key)).await;
+    wait_listening(port).await;
     let e = handshake(port, &id, &mut chip, "localhost").await.unwrap_err();
     assert!(e.starts_with("tls"), "{e}");
 }
@@ -337,6 +354,7 @@ async fn a_router_may_send_the_mesh_ca_after_its_certificate() {
     let (cert, key) = leaf(&mesh, "r", &["localhost"], ExtendedKeyUsagePurpose::ServerAuth);
     let d = tempdir("with-ca");
     let (_r, port) = router(&d, &mesh, &(format!("{cert}{}", mesh.pem), key)).await;
+    wait_listening(port).await;
     assert_eq!(handshake(port, &id, &mut chip, "localhost").await, Ok(()));
 }
 
@@ -346,6 +364,7 @@ async fn the_router_refuses_a_board_from_another_ca() {
     let other = ca("other");
     let d = tempdir("board-ca");
     let (_r, port) = router(&d, &mesh, &leaf(&mesh, "r", &["localhost"], ExtendedKeyUsagePurpose::ServerAuth)).await;
+    wait_listening(port).await;
     // The board trusts the mesh CA, but its own certificate is from another.
     let mut chip = FlashKey::empty(OsRng);
     chip.generate_key(Slot::DEVICE).unwrap();
