@@ -144,6 +144,94 @@ in
     systemd.network.networks."90-mw-lan" = lib.mkDefault {
       matchConfig.Name = "en* eth*";
       networkConfig.DHCP = "yes";
+      # The same address across reboots: the lease follows the chassis, not the
+      # NIC and not /etc/machine-id. The DHCPv4 client identifier is an RFC
+      # 4361 IAID+DUID whose DUID is the firmware's SMBIOS product UUID (the
+      # DUID-UUID of RFC 6355). A live system's machine-id lives on a tmpfs
+      # root, so it is new on every boot and the server hands back a new lease;
+      # the product UUID is the board's. systemd would read that UUID itself,
+      # but it falls back to the machine ID without a word when it cannot, so
+      # mw-dhcp-duid below writes the bytes out and fails the boot when the
+      # firmware has no usable UUID. (The Pi has no SMBIOS at all and would
+      # always fall back; its machine-id is on ext4, so it is left alone.)
+      dhcpV4Config = {
+        ClientIdentifier = "duid";
+        DUIDType = "uuid";
+      };
+    };
+
+    # DUIDRawData= for every network that asks for a DUID client id, from the
+    # firmware's product UUID. systemd-networkd runs as systemd-network and
+    # cannot read /sys/class/dmi/id/product_uuid (0400 root, as is the raw DMI
+    # entry), so left to itself it quietly uses an application-specific
+    # machine ID instead -- the very thing DUIDType=uuid is here to avoid.
+    # This unit runs as root before networkd, hands it the 16 bytes
+    # explicitly, and refuses to start when the UUID is absent or is one of
+    # the placeholder constants that boards ship in quantity (a duplicate DUID
+    # is two hosts fighting over one lease, which is harder to see than no
+    # lease at all).
+    #
+    # The networks are found by reading them rather than named here, so a host
+    # that brings its own DHCP network (the nixos repo's usb-live.nix does)
+    # needs nothing from this module but the two settings above.
+    systemd.services.mw-dhcp-duid = {
+      description = "DHCP DUID for the LAN from the firmware's product UUID";
+      wantedBy = [ "systemd-networkd.service" ];
+      before = [ "systemd-networkd.service" ];
+      # networkd starts before sysinit.target, so this cannot pull in the
+      # default dependencies without an ordering cycle.
+      unitConfig.DefaultDependencies = false;
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+      };
+      path = [ pkgs.coreutils pkgs.gnugrep pkgs.gnused ];
+      script = ''
+        units=$(grep -lxF 'ClientIdentifier=duid' \
+          /etc/systemd/network/*.network /run/systemd/network/*.network 2>/dev/null || true)
+        if [ -z "$units" ]; then
+          echo "no network asks for a DUID client id; nothing to write."
+          exit 0
+        fi
+
+        file=/sys/class/dmi/id/product_uuid
+        if [ ! -r "$file" ]; then
+          echo "no SMBIOS product UUID at $file." >&2
+          echo "The DHCP lease would follow /etc/machine-id, which this system does not keep." >&2
+          exit 1
+        fi
+        uuid=$(tr 'A-Z' 'a-z' < "$file" | tr -d '\n\r')
+        case "$uuid" in
+          # Placeholders seen on more than one board, and the empty cases.
+          00000000-0000-0000-0000-000000000000 | \
+          ffffffff-ffff-ffff-ffff-ffffffffffff | \
+          03000200-0400-0500-0006-000700080009)
+            echo "the firmware's product UUID is the placeholder $uuid." >&2
+            echo "It is not unique to this machine, so it cannot identify it to a DHCP server." >&2
+            exit 1
+            ;;
+        esac
+        hex=$(echo "$uuid" | tr -d -- -)
+        if [ "''${#hex}" -ne 32 ]; then
+          echo "the firmware's product UUID is not a UUID: $uuid" >&2
+          exit 1
+        fi
+        case "$hex" in
+          *[!0-9a-f]*)
+            echo "the firmware's product UUID is not a UUID: $uuid" >&2
+            exit 1
+            ;;
+        esac
+        duid=$(echo "$hex" | sed -e 's/../&:/g' -e 's/:$//')
+
+        for unit in $units; do
+          dir=/run/systemd/network/$(basename "$unit").d
+          install -d -m 0755 "$dir"
+          # DUIDType=uuid supplies the type field; these are its 16 data bytes.
+          printf '[DHCPv4]\nDUIDRawData=%s\n' "$duid" > "$dir/duid.conf"
+          echo "DUID for $(basename "$unit"): the firmware's product UUID"
+        done
+      '';
     };
 
     services.openssh = {
