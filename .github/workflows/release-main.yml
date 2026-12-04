@@ -361,7 +361,8 @@ jobs:
         with:
           platforms: arm64
       - name: aarch64 emulation is usable in the sandbox
-        run: grep -q '^flags: .*F' /proc/sys/fs/binfmt_misc/qemu-aarch64
+        run: |
+          grep -q '^flags: .*F' /proc/sys/fs/binfmt_misc/qemu-aarch64
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
         with:
           extra_nix_config: |
