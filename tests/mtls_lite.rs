@@ -140,7 +140,11 @@ async fn router(dir: &Path, ca: &Ca, cert: &(String, String)) -> (zenoh::Session
     let p = |f: &str| format!("{:?}", dir.join(f).to_string_lossy());
     for (k, v) in [
         ("mode", r#""router""#.to_string()),
-        ("listen/endpoints", format!(r#"["tls/localhost:{port}"]"#)),
+        // An IP, not "localhost": zenoh binds the first address the name
+        // resolves to, which is ::1 on hosts (CI runners) that map
+        // localhost to IPv6 too, while the tests dial 127.0.0.1. The
+        // certificate's name is still checked via the client's server_name.
+        ("listen/endpoints", format!(r#"["tls/127.0.0.1:{port}"]"#)),
         ("scouting/multicast/enabled", "false".into()),
         ("scouting/gossip/enabled", "false".into()),
         ("transport/link/tls/root_ca_certificate", p("ca")),
@@ -150,19 +154,8 @@ async fn router(dir: &Path, ca: &Ca, cert: &(String, String)) -> (zenoh::Session
     ] {
         c.insert_json5(k, &v).unwrap();
     }
-    let session = zenoh::open(c).await.expect("router");
-    // zenoh::open returns before the TLS listener accepts connections.
-    // Poll until the port is reachable (up to 5 s for slow CI runners).
-    for i in 0..100 {
-        if TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
-            return (session, port);
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        if i == 99 {
-            panic!("router TLS port {port} not listening after 5 s");
-        }
-    }
-    (session, port)
+    // The listening socket is bound inside zenoh::open, before it returns.
+    (zenoh::open(c).await.expect("router"), port)
 }
 
 async fn handshake(port: u16, id: &Identity, chip: &mut FlashKey<OsRng>, server_name: &str) -> Result<(), String> {
