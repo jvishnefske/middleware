@@ -355,12 +355,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # The image's own small aarch64 derivations (units, initrd, the ext4
       # image) build natively; the kernel and Rust binaries are cross-built
-      # or cached. qemu-user-static registers aarch64 with binfmt's F flag,
+      # or cached. setup-qemu-action registers aarch64 with binfmt's F flag,
       # so the interpreter works inside the nix sandbox.
-      - name: aarch64 emulation for nix
-        run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-user-static
-          grep -q '^flags: .*F' /proc/sys/fs/binfmt_misc/qemu-aarch64
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - name: aarch64 emulation is usable in the sandbox
+        run: grep -q '^flags: .*F' /proc/sys/fs/binfmt_misc/qemu-aarch64
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
         with:
           extra_nix_config: |
