@@ -1,5 +1,5 @@
-# Continuous integration for the host workspace, the feature-isolation
-# rules, the RP base firmware and the web app.
+# Continuous integration for the host workspace (tests and their line
+# coverage), the feature-isolation rules, the RP base firmware and the web app.
 #
 # Each job runs only the checks that exist on the branch being tested,
 # so the same file works on every branch of a PR stack: the RP firmware
@@ -46,6 +46,43 @@ jobs:
         env:
           MWCTL_REQUIRE_SOFTHSM: "1"
           MW_KEY_REQUIRE_SOFTHSM: "1"
+
+  coverage:
+    name: Coverage (cargo-llvm-cov)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # Instrumented objects: a cache of their own, apart from the tests'.
+          key: coverage
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: cargo-llvm-cov
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends softhsm2
+      # The same tests as the workspace job, instrumented. One run, then
+      # two reports from its data: Cobertura XML to download, and the
+      # per-file table in the job summary.
+      - run: cargo llvm-cov --workspace --all-features --no-report
+        env:
+          MWCTL_REQUIRE_SOFTHSM: "1"
+      - run: cargo llvm-cov report --cobertura --output-path cobertura.xml
+      - name: Summary
+        run: |
+          {
+            echo '## Line coverage (host workspace tests)'
+            echo '```'
+            cargo llvm-cov report --summary-only
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: coverage-cobertura
+          path: cobertura.xml
 
   no-fuse-writes:
     # NF1-NF3: nothing here may burn eFuses or OTP (design.md).
