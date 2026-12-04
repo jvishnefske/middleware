@@ -40,6 +40,7 @@ use mwctl::bridge::{Mac, Msg, format_mac};
 use mwctl::cli::{self, Cmd, KeyCmd, KeySpec, Parsed};
 use mwctl::device::{Device, Progress, UploadOptions};
 use mwctl::error::Error;
+use mwctl::ev::Ev;
 use mwctl::fw::{UpdateOptions as FwOptions, format_version, load_image};
 use mwctl::link::{Endpoint, Event, Link, Timeouts};
 #[cfg(not(target_family = "wasm"))]
@@ -79,15 +80,11 @@ const RETRY_PAUSE: Duration = Duration::from_millis(500);
 /// device's `sys/log` line that explains it (sent after the reply).
 const START_FAILURE_LOG_SECONDS: u64 = 2;
 
+/// Where [`run`] reports what it does ([`mwctl::ev`]).
+type Out<'a> = &'a mut dyn FnMut(Ev);
+
 fn print_events(events: &[Event]) {
-    for e in events {
-        // Sample streams stay out of the default output (`monitor --samples`
-        // shows them decoded).
-        if mwctl::report::is_sample_stream(e) {
-            continue;
-        }
-        println!("{}", format_event(e));
-    }
+    events.iter().for_each(mwctl::ev::print_device);
 }
 
 fn progress(p: Progress) {
@@ -208,7 +205,7 @@ fn key(cmd: KeyCmd) -> Result<(), Error> {
     Ok(())
 }
 
-fn run(cli: cli::Cli) -> Result<(), Error> {
+fn run(cli: cli::Cli, out: Out) -> Result<(), Error> {
     if let Some(z) = &cli.zenoh {
         return run_zenoh(&cli, z);
     }
@@ -245,31 +242,31 @@ fn run(cli: cli::Cli) -> Result<(), Error> {
             if mwctl::ecp5::is_wasm(&wasm) && dev.info()?.chip == mwctl::ecp5::CHIP {
                 let image = mwctl::ecp5::image_for_ecp5(&wasm)
                     .map_err(|why| Error::Payload(format!("{}: {why}", file.display())))?;
-                eprintln!(
+                out(Ev::Status(format!(
                     "compiled {} for the 5A-75B: {} byte image",
                     file.display(),
                     image.len()
-                );
+                )));
                 compiled = Some(image);
             }
         }
         let result = command_with(&mut dev, cli.cmd, None, compiled);
-        print_events(&dev.take_events());
+        dev.take_events().into_iter().for_each(|e| out(Ev::Device(e)));
         return result;
     }
     let mut transport = SerialTransport::open(&cli.port, cli.baud)?;
     if cli.cmd == Cmd::Reset {
         transport.reset()?;
-        println!(
+        out(Ev::Output(format!(
             "reset {}: RTS pulsed {} ms with DTR deasserted",
             cli.port,
             RESET_PULSE.as_millis()
-        );
+        )));
         return Ok(());
     }
     if let Cmd::Probe { usb } = cli.cmd {
         for line in mwctl::ready::probe(transport, usb, cli.timeout)?.lines() {
-            println!("{line}");
+            out(Ev::Output(line.to_string()));
         }
         return Ok(());
     }
@@ -279,7 +276,7 @@ fn run(cli: cli::Cli) -> Result<(), Error> {
         }
         let mut dev = Device::new(Link::new(transport, timeouts));
         let result = command(&mut dev, cli.cmd, None);
-        print_events(&dev.take_events());
+        dev.take_events().into_iter().for_each(|e| out(Ev::Device(e)));
         return result;
     };
     // A clock-derived first id, so a restarted mwctl does not reuse the ids
@@ -297,26 +294,26 @@ fn run(cli: cli::Cli) -> Result<(), Error> {
         stats,
     ) = link.query()?
     {
-        eprintln!(
+        out(Ev::Status(format!(
             "bridge {} (channel {channel}, protocol {version}) -> device {} over ESP-NOW",
             format_mac(&mac),
             format_mac(&target)
-        );
+        )));
         if let Some(s) = stats {
-            eprintln!(
+            out(Ev::Status(format!(
                 "bridge counters: rx {} (dropped {}), tx ok {} failed {} dropped {}, serial bad {}",
                 s.rx, s.rx_dropped, s.tx_ok, s.tx_fail, s.tx_dropped, s.serial_bad
-            );
+            )));
         }
     }
     let mut dev = Device::new(link);
     let result = command(&mut dev, cli.cmd, Some(target));
-    print_events(&dev.take_events());
+    dev.take_events().into_iter().for_each(|e| out(Ev::Device(e)));
     let s = dev.link().stats();
-    eprintln!(
+    out(Ev::Status(format!(
         "air: {} request(s), {} send(s), {} retransmission(s), {} unacknowledged, {} stale frame(s) skipped",
         s.requests, s.sends, s.retransmissions, s.nacks, s.skipped
-    );
+    )));
     result
 }
 
@@ -1075,9 +1072,19 @@ fn wire(w: cli::WireCli) -> Result<(), Error> {
     result
 }
 
+/// The exit code for a command's result, reporting a failure.
+fn exit(result: Result<(), impl std::fmt::Display>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("mwctl: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn main() -> ExitCode {
-    let parsed = cli::parse(std::env::args().skip(1));
-    match parsed {
+    match cli::parse(std::env::args().skip(1)) {
         Ok(Parsed::Help) => {
             print!("{}", cli::HELP);
             ExitCode::SUCCESS
@@ -1086,40 +1093,10 @@ fn main() -> ExitCode {
             eprintln!("mwctl: {e}\n\n{}", cli::HELP);
             ExitCode::from(2)
         }
-        Ok(Parsed::Key(k)) => match key(k) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("mwctl: {e}");
-                ExitCode::from(1)
-            }
-        },
-        Ok(Parsed::Auth(a)) => match auth(a) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("mwctl: {e}");
-                ExitCode::from(1)
-            }
-        },
-        Ok(Parsed::Wire(w)) => match wire(w) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("mwctl: {e}");
-                ExitCode::from(1)
-            }
-        },
-        Ok(Parsed::Scout { seconds }) => match scout(seconds) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("mwctl: {e}");
-                ExitCode::from(1)
-            }
-        },
-        Ok(Parsed::Run(c)) => match run(c) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("mwctl: {e}");
-                ExitCode::from(1)
-            }
-        },
+        Ok(Parsed::Key(k)) => exit(key(k)),
+        Ok(Parsed::Auth(a)) => exit(auth(a)),
+        Ok(Parsed::Wire(w)) => exit(wire(w)),
+        Ok(Parsed::Scout { seconds }) => exit(scout(seconds)),
+        Ok(Parsed::Run(c)) => exit(run(c, &mut mwctl::ev::print)),
     }
 }

@@ -70,6 +70,7 @@ pub mod cli;
 pub mod device;
 pub mod ecp5;
 pub mod error;
+pub mod ev;
 pub mod fw;
 pub mod os;
 pub mod link;
