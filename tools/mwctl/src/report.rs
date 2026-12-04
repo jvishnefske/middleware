@@ -18,6 +18,13 @@
 //!   [`middleware::stream::samples`] batch (`monitor --samples`): one line
 //!   with the key, the header and the units.
 //! * [`status_name`] — the payload status names used by the web page.
+//!
+//! The machine contract (`mwctl --json`) is the other half of this module:
+//! one JSON object on stdout and nothing else, built by [`envelope_ok`] or
+//! [`envelope_error`] and written by [`print_envelope`]. Its keys are in
+//! the documented order (`ok` first), so a caller reads the line with any
+//! JSON parser and switches on `error.code`
+//! ([`crate::error::Error::code`]) instead of on message text.
 
 use crate::device::Info;
 use crate::link::Event;
@@ -549,6 +556,44 @@ pub fn format_event(e: &Event) -> String {
     }
 }
 
+/// `s` as a JSON string, quoted and escaped.
+fn json_string(s: &str) -> String {
+    serde_json::Value::String(s.to_owned()).to_string()
+}
+
+/// `{"ok":true,"result":<result>}`: what a `--json` run prints when the
+/// command succeeded. The envelope is written by hand, not serialized from
+/// a map, so that `ok` always comes first; `result` keeps whatever shape
+/// the command gives it (an object for `fleet seen`, `null` for a command
+/// with nothing to say).
+pub fn envelope_ok(result: &serde_json::Value) -> String {
+    format!("{{\"ok\":true,\"result\":{result}}}")
+}
+
+/// `{"ok":false,"error":{"code":"...","message":"..."}}`: what a `--json`
+/// run prints when the command failed. `code` is the stable snake_case
+/// word from [`crate::error::Error::code`] and `message` the human
+/// sentence the plain run would have put on stderr; both are one line,
+/// whatever they contain.
+pub fn envelope_error(code: &str, message: &str) -> String {
+    format!(
+        "{{\"ok\":false,\"error\":{{\"code\":{},\"message\":{}}}}}",
+        json_string(code),
+        json_string(message)
+    )
+}
+
+/// Writes one envelope object, and its newline, on stdout: the whole of a
+/// `--json` run's standard output. A closed stdout (a pipe the caller
+/// dropped) is not an error here; the exit status still says what
+/// happened.
+pub fn print_envelope(envelope: &str) {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{envelope}");
+    let _ = out.flush();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -890,6 +935,68 @@ mod tests {
         assert_eq!(
             format_event(&Event::Noise(b"ets\x01Jan".to_vec())),
             "[noise] 7 byte(s): ets.Jan"
+        );
+    }
+
+    #[test]
+    fn envelope_ok_and_error_golden() {
+        use serde_json::json;
+        // The two shapes, byte for byte: `ok` first, then exactly one of
+        // `result` and `error`, and `error` is {code, message} in that
+        // order. Callers parse this; changing it breaks them. (`result` is
+        // the command's own value: its keys are inserted in sorted order
+        // here, so the line is the same whether serde_json's
+        // `preserve_order` is on, as a workspace build unifies it, or off.)
+        assert_eq!(
+            envelope_ok(&json!({"nodes": [], "pending": 2})),
+            r#"{"ok":true,"result":{"nodes":[],"pending":2}}"#
+        );
+        assert_eq!(
+            envelope_ok(&serde_json::Value::Null),
+            r#"{"ok":true,"result":null}"#
+        );
+        assert_eq!(
+            envelope_error("device_status", "sys/loader/commit: device returned Denied"),
+            r#"{"ok":false,"error":{"code":"device_status","message":"sys/loader/commit: device returned Denied"}}"#
+        );
+        // A message with quotes, a newline or a control character stays
+        // one JSON line.
+        let e = envelope_error("file_io", "lamp.wasm: \"no\"\nsuch file\u{1b}");
+        assert_eq!(
+            e,
+            "{\"ok\":false,\"error\":{\"code\":\"file_io\",\"message\":\"lamp.wasm: \\\"no\\\"\\nsuch file\\u001b\"}}"
+        );
+        // Every envelope is one line of valid JSON with the documented keys.
+        for s in [
+            envelope_ok(&json!(1)),
+            envelope_ok(&json!({"a": "b\n"})),
+            e,
+            envelope_error("", ""),
+        ] {
+            assert_eq!(s.lines().count(), 1, "{s}");
+            let v: serde_json::Value = serde_json::from_str(&s).expect(&s);
+            let o = v.as_object().expect(&s);
+            assert_eq!(o.len(), 2, "{s}");
+            match o["ok"].as_bool() {
+                Some(true) => assert!(o.contains_key("result"), "{s}"),
+                Some(false) => {
+                    let err = o["error"].as_object().expect(&s);
+                    assert!(err["code"].is_string() && err["message"].is_string(), "{s}");
+                }
+                None => panic!("ok is a bool: {s}"),
+            }
+        }
+        // The error envelope carries an Error's own code and Display text.
+        let err = crate::error::Error::Timeout {
+            key: keys::BEGIN.as_str().into(),
+            attempts: 2,
+        };
+        let s = envelope_error(err.code(), &err.to_string());
+        assert!(
+            s.starts_with(
+                r#"{"ok":false,"error":{"code":"timeout","message":"sys/loader/begin: no response"#
+            ),
+            "{s}"
         );
     }
 }

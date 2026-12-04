@@ -6,6 +6,14 @@
 //! command; command-specific options are rejected on other commands.
 //! [`HELP`] is the usage text printed by `--help` and on usage errors.
 //!
+//! `--json` is a global like `--port` and `--timeout`: accepted anywhere
+//! in the arguments, it asks for the machine contract ([`Cli::json`],
+//! [`crate::report::envelope_ok`]) — one JSON object on stdout and a typed
+//! exit status ([`crate::error::Error::exit_status`]). `wire` and `probe`
+//! are parsed apart from the device commands (`parse_wire_or_probe`), so
+//! `wire --json <FILE>` is still wire's own option (a wiring in JSON) and
+//! `probe --json` is still an unknown option.
+//!
 //! `fw info|update|confirm|abort|reboot` drive a board's A/B firmware
 //! updater (`middleware::fw_ota`: the RP2350 and the RT1050 today) over its
 //! serial port, or over Zenoh (`--espnow` is refused). `fw update` takes
@@ -233,6 +241,14 @@ COMMANDS:
 
 OPTIONS:
     --port <PATH>      Serial port to open, e.g. /dev/ttyUSB0 (required; never scanned)
+    --json             Print one JSON object on stdout and nothing else:
+                       {\"ok\":true,\"result\":...} or
+                       {\"ok\":false,\"error\":{\"code\":...,\"message\":...}}, with the exit
+                       status saying what happened (1 failure, 2 usage, 3 timeout,
+                       4 refused, 5 file, 6 key). Accepted anywhere in the arguments.
+                       A command without machine output yet refuses it: the error
+                       envelope with code json_unsupported, status 2.
+                       (`wire --json <FILE>` is wire's own option: a wiring in JSON.)
     --baud <N>         Baud rate [default: 115200]
     --timeout <MS>     Per-attempt response timeout [default: 300 on a serial port and
                        over UDP, 2000 over Zenoh]; on a serial port and over UDP each
@@ -552,6 +568,11 @@ pub struct Cli {
     pub espnow: Option<[u8; 6]>,
     /// Over Zenoh to this board instead of a port.
     pub zenoh: Option<ZenohTarget>,
+    /// `--json`: print one envelope object on stdout and nothing else
+    /// ([`crate::report::envelope_ok`]) instead of the human report. Set
+    /// only for a command with machine output; any other is refused at
+    /// parse time ([`Parsed::JsonUnsupported`]).
+    pub json: bool,
     /// What to do.
     pub cmd: Cmd,
 }
@@ -574,6 +595,21 @@ pub enum Parsed {
     Auth(AuthCmd),
     /// Print [`HELP`] and exit successfully.
     Help,
+    /// `--json` on a command that has no machine output yet: `main` answers
+    /// with the error envelope (`json_unsupported`) and status 2 rather
+    /// than run the command and print prose where a caller expects one
+    /// JSON object. The command line was otherwise valid.
+    JsonUnsupported {
+        /// The command, as named in the help (`info`, `trust claim`).
+        command: String,
+    },
+}
+
+/// The refusal for `--json` on `command` ([`Parsed::JsonUnsupported`]).
+/// Commands join the machine contract one by one (`fleet seen` and
+/// `fleet approve` first); until then their report is for people only.
+fn json_unsupported(command: String) -> Parsed {
+    Parsed::JsonUnsupported { command }
 }
 
 /// `mwctl wire`: the wiring and, with a port, where to write it.
@@ -724,6 +760,8 @@ fn parse_wire_or_probe(word: &str, args: Vec<String>) -> Result<Parsed, String> 
             timeout: timeout.unwrap_or(PROBE_TIMEOUT),
             espnow: None,
             zenoh: None,
+            // `probe --json` is probe's unknown option, not the global.
+            json: false,
             cmd: Cmd::Probe { usb },
         }));
     }
@@ -849,9 +887,14 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
     let mut of: Option<[u8; 8]> = None;
     let mut ztarget: Option<[u8; 6]> = None;
     let mut ztls_dir: Option<std::path::PathBuf> = None;
+    let mut json = false;
     while let Some(a) = args.next() {
         match a.as_str() {
             "-h" | "--help" => return Ok(Parsed::Help),
+            // A global with no value, like --help: it changes how the
+            // result is printed, not which device is talked to, so it
+            // applies to every command and may sit anywhere.
+            "--json" => json = true,
             "--port" => port = Some(args.next().ok_or("--port needs a path")?),
             "--udp" => {
                 let v = args.next().ok_or("--udp needs HOST[:PORT]")?;
@@ -1043,6 +1086,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
         if seconds == 0 {
             return Err("--seconds must be positive".into());
         }
+        if json {
+            return Ok(json_unsupported(name));
+        }
         return Ok(Parsed::Scout { seconds });
     }
     let only = |flag: &str, set: bool, cmds: &[&str]| {
@@ -1200,6 +1246,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
         if let Some(extra) = pos.next() {
             return Err(format!("unexpected argument '{extra}'"));
         }
+        if json {
+            return Ok(json_unsupported(name));
+        }
         return Ok(Parsed::Key(k));
     }
     let cmd = match name.as_str() {
@@ -1289,6 +1338,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
                 "'{name}' needs the board's serial port; drop --udp and use --port"
             ));
         }
+        if json {
+            return Ok(json_unsupported(name));
+        }
         return Ok(Parsed::Run(Cli {
             port: String::new(),
             udp,
@@ -1296,6 +1348,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
             timeout,
             espnow,
             zenoh,
+            json,
             cmd,
         }));
     }
@@ -1306,6 +1359,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
             port.ok_or("--port <PATH> (or --udp <HOST>) is required (mwctl never scans for ports)")?
         }
     };
+    if json {
+        return Ok(json_unsupported(name));
+    }
     Ok(Parsed::Run(Cli {
         port,
         udp,
@@ -1313,6 +1369,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
         timeout,
         espnow,
         zenoh,
+        json,
         cmd,
     }))
 }
@@ -1436,6 +1493,77 @@ mod tests {
             Ok(Parsed::Run(c)) => c,
             other => panic!("{s}: {other:?}"),
         }
+    }
+
+    #[test]
+    fn json_is_global_anywhere() {
+        // Like --port and --timeout: before the command, after it, or
+        // between the words of a two-word command.
+        for s in [
+            "--json --port p info",
+            "--port p --json info",
+            "--port p info --json",
+            "--port p --json fw info",
+            "--port p fw --json info",
+            "--port p fw info --json",
+            "--json --udp 10.0.0.2 info",
+        ] {
+            let command = if s.contains("fw") { "fw info" } else { "info" };
+            assert_eq!(
+                p(s),
+                Ok(Parsed::JsonUnsupported {
+                    command: command.into()
+                }),
+                "{s}"
+            );
+        }
+        // Not asked for, not set. A command line --json makes invalid was
+        // invalid without it: usage errors come first.
+        assert!(!run("--port p --timeout 250 upload x.wasm").json);
+        assert_eq!(
+            p("--json --timeout 250 upload x.wasm"),
+            p("--timeout 250 upload x.wasm")
+        );
+        // No command has machine output before `fleet` (P1-8): each is
+        // refused by name, the local and node-less ones included.
+        for (s, command) in [
+            ("--json key pub k.key", "key pub"),
+            ("scout --json", "scout"),
+            ("--json --zenoh tcp/h:7447 --node 0102030405060708 info", "info"),
+        ] {
+            assert_eq!(
+                p(s),
+                Ok(Parsed::JsonUnsupported {
+                    command: command.into()
+                }),
+                "{s}"
+            );
+        }
+        // `fleet seen` and `fleet approve` (P1-8, P1-9) read it the same
+        // wherever it sits: the two orders parse alike, and --json is
+        // never the unknown option.
+        for cmd in ["fleet seen", "fleet approve"] {
+            let after = p(&format!("{cmd} --json"));
+            let before = p(&format!("--json {cmd}"));
+            assert_eq!(after, before, "{cmd}");
+            if let Err(e) = after {
+                assert!(
+                    !e.contains("--json"),
+                    "--json is a global, not an unknown option: {e}"
+                );
+            }
+        }
+        // The two commands parsed apart keep their own meaning: wire's
+        // --json takes a file, probe has none.
+        assert_eq!(
+            wire("wire --json lamp.json -o lamp.wasm").request.json,
+            Some(PathBuf::from("lamp.json"))
+        );
+        assert!(
+            p("--port p probe --json")
+                .unwrap_err()
+                .contains("unknown option '--json' for probe")
+        );
     }
 
     #[test]
@@ -1654,6 +1782,7 @@ mod tests {
                 espnow: None,
                 udp: None,
                 zenoh: None,
+                json: false,
                 cmd: Cmd::Info
             }
         );
@@ -1666,6 +1795,7 @@ mod tests {
                 espnow: None,
                 udp: None,
                 zenoh: None,
+                json: false,
                 cmd: Cmd::Upload {
                     file: "a.wasm".into(),
                     start: true,

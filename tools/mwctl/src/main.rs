@@ -29,7 +29,11 @@
 //! waits for the trial, and confirms it (retrying while the self-test is
 //! still running), all within the bootrom's trial watchdog window.
 //!
-//! Exit status: 0 success, 1 device or port failure, 2 usage error.
+//! Exit status: 0 success, 2 a usage error, and otherwise the failed
+//! operation's own [`Error::exit_status`] — 1 a device or port failure,
+//! 3 a timeout, 4 a request the device refused, 5 a local file, 6 the
+//! signing key — so a script can tell the cases apart without reading
+//! stderr.
 
 use middleware::fw_ota::StateCode;
 #[cfg(not(target_family = "wasm"))]
@@ -1070,14 +1074,18 @@ fn wire(w: cli::WireCli) -> Result<(), Error> {
     result
 }
 
-/// The exit code for a command's result, reporting a failure.
-fn exit(result: Result<(), impl std::fmt::Display>) -> ExitCode {
+/// One failed operation: the message on stderr and the error's own typed
+/// exit status ([`Error::exit_status`]).
+fn failed(e: &Error) -> ExitCode {
+    eprintln!("mwctl: {e}");
+    ExitCode::from(e.exit_status())
+}
+
+/// The exit code for a command's result: 0, or the failure's typed status.
+fn exit(result: Result<(), Error>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("mwctl: {e}");
-            ExitCode::from(1)
-        }
+        Err(e) => failed(&e),
     }
 }
 
@@ -1087,12 +1095,32 @@ fn main() -> ExitCode {
             print!("{}", cli::HELP);
             ExitCode::SUCCESS
         }
+        // A usage error is status 2 and never an `Error`: nothing was
+        // attempted, so there is no device or file to name.
         Err(e) => {
             eprintln!("mwctl: {e}\n\n{}", cli::HELP);
             ExitCode::from(2)
         }
+        // `--json` on a command with no machine output yet: refused in the
+        // contract's own shape, so a caller that asked for JSON reads JSON
+        // either way, and with the usage status (nothing was attempted).
+        Ok(Parsed::JsonUnsupported { command }) => {
+            mwctl::report::print_envelope(&mwctl::report::envelope_error(
+                "json_unsupported",
+                &format!("'{command}' has no --json output yet; run it without --json"),
+            ));
+            ExitCode::from(2)
+        }
         Ok(Parsed::Key(k)) => exit(key(k)),
-        Ok(Parsed::Auth(a)) => exit(auth(a)),
+        // `auth` reports its own messages (the provider's), not an
+        // `Error`: the catch-all status.
+        Ok(Parsed::Auth(a)) => match auth(a) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("mwctl: {e}");
+                ExitCode::from(1)
+            }
+        },
         Ok(Parsed::Wire(w)) => exit(wire(w)),
         Ok(Parsed::Scout { seconds }) => exit(scout(seconds)),
         Ok(Parsed::Run(c)) => exit(run(c, &mut mwctl::ev::print)),
