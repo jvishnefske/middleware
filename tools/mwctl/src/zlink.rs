@@ -92,9 +92,11 @@ impl std::error::Error for TargetMismatch {}
 ///
 /// * chip `rt1050`: the RT1050's Ethernet MAC ([`target`] of `addressed`),
 ///   whatever it reports;
-/// * a posix-node (its key carries its Zenoh session's id): the reported
-///   node id's first six bytes, but only when that node's session id is
-///   `addressed` (`middleware::zenoh::wire::posix_sender_id`);
+/// * a posix-node: the reported node id's first six bytes, but only when
+///   it is the node addressed: `addressed` is that node id itself
+///   (mw-posix-node declares its keys under its node id), or the session id
+///   derived from it (`middleware::zenoh::wire::posix_sender_id`, a node
+///   whose session id stands in for it);
 /// * an ESP-NOW device behind a gateway (`addressed` is its MAC and two
 ///   zero bytes, `middleware::zenoh_wire::mac_of_id`): that MAC, which is
 ///   what the device verifies, when it reports that same id or none;
@@ -115,7 +117,9 @@ pub fn target_for(
     let first6 = |n: SenderId| [n.0[0], n.0[1], n.0[2], n.0[3], n.0[4], n.0[5]];
     match (reported, middleware::zenoh_wire::mac_of_id(addressed)) {
         (Some(n), _) if expected == Some(addressed) => Ok(first6(n)),
-        (Some(n), Some(mac)) if n == addressed => Ok(mac),
+        // Addressed by the id it reports: a posix-node whose session
+        // carries its node id, or an ESP-NOW device (its MAC).
+        (Some(n), _) if n == addressed => Ok(first6(n)),
         (None, Some(mac)) => Ok(mac),
         (None, None) => Ok(target(addressed)),
         (Some(n), _) => Err(TargetMismatch {
@@ -332,6 +336,17 @@ mod tests {
         assert_eq!(
             target_for("linux-x86_64", session, Some(posix)),
             Ok([p[0], p[1], p[2], p[3], p[4], p[5]])
+        );
+    }
+
+    #[test]
+    fn pn27_a_node_addressed_by_its_own_node_id_signs_for_it() {
+        // mw-posix-node declares its keys under its node id: the id
+        // addressed is the id reported.
+        let node = parse_node("5e110de02a9c4107").unwrap();
+        assert_eq!(
+            target_for("linux-aarch64", node, Some(node)),
+            Ok([0x5e, 0x11, 0x0d, 0xe0, 0x2a, 0x9c])
         );
     }
 
