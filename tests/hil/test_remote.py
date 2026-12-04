@@ -144,9 +144,11 @@ def test_set_show_and_clear_round_trip(tmp_path, capsys):
     capsys.readouterr()
     assert run(tmp_path, MW_ADMIN_URL="https://env.example") == 0
     out = capsys.readouterr().out
-    assert "MW_AUTH_ISSUER" in out and "https://auth.example/realms/mw" in out and "file" in out
-    assert "https://env.example" in out and "environment" in out
-    assert "tls/other.example:7447" in out
+    # Each line: NAME, value, (source ...). Compared as fields, not substrings.
+    rows = {f[0]: (f[1], f[2].strip("(;)")) for f in (line.split() for line in out.splitlines()) if len(f) > 2}
+    assert rows["MW_AUTH_ISSUER"] == ("https://auth.example/realms/mw", "file")
+    assert rows["MW_ADMIN_URL"] == ("https://env.example", "environment")
+    assert rows["MW_ZENOH_ROUTER"] == ("tls/other.example:7447", "file")
     assert run(tmp_path, "clear") == 0
     assert not R.path(env(tmp_path)).exists()
     capsys.readouterr()
