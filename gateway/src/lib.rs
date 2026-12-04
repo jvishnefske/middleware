@@ -18,6 +18,12 @@
 //! streams in [`io`], the remote update client in [`remote`] (binary
 //! `mw-update`).
 //!
+//! [`provision`] is the other half of the crate: the store that turns a
+//! proposed or flashed public key into the one a node pins, the root CLI
+//! that accepts one, and the node record every announcement carries
+//! ([`provision::STATUS`]). A node without an MCU (`mw-posix-node`)
+//! re-exports it rather than copying it.
+//!
 //! # Embedding
 //!
 //! A process that drives the bridge itself (over any byte stream wrapped
@@ -47,6 +53,7 @@
 pub mod bridge;
 pub mod config;
 pub mod io;
+pub mod provision;
 pub mod remote;
 pub mod shell;
 pub mod state;

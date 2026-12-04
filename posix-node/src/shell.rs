@@ -496,7 +496,8 @@ pub struct DeviceParts<F> {
     pub os: Option<crate::os::OsUpdates>,
     /// The board's own certificate store (`sys/cert/*`, [`crate::cert`]).
     pub certs: Option<crate::cert::CertStore>,
-    /// Claiming over SSH (`sys/trust/propose`, [`crate::provision`]).
+    /// Claiming a node with no serial port of its own (`sys/trust/propose`
+    /// and `sys/node/status`, [`crate::provision`]).
     pub provision: Option<crate::provision::Provision>,
 }
 

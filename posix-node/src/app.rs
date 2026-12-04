@@ -247,8 +247,11 @@ async fn run(
         }
     }
     // A key proposed for the SSH claim (crate::provision): pinned only once
-    // root on the machine accepts it.
+    // root on the machine accepts it. Then the node's own record,
+    // read-only: what it is, what it has pinned and how long it has been
+    // up.
     sys_keys.push(crate::provision::PROPOSE.to_owned());
+    sys_keys.push(crate::provision::STATUS.to_owned());
     let sys_tasks = crate::sysnode::serve(
         &ZenohTransport::new(raw_session).with_sender(id),
         &sys,

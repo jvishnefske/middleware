@@ -22,6 +22,16 @@
 //! algorithm). P-256 exists because hardware tokens (TPM 2.0, PIV cards)
 //! sign ECDSA P-256 but not Ed25519.
 //!
+//! # Fingerprints
+//!
+//! A key's **fingerprint** ([`PublicKey::fingerprint`]) is the first 8
+//! bytes of SHA-256 over its wire bytes, written as [`FINGERPRINT_LEN`]
+//! lower-case hex digits: the short name hosts print for an operator to
+//! compare, and the name the fleet rows and the journal give a key. It
+//! identifies a key and authorises nothing; what is pinned or accepted is
+//! always the whole key. It is built in every configuration (no `String`,
+//! no heap), so the hosts and the firmware name a key the same way.
+//!
 //! # Wire format
 //!
 //! | key                 | request body                                 | response body |
@@ -112,6 +122,8 @@ pub const TARGET_LEN: usize = 6;
 pub const CONTROL_MESSAGE_LEN: usize = CONTROL_TAG.len() + 1 + TARGET_LEN + 8;
 /// Length of a signed `sys/payload/start` or `stop` body.
 pub const SIGNED_CONTROL_LEN: usize = 8 + SIGNATURE_LEN;
+/// Hex digits of a key's fingerprint ([`PublicKey::fingerprint`]).
+pub const FINGERPRINT_LEN: usize = 16;
 
 /// The signature algorithm of a pinned key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,6 +222,21 @@ impl PublicKey {
     /// Parses a `sys/trust/claim` body (see [`PublicKey::from_bytes`]).
     pub fn parse_claim(body: &[u8]) -> Result<Self, HandlerError> {
         Self::from_bytes(body).ok_or(HandlerError::InvalidRequest)
+    }
+
+    /// The key's fingerprint (module docs): the first 8 bytes of SHA-256
+    /// over [`PublicKey::as_bytes`] as [`FINGERPRINT_LEN`] lower-case hex
+    /// digits, ASCII. A caller that wants text reads it with
+    /// `core::str::from_utf8` (it is always valid UTF-8).
+    pub fn fingerprint(&self) -> [u8; FINGERPRINT_LEN] {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        let digest = crate::loader::sha256::ImageHash::digest(self.as_bytes());
+        let mut out = [0u8; FINGERPRINT_LEN];
+        for (pair, byte) in out.chunks_exact_mut(2).zip(digest) {
+            pair[0] = DIGITS[usize::from(byte >> 4)];
+            pair[1] = DIGITS[usize::from(byte & 0x0f)];
+        }
+        out
     }
 }
 
@@ -742,6 +769,26 @@ mod tests {
             assert_eq!(s.len(), 2 * N, "hex length");
             core::array::from_fn(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap())
         }
+    }
+
+    /// The name the host side printed before the firmware had one of its
+    /// own (`mw_gateway::provision::fingerprint`, which now wraps this):
+    /// the key is the one that module's tests propose.
+    #[test]
+    fn fingerprint_matches_the_old_provision_output() {
+        let key = PublicKey::from_bytes(&vector::hex::<32>(
+            "a8866ea55f0b88cf59331422fd253e91db379e3089647af8a20c73c64d48b050",
+        ))
+        .unwrap();
+        let fp = key.fingerprint();
+        assert_eq!(core::str::from_utf8(&fp).unwrap(), "360bc79b00ac0878");
+        // The digits are the first 8 bytes of SHA-256 over the wire bytes.
+        let digest = crate::loader::sha256::ImageHash::digest(key.as_bytes());
+        assert_eq!(fp.len(), FINGERPRINT_LEN);
+        assert_eq!(&digest[..4], &vector::hex::<4>("360bc79b"));
+        // Another key is another name.
+        let other = PublicKey::from_bytes(&vector::hex::<32>(vector::PUBLIC_KEY)).unwrap();
+        assert_ne!(other.fingerprint(), fp);
     }
 
     #[test]

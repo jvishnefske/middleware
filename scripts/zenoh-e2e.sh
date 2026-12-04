@@ -9,7 +9,8 @@
 #   operator        mwctl (tool-ci) over --zenoh tls/... --zenoh-tls-dir
 #
 # Checks: the operator reaches the node with its certificate and reads its
-# state; a certificate from another CA and no certificate are refused; a root
+# state and its own record (sys/node/status); a certificate from another CA
+# and no certificate are refused; a root
 # is written over the network, rebooted into on trial and confirmed; and a
 # root that is not confirmed is rolled back by the next power cycle.
 #
@@ -116,6 +117,16 @@ if wait_node; then pass "tool-ci reaches kd240-ci (sys/info)"; else fail "no ans
 say "the operator's view"
 if op info | grep -q '^chip:'; then pass "info: chip"; else fail "info has no chip"; fi
 if op os info | grep -q '^running:      a$'; then pass "os info: running a"; else fail "os info"; fi
+# The node's own record (sys/node/status): in the mesh router's tool-query
+# rule, answered by the node itself with its claim state and its uptime.
+STATUS=$(op request sys/node/status 2>/dev/null || true)
+if echo "$STATUS" | grep -q "^id=$NODE_ID$" &&
+   echo "$STATUS" | grep -q '^claim=unclaimed$' &&
+   echo "$STATUS" | grep -q '^up=[0-9]\+$'; then
+  pass "tool-ci reads sys/node/status over mTLS"
+else
+  fail "sys/node/status: $(echo "$STATUS" | tr '\n' ' ')"
+fi
 
 say "refused: a certificate from another CA, and no certificate"
 if timeout 90 "$MWCTL" --zenoh "$EP" --zenoh-tls-dir "$W/rogue/tool-ci" --node "$NODE_ID" info >/dev/null 2>&1; then

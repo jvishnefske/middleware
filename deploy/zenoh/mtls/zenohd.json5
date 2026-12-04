@@ -48,7 +48,12 @@
         "@mw/node/*/sys/payload/status", "@mw/node/*/sys/payload/binding",
         "@mw/node/*/sys/loader/begin", "@mw/node/*/sys/loader/chunk", "@mw/node/*/sys/loader/commit",
         "@mw/node/*/sys/payload/start", "@mw/node/*/sys/payload/stop", "@mw/node/*/sys/payload/bind",
-        "@mw/node/*/sys/fw/**", "@mw/node/*/sys/os/**"] },
+        "@mw/node/*/sys/fw/**", "@mw/node/*/sys/os/**",
+        // Onboarding: propose a key for the claim (pinned only once root on
+        // the machine accepts it), and read the node's own record (its id,
+        // host, claim state and uptime). `deny-claim` above keeps
+        // `sys/trust/claim` itself off the mesh.
+        "@mw/node/*/sys/trust/propose", "@mw/node/*/sys/node/status"] },
       { id: "asker-see", permission: "allow", flows: ["egress"],
         messages: ["declare_queryable", "reply"], key_exprs: ["@mw/node/*/sys/**"] },
       { id: "tool-subscribe", permission: "allow", flows: ["ingress"], messages: ["declare_subscriber"],

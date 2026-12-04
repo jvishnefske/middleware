@@ -44,9 +44,16 @@ const DIRECT_WAIT_MAX: Duration = Duration::from_secs(15 * 60);
 pub const OS_KEYS: [Key<'static>; 7] = os_keys::ALL;
 
 /// Whether `key` goes straight to the controller rather than through the
-/// gateway's serial frame.
+/// gateway's serial frame: the enrolment and root keys (bodies larger than
+/// a frame) and the provisioning keys ([`crate::provision`]), because
+/// `gw/sys` classifies everything under `sys/trust/` as `Never` and would
+/// refuse to forward a propose, and because the node's own record
+/// (`sys/node/status`, outside `sys/trust/`) is the node's to answer.
 fn is_direct(key: &str) -> bool {
-    key.starts_with("sys/cert/") || key.starts_with("sys/os/") || key == crate::provision::PROPOSE
+    key.starts_with("sys/cert/")
+        || key.starts_with("sys/os/")
+        || key == crate::provision::PROPOSE
+        || key == crate::provision::STATUS
 }
 
 /// The scratch a responder for `key` needs: the request and the answer.
@@ -179,6 +186,7 @@ mod tests {
         }
         assert!(is_direct("sys/cert/install"));
         assert!(is_direct(crate::provision::PROPOSE));
+        assert!(is_direct(crate::provision::STATUS));
         for k in ["sys/info", "sys/log", "sys/manifest", "sys/trust/claim"] {
             assert!(!is_direct(k), "{k}");
         }
