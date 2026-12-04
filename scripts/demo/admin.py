@@ -111,9 +111,16 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def reply(self, status: int, body: dict) -> None:
-        data = json.dumps(body).encode()
+        # The same JSON with <, > and & as \u escapes, so no part of a
+        # body (error text, a stored answer) can be read as markup; nosniff
+        # keeps browsers to the declared type.
+        text = json.dumps(body)
+        for ch, esc in (("&", "\\u0026"), ("<", "\\u003c"), (">", "\\u003e")):
+            text = text.replace(ch, esc)
+        data = text.encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()

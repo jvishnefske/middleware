@@ -187,7 +187,14 @@ fn deployment(options: &RouterOptions, config_json5: &str) -> Value {
             "resources",
             map([
                 ("requests", map([("cpu", s("50m")), ("memory", s("64Mi"))])),
-                ("limits", map([("cpu", s("500m")), ("memory", s("256Mi"))])),
+                (
+                    "limits",
+                    map([
+                        ("cpu", s("500m")),
+                        ("memory", s("256Mi")),
+                        ("ephemeral-storage", s(crate::manifest::EPHEMERAL_STORAGE_LIMIT)),
+                    ]),
+                ),
             ]),
         ),
         (
@@ -218,6 +225,9 @@ fn deployment(options: &RouterOptions, config_json5: &str) -> Value {
     ]);
     let pod = map([
         ("serviceAccountName", s(NAME)),
+        // The router never calls the Kubernetes API (the sidecar has its own
+        // token).
+        ("automountServiceAccountToken", Value::Bool(false)),
         ("terminationGracePeriodSeconds", n(10)),
         (
             "securityContext",
@@ -361,7 +371,12 @@ pub fn manifests(
 ) -> Result<String, RouterError> {
     let ns = &options.namespace;
     let mut docs = vec![
-        object("v1", "ServiceAccount", meta(NAME, ns), []),
+        object(
+            "v1",
+            "ServiceAccount",
+            meta(NAME, ns),
+            [("automountServiceAccountToken", Value::Bool(false))],
+        ),
         object(
             "v1",
             "ConfigMap",

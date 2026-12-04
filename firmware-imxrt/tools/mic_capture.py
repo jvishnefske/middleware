@@ -22,6 +22,7 @@ tone's SNR (power within --tol of the peak against everything else from
 within --tol Hz of it.
 """
 import argparse
+import os
 import re
 import sys
 import wave
@@ -100,15 +101,24 @@ def analyse(signal, rate, tol):
     return peak_hz, snr
 
 
+def input_file(path):
+    """--input resolved; it must be a file under the working directory."""
+    cwd = os.path.realpath(os.getcwd())
+    full = os.path.realpath(path)
+    if not full.startswith(cwd + os.sep) or not os.path.isfile(full):
+        sys.exit(f"--input {path}: not a file under the working directory")
+    return full
+
+
 def main():
     ap = argparse.ArgumentParser(description="SC8: a microphone PCM capture as WAV and its dominant frequency")
-    ap.add_argument("--input", default="-", help="file of [samples] lines, - for stdin")
+    ap.add_argument("--input", default="-", help="file of [samples] lines under the working directory, - for stdin")
     ap.add_argument("--key", default="mic/pcm")
     ap.add_argument("--wav", help="write the capture as a 16-bit mono WAV")
     ap.add_argument("--expect", type=float, help="the tone's frequency in Hz")
     ap.add_argument("--tol", type=float, default=20.0, help="Hz [20]")
     a = ap.parse_args()
-    src = sys.stdin if a.input == "-" else open(a.input, encoding="utf-8", errors="replace")
+    src = sys.stdin if a.input == "-" else open(input_file(a.input), encoding="utf-8", errors="replace")
     rate, batches = parse(src, a.key)
     if rate is None or not batches:
         sys.exit(f"no {a.key} batches in the input")

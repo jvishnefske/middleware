@@ -14,6 +14,6 @@ for t in thumbv6m-none-eabi thumbv7em-none-eabihf riscv32imc-unknown-none-elf; d
   a="target/$t/release/libverify_stack.a"
   syms=$("$BIN/llvm-nm" "$a" | grep -o '_RNv[^ ]*verify_\(ed25519\|p256\)[^ ]*' | sort -u)
   echo "== $t"
-  python3 -I stack.py "$BIN" "$PWD/$a" $syms | grep -E 'worst|indirect' \
+  python3 -I stack.py "$PWD/$a" $syms | grep -E 'worst|indirect' \
     | sed -E 's/_RNv.*(verify_[a-z0-9]+).*: /\1: /'
 done

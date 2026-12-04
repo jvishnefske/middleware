@@ -46,11 +46,25 @@ static bool wire_is(const uint8_t* got, int n, const char* hex) {
   return true;
 }
 
+// True when n is an encoder's length of a whole wire frame (not an error
+// code, and within kMaxWire).
+static bool is_frame_len(int n) { return n >= 1 && static_cast<size_t>(n) <= bf::kMaxWire; }
+
+// Copies a wire frame's run (the frame without its delimiter) into run, which
+// holds kMaxWire bytes, and returns the run's length; 0 (and a failure) when
+// n is not a frame length.
+static size_t copy_run(const uint8_t* wire, int n, uint8_t* run) {
+  CHECK(is_frame_len(n));
+  if (!is_frame_len(n)) return 0;
+  const auto len = static_cast<size_t>(n - 1);
+  std::memcpy(run, wire, len);
+  return len;
+}
+
 // Decodes a wire frame (delimiter included) copied into run.
 static int decode_wire(const uint8_t* wire, int n, uint8_t* run, bf::Msg* msg) {
   if (n < 1) return n;
-  std::memcpy(run, wire, static_cast<size_t>(n - 1));
-  return bf::decode_run(run, static_cast<size_t>(n - 1), msg);
+  return bf::decode_run(run, copy_run(wire, n, run), msg);
 }
 
 // Raw bytes plus their CRC, COBS-encoded into run (no delimiter).
@@ -117,21 +131,22 @@ static void host_frames_round_trip() {
   // Largest Send, all zeros (worst case for COBS), fits kMaxWire.
   uint8_t big[bf::kMaxData] = {};
   int n = bf::encode_send(kDev, big, sizeof big, out, sizeof out);
-  CHECK(n > 0 && static_cast<size_t>(n) <= bf::kMaxWire);
+  CHECK(is_frame_len(n));
+  if (!is_frame_len(n)) return;
   for (int i = 0; i + 1 < n; ++i) CHECK(out[i] != 0);
   CHECK(out[n - 1] == 0);
-  std::memcpy(run, out, static_cast<size_t>(n - 1));
-  CHECK(bf::decode_host(run, static_cast<size_t>(n - 1), &m) == bf::kSend);
+  size_t r = copy_run(out, n, run);
+  CHECK(bf::decode_host(run, r, &m) == bf::kSend);
   CHECK(m.data_len == bf::kMaxData && std::memcmp(m.mac, kDev, 6) == 0);
 
   n = bf::encode_query(out, sizeof out);
-  std::memcpy(run, out, static_cast<size_t>(n - 1));
-  CHECK(bf::decode_host(run, static_cast<size_t>(n - 1), &m) == bf::kQuery);
+  r = copy_run(out, n, run);
+  CHECK(bf::decode_host(run, r, &m) == bf::kQuery);
 
   // Bridge->host frames are valid but not host frames.
   n = bf::encode_sent(true, kDev, out, sizeof out);
-  std::memcpy(run, out, static_cast<size_t>(n - 1));
-  CHECK(bf::decode_host(run, static_cast<size_t>(n - 1), &m) == bf::kErrNotHost);
+  r = copy_run(out, n, run);
+  CHECK(bf::decode_host(run, r, &m) == bf::kErrNotHost);
 
   // A buffer one byte short is refused, not overrun.
   n = bf::encode_query(out, 5);
@@ -149,6 +164,8 @@ static void bad_frames_are_rejected() {
 
   // Corrupted CRC.
   int n = bf::encode_query(out, sizeof out);
+  CHECK(n >= 2 && is_frame_len(n));
+  if (n < 2 || !is_frame_len(n)) return;
   out[n - 2] ^= 0x01;
   CHECK(decode_wire(out, n, run, &m) == bf::kErrCrc);
 

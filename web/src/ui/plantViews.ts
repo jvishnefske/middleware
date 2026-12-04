@@ -433,7 +433,7 @@ export function phasesView(ev: PlantViewEvents): PhasesView {
           h(
             "select",
             {},
-            option("", st === "running" ? "none (done at once)" : "none (done at once)", cur === ""),
+            option("", "none (done at once)", cur === ""),
             ...[...new Set([...flows, ...(cur ? [cur] : [])])].map((f) => option(f, flows.includes(f) ? f : `${f} (no such flow)`, f === cur)),
             option("+new", "new body flow...", false),
           ),

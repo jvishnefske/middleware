@@ -14,7 +14,7 @@ if [[ -n "${NODE_BIN:-}" ]]; then
   export PATH="$NODE_BIN:$PATH"
 fi
 if [[ ! -d node_modules ]]; then
-  npm ci
+  npm ci --ignore-scripts
 fi
 if [[ "${REBUILD_WASM:-0}" == "1" || ! -f src/pkg/protocol_wasm.js ]]; then
   npm run build:wasm

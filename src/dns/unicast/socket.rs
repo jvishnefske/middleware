@@ -207,9 +207,12 @@ impl<const M: usize> UnicastDnsSdBuilder<M> {
         let conf = match (self.conf, self.nameserver) {
             (Some(c), _) => Some(c),
             (None, Some(_)) => None,
-            (None, None) => Some(ResolvConf::parse(&std::fs::read_to_string(
-                RESOLV_CONF_PATH,
-            )?)),
+            // Boxed: the read's state lives on the heap, not inline in
+            // this builder's future, which callers already nest deeply
+            // (DnsSd::new()); inline it overflowed a test thread's stack.
+            (None, None) => Some(ResolvConf::parse(
+                &Box::pin(tokio::fs::read_to_string(RESOLV_CONF_PATH)).await?,
+            )),
         };
         let server = self
             .nameserver

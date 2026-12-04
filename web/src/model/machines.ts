@@ -583,7 +583,7 @@ export function machineRefsUsed(ws: WorkspaceJson): { events: string[]; states: 
     if (typeof v !== "string" || v === "") continue;
     (f === "EVENT" ? events : states).add(v);
   }
-  return { events: [...events].sort(), states: [...states].sort() };
+  return { events: [...events].sort((a, b) => Number(a > b) - Number(a < b)), states: [...states].sort((a, b) => Number(a > b) - Number(a < b)) };
 }
 
 /** The workspace with references to `<id>.<from>` (a state or an event)

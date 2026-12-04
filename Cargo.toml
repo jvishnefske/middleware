@@ -81,7 +81,7 @@ istio = ["grpc"]
 mdns = ["std", "dep:tokio", "tokio?/net", "dep:socket2"]
 # Unicast DNS-SD (RFC 6763 over ordinary DNS: SRV/TXT/A/AAAA lookups and
 # browsing through a resolver), `dns::unicast`. Host only, like `mdns`.
-dns-sd = ["std", "dep:tokio", "tokio?/net", "dep:getrandom"]
+dns-sd = ["std", "dep:tokio", "tokio?/net", "tokio?/fs", "dep:getrandom"]
 # The in-process backend `transport::memory` for tests and examples (host
 # only: std and tokio's timers). Integration tests enable it through the
 # self dev-dependency below.
@@ -139,7 +139,7 @@ middleware = { path = ".", features = ["memory"] }
 futures = { version = "0.3", default-features = false, features = ["executor"] }
 # The S88 phase command contract on these traits (`tests/recipe_wire.rs`).
 recipe-core = { path = "recipe-core" }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "io-util", "fs"] }
 # `zenoh_lite`'s codec is checked byte for byte against Zenoh's own
 # (ZN1), pinned to the `zenoh` version in Cargo.lock. Host tests only.
 zenoh-codec = "=1.10.1"

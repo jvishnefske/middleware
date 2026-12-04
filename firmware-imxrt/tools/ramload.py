@@ -51,8 +51,21 @@ def llvm_tool(name):
     return path
 
 
+def elf_file(path):
+    """`path` as an absolute path to an existing ELF file (so a tool never
+    takes it for an option), or exit."""
+    full = os.path.abspath(path)
+    if not full.startswith(os.sep) or not os.path.isfile(full):
+        sys.exit(f"{path}: not a file")
+    with open(full, "rb") as f:
+        if f.read(4) != b"\x7fELF":
+            sys.exit(f"{path}: not an ELF file")
+    return full
+
+
 def symbols(elf):
     """Demangled symbol name -> address."""
+    elf = elf_file(elf)
     out = subprocess.run([llvm_tool("llvm-nm"), "-C", elf], capture_output=True, text=True, check=True).stdout
     syms = {}
     for line in out.splitlines():
@@ -64,6 +77,7 @@ def symbols(elf):
 
 def section_address(elf, name):
     """VMA of section `name`."""
+    elf = elf_file(elf)
     out = subprocess.run([llvm_tool("llvm-objdump"), "-h", elf], capture_output=True, text=True, check=True).stdout
     for line in out.splitlines():
         parts = line.split()
@@ -164,6 +178,7 @@ def load(elf, listen_seconds=0.0, quiet=False, release=True, session=None):
     callers that check the image came up (flash.py) pass `release=False`.
     """
     say = (lambda *a: None) if quiet else print
+    elf = elf_file(elf)
     with tempfile.TemporaryDirectory() as d:
         blob_path = os.path.join(d, "image.bin")
         subprocess.run([llvm_tool("llvm-objcopy"), "-O", "binary", elf, blob_path], check=True)
