@@ -11,7 +11,7 @@
 # and services.mw-posix-node.zenohRouter to use another one.
 #
 # LAN: the node listens for Zenoh peers on tcp/0.0.0.0:7447 and announces
-# itself by DNS-SD (_mw-node._tcp), so `mwctl scout`, `just lan` and tests/hil
+# itself by DNS-SD (_mw-node._tcp), so `mwctl scout`, `just discover` and tests/hil
 # find it and `mwctl --zenoh tcp/<ip>:7447 --node <id>` reaches it. Any
 # Ethernet NIC takes DHCP, and the firewall opens the listener (TCP 7447) and
 # DNS-SD (UDP 5353). SSH is on; the host brings the keys.

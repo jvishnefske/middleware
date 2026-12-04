@@ -27,8 +27,28 @@ use crate::device::Info;
 use crate::report::status_name;
 use middleware::SenderId;
 
-/// Default scouting time of `mwctl scout`.
+/// Default scouting time of `mwctl scout`: on a LAN the multicast answers
+/// arrive within milliseconds.
 pub const DEFAULT_SECONDS: u64 = 1;
+/// How long each of the three queries (two admin spaces, `sys/info`) waits
+/// for replies.
+pub const QUERY_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+/// Time for the session's connections to come up before querying.
+pub const SETTLE: std::time::Duration = std::time::Duration::from_millis(50);
+/// How long the session tries the scouted locators, in milliseconds
+/// (Zenoh's `connect/timeout_ms`).
+pub const CONNECT_TIMEOUT_MS: u64 = 50;
+
+/// The longest a scan of `seconds` takes: the scout, the connections and
+/// the queries each running to their limit.
+pub const fn worst_case(seconds: u64) -> std::time::Duration {
+    std::time::Duration::from_millis(
+        seconds * 1000
+            + CONNECT_TIMEOUT_MS
+            + SETTLE.as_millis() as u64
+            + 3 * QUERY_WAIT.as_millis() as u64,
+    )
+}
 
 /// A Zenoh `Hello`: a router or peer that answered the scout.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -378,7 +398,8 @@ pub fn run(seconds: u64) -> Result<Vec<Row>, crate::error::Error> {
 #[cfg(feature = "zenoh")]
 mod shell {
     use super::{
-        Answer, Heard, Linked, Row, attribute, merge, node_of_key, parse_admin, zid_of_admin_key,
+        Answer, CONNECT_TIMEOUT_MS, Heard, Linked, QUERY_WAIT, Row, SETTLE, attribute, merge,
+        node_of_key, parse_admin, zid_of_admin_key,
     };
     use crate::device::Info;
     use crate::error::Error;
@@ -386,10 +407,6 @@ mod shell {
     use zenoh::config::WhatAmI;
     use zenoh::query::{ConsolidationMode, QueryTarget};
 
-    /// How long the admin and `sys/info` queries wait for replies.
-    const QUERY_WAIT: Duration = Duration::from_millis(500);
-    /// Time for the session's connections to come up before querying.
-    const SETTLE: Duration = Duration::from_millis(50);
     /// Stop scouting early when no new Hello arrives within this window
     /// and at least one peer has been heard. On a LAN with μs latency
     /// every peer answers in the first few ms; waiting the full `seconds`
@@ -478,13 +495,14 @@ mod shell {
         // own, no listener, and an unreachable locator is not fatal.
         let mut config = zenoh::Config::default();
         let list = serde_json::to_string(&connect).map_err(zerr)?;
+        let connect_timeout = CONNECT_TIMEOUT_MS.to_string();
         for (k, v) in [
             ("mode", "\"peer\""),
             ("scouting/multicast/enabled", "false"),
             ("scouting/gossip/enabled", "false"),
             ("listen/endpoints", "[]"),
             ("connect/endpoints", list.as_str()),
-            ("connect/timeout_ms", "50"),
+            ("connect/timeout_ms", connect_timeout.as_str()),
             ("connect/exit_on_failure", "false"),
         ] {
             config.insert_json5(k, v).map_err(zerr)?;
@@ -599,6 +617,18 @@ mod tests {
             node: Some(NODE),
             caps: Caps::NONE,
         }
+    }
+
+    #[test]
+    fn h4_a_default_scan_ends_within_five_seconds() {
+        use std::time::Duration;
+        assert_eq!(DEFAULT_SECONDS, 1);
+        assert_eq!(QUERY_WAIT, Duration::from_millis(500));
+        assert_eq!(SETTLE, Duration::from_millis(50));
+        assert_eq!(CONNECT_TIMEOUT_MS, 50);
+        assert_eq!(worst_case(DEFAULT_SECONDS), Duration::from_millis(2600));
+        assert!(worst_case(DEFAULT_SECONDS) <= Duration::from_secs(5));
+        assert_eq!(worst_case(10), Duration::from_millis(11_600));
     }
 
     fn heard(zid: &str, whatami: &str, locs: &[&str]) -> Heard {

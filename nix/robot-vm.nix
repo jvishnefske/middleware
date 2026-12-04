@@ -23,6 +23,9 @@
   services.mw-robot = {
     enable = true;
     package = robotPackage;
+    # No server is built in: robot.env in the shared directory below
+    # (`mw robot enroll --robot-dir`) names the SPIRE server and gateway.
+    serverFromEnvFile = true;
   };
 
   virtualisation.vmVariant = {

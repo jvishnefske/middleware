@@ -892,6 +892,7 @@ mod tests {
             .with_claim(public);
         let t = Timeouts {
             request: std::time::Duration::from_millis(50),
+            settle: std::time::Duration::from_millis(50),
             begin: std::time::Duration::from_millis(50),
             retries: 1,
         };

@@ -8,7 +8,7 @@ rules (OS5b, OS5c, OS7); this page is how they were found.
 ## Being found on the LAN
 
 **The host opens the firewall, not the node module.** A flashed Pi took a
-DHCP address and answered ping, but `just lan` never listed it. TCP 22 was
+DHCP address and answered ping, but `just discover lan` never listed it. TCP 22 was
 refused at once (sshd off: no key provisioned), while TCP 7447 timed out:
 the firewall dropped the Zenoh listener, the scouts (UDP 7446) and DNS-SD
 (UDP 5353). `nix/posix-node.nix` leaves the firewall to the host;

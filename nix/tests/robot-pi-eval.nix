@@ -18,7 +18,7 @@
 #     networking.wireless declares no network
 #   * networkd does DHCP on eth0 and wlan0 by default
 #   * with the posix-node, the firewall opens its listener (TCP 7447),
-#     DNS-SD (UDP 5353) and Zenoh scouting (UDP 7446), so `just lan` finds it
+#     DNS-SD (UDP 5353) and Zenoh scouting (UDP 7446), so `just discover lan` finds it
 #   * the image is an `img.zst` with the Pi firmware partition
 { pkgs, lib, configs, piServices }:
 let

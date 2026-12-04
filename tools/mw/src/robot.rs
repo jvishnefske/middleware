@@ -22,9 +22,13 @@
 //! `join-token` (mode 0600), `bundle.spiffe` and `robot.env`, the
 //! `KEY=value` overrides spire-agent, mw-envoy and mw-robot read:
 //! `MW_ROBOT_NAME`, `MW_SPIRE_SERVER_ADDRESS`, `MW_GATEWAY_ADDRESS`,
-//! `MW_GATEWAY_PORT` and `MW_ZENOH_GATEWAY_PORT` (the robots' h2c and Zenoh
-//! both go through the mesh gateway port). `robot.env` is written whole,
-//! so it replaces any overrides already there. The SPIRE server port is
+//! `MW_GATEWAY_PORT`, `MW_GATEWAY_SNI`, `MW_ZENOH_GATEWAY_PORT` and
+//! `MW_ZENOH_SNI` (the robots' h2c and Zenoh both go through the mesh
+//! gateway port). Those are all the server settings the module requires at
+//! service start, so an image with no server built in runs once enrolled.
+//! The addresses and host names are the caller's ([`Site`]); none is a
+//! default here. `robot.env` is written whole, so it replaces any
+//! overrides already there. The SPIRE server port is
 //! the module's `spireServerPort` option (30081), not a runtime setting,
 //! so [`files`] refuses a `robot-join` that names another one
 //! ([`JoinError::SpirePort`]).
@@ -179,9 +183,26 @@ pub struct File {
     pub mode: u32,
 }
 
+/// The servers a robot is told about (`MW_LAB_NODES`, `MW_GATEWAY_SNI` and
+/// `MW_ZENOH_SNI` in `mw`'s environment).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Site {
+    /// Address of a lab node: the SPIRE server and the mesh gateway.
+    pub node_address: String,
+    /// Host name the gateway serves robots' h2c under.
+    pub gateway_sni: String,
+    /// Host name the gateway serves the Zenoh router under.
+    pub zenoh_sni: String,
+}
+
 /// The enrollment files for robot `name`, whose SPIRE server and mesh
-/// gateway are at `node_address` (module docs).
-pub fn files(name: &Name, join: &Join, node_address: &str) -> Result<[File; 3], JoinError> {
+/// gateway are those of `site` (module docs).
+pub fn files(name: &Name, join: &Join, site: &Site) -> Result<[File; 3], JoinError> {
+    let Site {
+        node_address,
+        gateway_sni,
+        zenoh_sni,
+    } = site;
     if join.spire_port != DEFAULT_SPIRE_PORT {
         return Err(JoinError::SpirePort(join.spire_port));
     }
@@ -204,7 +225,9 @@ pub fn files(name: &Name, join: &Join, node_address: &str) -> Result<[File; 3], 
                  MW_SPIRE_SERVER_ADDRESS={node_address}\n\
                  MW_GATEWAY_ADDRESS={node_address}\n\
                  MW_GATEWAY_PORT={port}\n\
-                 MW_ZENOH_GATEWAY_PORT={port}\n",
+                 MW_GATEWAY_SNI={gateway_sni}\n\
+                 MW_ZENOH_GATEWAY_PORT={port}\n\
+                 MW_ZENOH_SNI={zenoh_sni}\n",
                 port = join.mesh_port
             ),
             mode: 0o644,
@@ -270,7 +293,12 @@ mod tests {
             bundle: "{\"keys\":[]}".into(),
         };
         let name = Name::parse("robot", "r1").unwrap();
-        let [t, b, e] = files(&name, &j, "192.168.66.11").unwrap();
+        let site = Site {
+            node_address: "192.168.66.11".into(),
+            gateway_sni: "apps.example.test".into(),
+            zenoh_sni: "zenohd.apps.example.test".into(),
+        };
+        let [t, b, e] = files(&name, &j, &site).unwrap();
         assert_eq!(
             (t.name, t.contents.as_str(), t.mode),
             ("join-token", "tok\n", 0o600)
@@ -283,14 +311,33 @@ mod tests {
             (e.name, e.contents.as_str()),
             (
                 "robot.env",
-                "MW_ROBOT_NAME=r1\nMW_SPIRE_SERVER_ADDRESS=192.168.66.11\nMW_GATEWAY_ADDRESS=192.168.66.11\nMW_GATEWAY_PORT=30443\nMW_ZENOH_GATEWAY_PORT=30443\n"
+                "MW_ROBOT_NAME=r1\nMW_SPIRE_SERVER_ADDRESS=192.168.66.11\nMW_GATEWAY_ADDRESS=192.168.66.11\nMW_GATEWAY_PORT=30443\nMW_GATEWAY_SNI=apps.example.test\nMW_ZENOH_GATEWAY_PORT=30443\nMW_ZENOH_SNI=zenohd.apps.example.test\n"
             )
         );
-        // Every key is one nix/robot.nix reads.
+        // Every key is one nix/robot.nix reads, and every server setting
+        // the module requires at service start is written: an enrolled
+        // robot needs nothing built into its image.
         let module = include_str!("../../../nix/robot.nix");
-        for line in e.contents.lines() {
-            let key = line.split_once('=').unwrap().0;
+        let keys: Vec<&str> = e
+            .contents
+            .lines()
+            .map(|l| l.split_once('=').unwrap().0)
+            .collect();
+        for key in &keys {
             assert!(module.contains(key), "{key} is not in nix/robot.nix");
+        }
+        let list = |name: &str| -> Vec<&str> {
+            let at = module.find(&format!("{name} = [")).unwrap();
+            let body = &module[at..];
+            body[body.find('[').unwrap() + 1..body.find(']').unwrap()]
+                .split('"')
+                .filter(|w| w.starts_with("MW_"))
+                .collect()
+        };
+        let required = [list("agentVars"), list("envoyVars")].concat();
+        assert_eq!(required.len(), 6, "{required:?}");
+        for key in required {
+            assert!(keys.contains(&key), "robot.env lacks {key}");
         }
         assert!(module.contains("envFile = \"${stateDir}/robot.env\""));
         let other = Join {
@@ -298,7 +345,7 @@ mod tests {
             ..j
         };
         assert_eq!(
-            files(&name, &other, "192.168.66.11"),
+            files(&name, &other, &site),
             Err(JoinError::SpirePort(31081))
         );
     }

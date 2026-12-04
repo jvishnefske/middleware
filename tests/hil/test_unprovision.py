@@ -1,5 +1,6 @@
-"""`unprovision` picks one board by index or name, and never erases without a
-per-chip path. Pure: no board is touched."""
+"""`just provision erase` (unprovision.py) picks one board by index or name,
+with the selection `discover`, `provision` and `push lan` share (boards.py),
+and never erases without a per-chip path. Pure: no board is touched."""
 
 from __future__ import annotations
 
@@ -21,39 +22,55 @@ BOARDS = [
 
 
 def test_index_is_one_based():
-    assert U.select(BOARDS, "1") is BOARDS[0]
-    assert U.select(BOARDS, "3") is BOARDS[2]
+    assert B.select(BOARDS, "1") is BOARDS[0]
+    assert B.select(BOARDS, "3") is BOARDS[2]
 
 
 def test_index_out_of_range_is_an_error():
     for bad in ("0", "4"):
-        with pytest.raises(U.UnprovisionError, match="no board with index"):
-            U.select(BOARDS, bad)
+        with pytest.raises(B.SelectError, match="no board with index"):
+            B.select(BOARDS, bad)
 
 
 def test_name_matches_tty_serial_node_chip_or_id():
-    assert U.select(BOARDS, "/dev/ttyACM1") is BOARDS[1]
-    assert U.select(BOARDS, "0123abcd") is BOARDS[0]  # USB serial, any case
-    assert U.select(BOARDS, "00FF00FF00FF00FF") is BOARDS[2]  # LAN node
-    assert U.select(BOARDS, "nrf52833") is BOARDS[1]  # chip
-    assert U.select(BOARDS, BOARDS[2].id) is BOARDS[2]
+    assert B.select(BOARDS, "/dev/ttyACM1") is BOARDS[1]
+    assert B.select(BOARDS, "0123abcd") is BOARDS[0]  # USB serial, any case
+    assert B.select(BOARDS, "00FF00FF00FF00FF") is BOARDS[2]  # LAN node
+    assert B.select(BOARDS, "nrf52833") is BOARDS[1]  # chip
+    assert B.select(BOARDS, BOARDS[2].id) is BOARDS[2]
 
 
 def test_unknown_name_is_an_error_that_says_how_to_list():
-    with pytest.raises(U.UnprovisionError, match="just unprovision"):
-        U.select(BOARDS, "/dev/ttyUSB9")
+    with pytest.raises(B.SelectError, match="just discover"):
+        B.select(BOARDS, "/dev/ttyUSB9")
 
 
 def test_ambiguous_name_asks_for_the_index():
     same = [usb("/dev/ttyACM0", "A", "rp2350"), usb("/dev/ttyACM1", "B", "rp2350")]
-    with pytest.raises(U.UnprovisionError, match="use the index instead: 1, 2"):
-        U.select(same, "rp2350")
+    with pytest.raises(B.SelectError, match="use the index instead: 1, 2"):
+        B.select(same, "rp2350")
 
 
 def test_listing_numbers_every_board_from_one():
-    lines = U.numbered(BOARDS)
+    lines = B.numbered(BOARDS)
     assert [line.split()[0] for line in lines] == ["1", "2", "3"]
     assert "/dev/ttyACM0" in lines[0]
+
+
+def test_erase_without_a_target_lists_the_boards_and_exits_2(monkeypatch, capsys):
+    monkeypatch.setattr(U.B, "build_mwctl", lambda: None)
+    monkeypatch.setattr(U.B, "discover", lambda mw, **kw: BOARDS)
+    assert U.main([]) == 2
+    out = capsys.readouterr().out
+    assert "just provision erase <index|name>" in out
+    assert [ln.split()[0] for ln in out.splitlines()[1:]] == ["1", "2", "3"]
+
+
+def test_erase_reports_a_bad_index(monkeypatch, capsys):
+    monkeypatch.setattr(U.B, "build_mwctl", lambda: None)
+    monkeypatch.setattr(U.B, "discover", lambda mw, **kw: BOARDS)
+    assert U.main(["9"]) == 1
+    assert "no board with index 9" in capsys.readouterr().err
 
 
 def test_unknown_chip_is_refused():

@@ -170,7 +170,7 @@ jobs:
         with:
           workspaces: firmware-stm32
       # One image linked at 0x0800_0000: the .bin is for the ROM's USB DFU
-      # (just provision-stm32-dfu), the .elf for an SWD probe.
+      # (just provision stm32-dfu), the .elf for an SWD probe.
       - name: Build
         run: |
           (cd firmware-stm32 && cargo build --release --locked --bin stm32-base)

@@ -88,8 +88,10 @@ pub async fn pass<O: Opener>(
             };
             if kind == CertKind::Os {
                 // A root needs a signed control request to boot and confirm,
-                // and this pass holds no signing key: `just os-update` does it.
-                r.result = "skipped: a Linux root is installed with `just os-update` (signed control)".into();
+                // and this pass holds no signing key: `just provision os` does it.
+                r.result =
+                    "skipped: a Linux root is installed with `just provision os` (signed control)"
+                        .into();
                 reports.push(r);
                 continue;
             }

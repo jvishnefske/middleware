@@ -231,7 +231,12 @@ fn ms66_robot_enrollment_lands_in_the_robot_dir() {
     let vm_s = vm.display().to_string();
     let out = success(&lab.mw(
         &["robot", "enroll", "r1", "--robot-dir", &vm_s],
-        &[("MW_LAB_DIR", "/")],
+        &[
+            ("MW_LAB_DIR", "/"),
+            ("MW_LAB_NODES", "10.9.0.1,10.9.0.2"),
+            ("MW_GATEWAY_SNI", "apps.example.test"),
+            ("MW_ZENOH_SNI", "zenohd.apps.example.test"),
+        ],
     ));
     assert!(out.contains("enrolled robot r1"), "{out}");
     assert_eq!(
@@ -251,9 +256,9 @@ fn ms66_robot_enrollment_lands_in_the_robot_dir() {
     let bundle = std::fs::read_to_string(vm.join("bundle.spiffe")).unwrap();
     assert!(bundle.contains("\"spiffe_sequence\": 1"));
     let env = std::fs::read_to_string(vm.join("robot.env")).unwrap();
-    assert!(
-        env.contains("MW_SPIRE_SERVER_ADDRESS=192.168.66.11\nMW_GATEWAY_ADDRESS=192.168.66.11\n"),
-        "{env}"
+    assert_eq!(
+        env,
+        "MW_ROBOT_NAME=r1\nMW_SPIRE_SERVER_ADDRESS=10.9.0.1\nMW_GATEWAY_ADDRESS=10.9.0.1\nMW_GATEWAY_PORT=30443\nMW_GATEWAY_SNI=apps.example.test\nMW_ZENOH_GATEWAY_PORT=30443\nMW_ZENOH_SNI=zenohd.apps.example.test\n"
     );
 }
 

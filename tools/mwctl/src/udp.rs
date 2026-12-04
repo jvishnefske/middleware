@@ -262,6 +262,7 @@ mod tests {
         s.connect(addr).unwrap();
         let t = Timeouts {
             request: Duration::from_millis(200),
+            settle: Duration::from_millis(200),
             begin: Duration::from_millis(200),
             retries: 1,
         };

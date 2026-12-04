@@ -90,7 +90,7 @@ in
         Open the node's LAN side in the firewall: the listen port (TCP),
         DNS-SD (UDP 5353) and Zenoh multicast scouting (UDP 7446). Without it
         a firewall drops the scouts and the queries, and `mwctl scout` /
-        `just lan` never see the node. Nothing is opened while listen is null.
+        `just discover lan` never see the node. Nothing is opened while listen is null.
       '';
     };
 

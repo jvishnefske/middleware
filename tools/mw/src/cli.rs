@@ -51,8 +51,13 @@ OPTIONS:
     -h, --help     Print this help
 
 ENVIRONMENT:
-    MW_REPO, MW_LAB_DIR, MW_LAB_NODES, MW_KUBECONFIG, MW_TEMPO_URL, MW_IMAGE_TAG,
-    MW_SSH_USER (see the README section \"Ops with mw\").
+    MW_LAB_NODES   comma-separated node addresses, server first; no default,
+                   required by load and robot enroll
+    MW_GATEWAY_SNI, MW_ZENOH_SNI
+                   host names the mesh gateway serves robots' h2c and the
+                   Zenoh router under; no default, required by robot enroll
+    MW_REPO, MW_LAB_DIR, MW_KUBECONFIG, MW_TEMPO_URL, MW_IMAGE_TAG, MW_SSH_USER
+                   optional (see the README section \"Ops with mw\").
 
 Every step runs one program with an argument vector (no shell). The first
 failing step stops the run. Exit status is 0 on success, 1 when a step

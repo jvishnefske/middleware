@@ -491,10 +491,6 @@ fn op_name(op: ControlOp) -> &'static str {
     }
 }
 
-/// How long `--zenoh` waits for the board to answer at first (it may be
-/// reconnecting to a host that just started listening).
-#[cfg(feature = "zenoh")]
-const ZENOH_WAIT_SECONDS: u64 = 30;
 /// How long a firmware update over Zenoh waits for the board to come back
 /// on trial (reset, boot, DHCP, reconnect) before confirming.
 #[cfg(feature = "zenoh")]
@@ -535,8 +531,10 @@ fn run_zenoh(cli: &cli::Cli, z: &cli::ZenohTarget) -> Result<(), Error> {
         Some(dir) => Some(mwctl::zlink::tls_from_dir(dir)?),
         None => None,
     };
-    let mut link = ZenohLink::open(&route, node, tls)?.with_timeout(cli.timeout);
-    link.wait_for_board(Duration::from_secs(ZENOH_WAIT_SECONDS))?;
+    // `--timeout`, when given, is the timeout of a query on an ordinary
+    // key; the first sys/info is asked again for 5 s whatever it says.
+    let mut link = ZenohLink::open(&route, node, tls, z.timeout)?;
+    link.wait_for_board(mwctl::zlink::board_wait(z.timeout))?;
     let mut dev = Device::new(link);
     let key = match &cli.cmd {
         Cmd::FwUpdate { key, .. }

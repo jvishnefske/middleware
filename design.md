@@ -1574,7 +1574,12 @@ and helm with stand-ins that fail).
   module's `/var/lib/mw-robot/` contract (MS44): `join-token` mode 0600,
   `bundle.spiffe`, and `robot.env` with only keys `nix/robot.nix` reads
   (`MW_ROBOT_NAME`, `MW_SPIRE_SERVER_ADDRESS`, `MW_GATEWAY_ADDRESS`,
-  `MW_GATEWAY_PORT`, `MW_ZENOH_GATEWAY_PORT`); a SPIRE port other than the
+  `MW_GATEWAY_PORT`, `MW_GATEWAY_SNI`, `MW_ZENOH_GATEWAY_PORT`,
+  `MW_ZENOH_SNI`), which include all six server settings the module
+  requires at service start (JC14), so an image with no server built in
+  runs once enrolled. The addresses come from `MW_LAB_NODES` and the two
+  host names from `MW_GATEWAY_SNI` and `MW_ZENOH_SNI` in `mw`'s
+  environment; none has a default (JC8). A SPIRE port other than the
   module's 30081 is refused, since the image cannot be told it at run
   time — `tools/mw/src/robot.rs`:
   `ms62_parses_the_lab_output_with_extra_lines`,
@@ -1650,9 +1655,15 @@ SPIRE (1.11) is too far behind the lab's SPIRE server (1.15). Checks named
   `/var/lib/mw-robot`, so the image holds no secret), spiffe-helper as uid
   1000 writing the SVID, key and bundle to `/run/spiffe`, Envoy (admin
   127.0.0.1:15000, h2c 127.0.0.1:15001, Zenoh TCP 127.0.0.1:17447) and the
-  robot app as uid 1000. An unprovisioned robot boots with Envoy and the
-  app up and spire-agent held back by its path condition —
-  `checks.robot-boots` (subtest "unprovisioned robot boots").
+  robot app as uid 1000. An unprovisioned robot boots with the app up and
+  spire-agent held back by its path condition. Envoy is up too when every
+  setting of its own is in `environmentDefaults`; when one is left to
+  `robot.env` (`serverFromEnvFile`, JC14) Envoy is held back until that
+  file exists. Either way no unit has failed —
+  `checks.robot-boots` (subtest "unprovisioned robot boots: the app up,
+  envoy and the agent held back, nothing failed"), `checks.robot-pi-boots`
+  (subtest "services up without a Pico, nothing failed", with the settings
+  built in).
 - [x] MS45 Provisioned through `/var/lib/mw-robot` against a SPIRE server in
   the sandbox, the robot attests, receives `spiffe://infra.local/robot/test`
   for selector `unix:uid:1000`, Envoy loads that SVID without a restart
@@ -2703,7 +2714,7 @@ to WM9); no board has run it yet.
   it: `cam_jpeg_view` (26.5 KB image) keeps a 30.0 KB module where wasmi
   keeps 127 KB (64-bit host), and the bound covers every payload.
 - [x] WM8 Both backends build for every platform architecture
-  (`scripts/check-wasm-backends.sh`, `just wasm-backends`):
+  (`scripts/check-wasm-backends.sh`, `just provision wasm`):
 
   | target | platforms | wasmi | micro |
   |---|---|---|---|
@@ -3991,8 +4002,8 @@ yet (`+no-wasm`, payload capacity 0).
 - **Applications:** a firmware for the same board (the pickup winder) puts
   its own keys beside the system ones with `requests::Node`: keys under
   `sys/` always go to the base handler and never reach the application.
-- **Install:** `just fw-build stm32g0b1`, then `just provision-stm32
-  <VID:PID[:SERIAL]>` (SWD, probe-rs) or `just provision-stm32-dfu` (the
+- **Install:** `just provision build stm32g0b1`, then `just provision stm32
+  <VID:PID[:SERIAL]>` (SWD, probe-rs) or `just provision stm32-dfu` (the
   ROM's USB DFU: hold BOOT, press RESET). Both write internal flash only
   (NF5).
 
@@ -4649,9 +4660,11 @@ open).
   escaped (`\u{1b}`, `\r`, ...), never passed to the terminal, as
   `[pub]` lines already did by switching to hex; printable Unicode is
   kept — `report::tests::events_are_one_readable_line`.
-- [x] H4 `mwctl scout [--seconds N]` (feature `zenoh`; `just lan`) lists
-  the middleware nodes on the local network in one table: a Zenoh
-  multicast scout (`224.0.0.224:7446`) for N s [default 3], then each
+- [x] H4 `mwctl scout [--seconds N]` (feature `zenoh`; `just discover lan`)
+  lists the middleware nodes on the local network in one table: a Zenoh
+  multicast scout (`224.0.0.224:7446`) for N s [default 1, a whole number;
+  the waits that follow are in JC10: a default scan ends within 2.6 s,
+  `scout::tests::h4_a_default_scan_ends_within_five_seconds`], then each
   scouted router's and peer's sessions from its admin space (`@/*/router`,
   `@/*/peer`), which is where clients such as the RT1050 appear, then one
   query on `@mw/node/*/sys/info` for every node's chip, firmware and
@@ -5835,7 +5848,7 @@ OCOTP's shadow registers).
   The check names FLASH `OPTR` writes through the PAC, `set_rdp`,
   `set_obl_launch` and `set_optstrt`, the OTP and option byte addresses,
   STM32CubeProgrammer, `st-flash --area=option` and `dfu-util` on an
-  alternate setting other than 0; `just provision-stm32` refuses an image
+  alternate setting other than 0; `just provision stm32` refuses an image
   with a section in 0x1FFF_0000–0x1FFF_FFFF, and `just
   provision-stm32-dfu` writes alternate setting 0 (internal flash) only —
   `scripts/check-no-fuse-writes.sh` (checked against planted violations).
@@ -6874,7 +6887,7 @@ the same root key, channel and cert as the MCU payloads and firmware
   `mw-updater` does not install roots: it holds the root public key, not a
   signing key, and a root needs signed control to boot and confirm. Its pass
   reports an `Os` release as `skipped` (decision rules unchanged, `up8`).
-  `just os-update <image> <cert> <version>` (`tests/hil/os_update.py`) does
+  `just provision os <image> <cert> <version>` (`tests/hil/os_update.py`) does
   the install over the LAN with the operator's key (`MW_HIL_KEY` or
   `MW_HIL_PKCS11`).
 - [ ] OS8 **On the board: not yet.** The first `kd240-ab` card has to boot
@@ -6897,19 +6910,282 @@ the same root key, channel and cert as the MCU payloads and firmware
   has `browse(seconds, type)` and `--json`, and `boards.discover` turns each
   instance into a Zenoh board (`tcp/<ip>:<port>`, node = the instance label),
   merged with scouting and `MW_HIL_LAN` by node id. `--mw-no-mdns` and
-  `just provision --no-mdns` leave it out. *(tests/hil `test_parsers`:
+  `provision.py --no-mdns` leave it out. *(tests/hil `test_parsers`:
   `dnssd_*`)*
 - [x] KD2 The KD240 console is a USB board: `0403:6011` is also the
   Colorlight's FT4232H, so `UsbKind` matches the product string and the
   interface (`KD Carrier Card`, interface 01 = FT4232H channel B = `ttyPS1`).
   The Colorlight's ports are never probed. *(`test_kd240_console_*`)*
-- [x] KD3 `just devices` lists the LAN and the USB; `just kd240` asks the
-  board for `info` and `board`; `just provision` skips a `linux-*` board
-  with "deploy with `just os-update`" instead of failing.
+- [x] KD3 `just discover` lists the LAN and the USB in one numbered list
+  (JC2), the KD240's console and its LAN node among them, each followed by
+  its board (from its manifest) and its `os info`; the console gets one
+  300 ms probe, and `MW_HIL_KD240_WAIT_S` restores a wait for a board that
+  is still booting (JC10). `just provision` skips a `linux-*` board with
+  "deploy with `just provision os`" instead of failing. *(tests/hil
+  `test_discover`: `test_kd240_details_are_part_of_the_listing`,
+  `test_kd240_console_gets_one_short_probe_unless_a_wait_is_asked_for`;
+  `test_parsers`: `test_kd240_console_board_is_a_linux_board_not_installed`)*
 - [ ] KD4 The lathe repo's KD240 flake (cross-repo): `services.mw-posix-node`
   with `localSerial = "/dev/ttyPS1"`, the `serial-getty@ttyPS1` disabled,
   the firewall open for the listen port and UDP 5353, and the `osSlots` /
   `osState` of the `kd240-ab` card. Not done here.
+
+### Operator commands (`justfile`, JC…)
+
+The root `justfile` is the operator's surface: six commands over `mwctl`,
+`tests/hil` and the scripts. The pure tests below run under
+`pytest tests/hil` with no board attached and under `cargo test -p mwctl`
+and `cargo test -p mw`. A requirement left open says what is outstanding.
+
+- [ ] JC1 `just --list` shows exactly six recipes: `discover`, `provision`,
+  `remote`, `auth`, `push` and `demo`. Every other recipe is private (its
+  name starts with `_`, or it is marked `[private]`). The recipes they
+  replace are gone with no alias (CHANGELOG.md has the list). Each command
+  prints its usage and exits 2 for an argument it does not know.
+  *(tests/hil `test_provision`: `test_installers_are_private_recipes`,
+  `test_every_install_recipe_exists_in_the_justfile`,
+  `test_index_is_an_optional_positional_and_list_is_gone`; `test_discover`:
+  `test_discover_usage_error_exits_2`; `test_push`: `test_usage_errors`)*
+  Outstanding: no test reads `just --list`, so the count of six is checked
+  by eye.
+- [x] JC2 `just discover [lan|usb] [seconds]` prints one numbered list of the
+  boards: USB boards (sysfs, then each board's `sys/info`), and LAN nodes
+  from Zenoh scouting, DNS-SD and `MW_HIL_LAN`. No argument scans both.
+  `seconds` is a whole number of at least 1 and may be given alone. The
+  order is the index: USB boards first (ttys in name order, then BOOTSEL
+  devices), then LAN boards by node id; a board found on both is listed
+  once, under USB. `just discover lan` reads USB too and prints only the
+  LAN rows, each under the index it has in the whole list. `just discover`,
+  `just provision <index>`, `just provision erase <index>` and
+  `just push lan <file> <index>` list with `boards.discover` and
+  `boards.numbered` and pick with `boards.select`, so a board has one
+  index while the same boards are attached. The raw scout and DNS-SD
+  tables are not printed (`mwctl scout` and `scripts/mdns-browse.py` print
+  them). `just discover usb` with no board builds nothing.
+  *(tests/hil `test_discover`: `test_usb_only_never_scans_the_lan`,
+  `test_lan_only_never_reads_usb` (the library call; the command reads USB
+  to number), `test_both_kinds_list_usb_first_then_the_lan_in_a_stable_order`,
+  `test_one_board_on_usb_and_the_lan_is_listed_once_under_usb`,
+  `test_unknown_kind_is_refused`,
+  `test_a_kind_filter_keeps_each_boards_own_index`,
+  `test_the_listing_prints_the_index_select_takes`,
+  `test_discover_arguments`,
+  `test_discover_usb_with_no_board_builds_nothing`; `test_unprovision`:
+  `test_index_is_one_based`, `test_index_out_of_range_is_an_error`,
+  `test_listing_numbers_every_board_from_one`; `test_provision`:
+  `test_an_index_takes_that_board_only_by_the_shared_numbering`)*
+- [ ] JC3 `just provision` installs the current firmware on every board that
+  needs it. `just provision <index>` (digits only) installs on that board,
+  whether or not it needs it. Arguments that start with `--` go to
+  `tests/hil/provision.py` (`--build`, `--all`, `--no-lan`, `--no-mdns`,
+  `--env-only`, `--enroll-lan`, `--mwctl`, `--scout-seconds`, a whole
+  number); `--list` is gone. Its sub-commands are the rest of the bench
+  work:
+
+  | sub-command | what |
+  |---|---|
+  | `udev` | the udev rules for the RP and ESP boards and the KD240 carrier (sudo) |
+  | `wasm [--no-xtensa]` | `scripts/check-wasm-backends.sh` (WM8) |
+  | `build <chip> [variant]` | build one chip's firmware; no chip lists them |
+  | `erase <index>` | remove one board's pinned key; takes an index or a name, and with neither lists the boards and exits 2 |
+  | `os <image> <cert> <version>` | a Linux root onto the KD240 over the LAN (OS7) |
+  | `check [pytest args]` | `pytest tests/hil` with the arguments passed through |
+  | `image` | the Raspberry Pi SD image; prints its path |
+  | `x86 <target> [--reboot]` | the generic x86_64 system onto a machine's USB stick |
+
+  Any other first argument prints the usage and exits 2. The per-chip
+  install steps are the private recipes `_install-<chip>`;
+  `tests/hil/boards.py` calls them, an operator does not.
+  *(tests/hil `test_provision`: all six tests; `test_unprovision`:
+  `test_erase_without_a_target_lists_the_boards_and_exits_2`,
+  `test_erase_reports_a_bad_index`,
+  `test_name_matches_tty_serial_node_chip_or_id`)* Outstanding: the
+  recipe's dispatch on its first argument has no test, and an install is a
+  hardware run.
+- [x] JC4 `just push lan <file> [index]` sends a file to a board found by
+  discovery, USB boards included, on the board's own link. With no index
+  and one board it takes that board; with several it lists them and sends
+  nothing. `just push remote <file> <node>` sends to node `<node>` (16 hex
+  digits) through `MW_ZENOH_ROUTER`, which must be `tls/host:port`, with
+  the certificate in `MW_ZENOH_TLS_DIR`. A `.wasm` file goes through
+  `mwctl upload --start`, a `.uf2`, `.bin` or `.slot` file through
+  `mwctl fw update`; any other file is refused. The request is signed with
+  `MW_HIL_PKCS11`, or with `MW_HIL_KEY` when that is unset. Refused before
+  anything is sent or built: an unsigned push over Zenoh (`lan` or
+  `remote`), a firmware image for a board reached over UDP, and a board in
+  BOOTSEL. *(tests/hil `test_push`:
+  `test_a_wasm_file_is_a_payload_and_an_image_is_firmware`,
+  `test_payload_argv_is_upload_start_and_firmware_argv_is_fw_update`,
+  `test_lan_argv_goes_directly_to_the_board`,
+  `test_lan_refuses_what_mwctl_would_refuse_later`,
+  `test_remote_argv_goes_through_the_router_over_mtls`,
+  `test_no_index_uses_the_only_board_and_lists_several`,
+  `test_remote_needs_the_router_and_the_tls_directory`,
+  `test_usage_errors`)* The tests pin the argument vectors; a push to a
+  board is a hardware run.
+- [ ] JC5 `just auth [login|status|token|logout]` runs `mwctl auth` with
+  that verb against `MW_AUTH_ISSUER` (JC6); no argument is `login`, and any
+  other argument prints the usage and exits 2. Outstanding: the recipe has
+  no test; `mwctl auth` itself is covered by mwctl's `auth` tests and the
+  demo (`just demo`).
+- [x] JC6 **No default server.** The four variables that name a remote
+  server (`MW_AUTH_ISSUER`, `MW_ADMIN_URL`, `MW_ZENOH_ROUTER`,
+  `MW_ZENOH_TLS_DIR`) have no built-in value. Each is taken from the
+  process environment (an empty value counts as unset), else from
+  `remote.env` (JC7), else it is unset. A command that needs an unset one
+  stops before it contacts anything, with a message that names the
+  variable and `just remote`: `MW_ZENOH_ROUTER is not set: export it, or
+  store it with: just remote router <tls/host:port>`. *(tests/hil
+  `test_remote`: `test_environment_wins_over_the_file_and_unset_is_named`,
+  `test_unset_is_an_error_naming_the_variable_and_just_remote`;
+  `test_push`: `test_remote_needs_the_router_and_the_tls_directory`;
+  `test_provision`:
+  `test_the_mesh_identity_reads_the_router_from_remote_env`)*
+- [x] JC7 `just remote [auth <issuer-url>] [admin <url>] [router
+  <tls/host:port>] [tls <dir>] [clear]` writes
+  `$XDG_CONFIG_HOME/mwctl/remote.env`, else `~/.config/mwctl/remote.env`,
+  beside `auth.json`: mode 0600, in a directory made 0700, replaced
+  atomically. A call sets the values it names and keeps the others;
+  `clear` removes the stored values (alone it removes the file, with new
+  values it keeps only those). A value is checked before anything is
+  stored: the two URLs are `https://<host>`, or plain `http` to localhost
+  or 127.0.0.1 only, with no `user@`; the router is `tls/host:port`; the
+  TLS directory exists and is stored as an absolute path; an empty value
+  is refused. With no argument it prints each of the four variables, its
+  value in effect and its origin (the environment, the file, or unset).
+  Readers take only lines of the form `NAME=value` whose name is one of the
+  four; every other line is ignored, no value is expanded or unquoted, and
+  the file is never sourced. A recipe that needs a value in a shell gets
+  quoted `export` lines, so a value cannot run a command. *(tests/hil
+  `test_remote`: `test_the_file_sits_beside_auth_json`,
+  `test_only_the_four_names_are_read_and_nothing_is_evaluated`,
+  `test_exports_are_quoted_so_a_shell_never_evaluates_a_value`,
+  `test_the_file_is_written_0600_in_a_0700_directory`,
+  `test_values_are_validated_before_they_are_stored`,
+  `test_set_show_and_clear_round_trip`,
+  `test_a_bad_value_stores_nothing_and_an_unknown_word_is_a_usage_error`)*
+- [x] JC8 `tools/mw` names no server by default. `MW_LAB_NODES` has no
+  default; `mw load` and `mw robot enroll` need it and fail at plan time,
+  exit status 2, with `mw: MW_LAB_NODES is not set: set it to the
+  comma-separated node addresses, server first`. `mw robot enroll` also
+  needs `MW_GATEWAY_SNI` and `MW_ZENOH_SNI`, each a host name, and writes
+  them to `robot.env` (MS62). Unset, empty and blank are the same. Every
+  other command plans without any of them.
+  *(`cargo test -p mw`: `tools/mw/src/env.rs`: `no_server_is_a_default`; `tools/mw/src/plan.rs`:
+  `no_server_is_built_in`; `tools/mw/src/robot.rs`:
+  `ms62_files_follow_the_robot_dir_contract`; `tools/mw/tests/dry_run.rs`:
+  `ms64_usage_and_plan_errors_exit_2`)*
+- [ ] JC9 Defaults that stay, because they are not servers of ours:
+  loopback endpoints of a daemon on the same host (`tcp/127.0.0.1:...` in
+  `updates/`, `robot/` and `nix/posix-node.nix`); in-cluster service names
+  rendered into manifests, which name a peer inside the cluster the
+  manifest is applied to; the web page deriving `wss://updates.<site>`
+  from the host name it was served from; and example hosts in help text
+  and tests, which nothing connects to. No other default names a host.
+  Outstanding: no script searches the sources for one; the list was made by
+  reading them.
+- [x] JC10 Default waits of a request and of a scan.
+
+  | what | was | is |
+  |---|---|---|
+  | scan window: `mwctl scout`, `just discover`, `mdns-browse.py --seconds`, `provision.py --scout-seconds`, pytest `--mw-scout-seconds` | 3 s | 1 s |
+  | scout settle, connect timeout, query wait | 500 ms, 2000 ms, 2 s | 50 ms, 50 ms, 500 ms |
+  | worst-case default scan | about 12 s | 2.6 s |
+  | `mwctl --timeout` over serial and UDP; HIL `Mwctl.timeout_ms` | 1000 ms, 1500 ms | 300 ms |
+  | one Zenoh query | 8 s for every key | 2 s, with the floors below |
+  | first `sys/info` over Zenoh | 30 s | asked again for 5 s |
+  | KD240 console in discovery | a 45 s wait | one 300 ms probe; `MW_HIL_KD240_WAIT_S` restores a wait |
+
+  A request the board answers only after some work has a floor, one
+  classification for every link (`link::pace`). A longer `--timeout` wins;
+  a shorter one does not shorten a floor.
+
+  | class | keys | serial and UDP | Zenoh |
+  |---|---|---|---|
+  | settle | `sys/payload/start`, bind, `sys/net/addr`, fw abort, fw reboot, `sys/peer/*` | 1 s | 1 s |
+  | settle | fw chunk | 1 s | 8 s |
+  | erase | loader begin and commit, trust claim, fw begin and confirm | 5 s | 8 s |
+  | hash | fw commit | 15 s | 8 s |
+  | root | every `sys/os/*` request except info | (not served) | 8 s |
+
+  *(mwctl:
+  `link::tests::the_default_request_timeout_is_300_ms_and_the_floors_stay`,
+  `timeouts_extend_the_requests_that_erase`;
+  `zlink::tests::ordinary_queries_wait_2_s_and_the_erasing_ones_8_s`,
+  `an_explicit_timeout_sets_ordinary_queries_and_never_shortens_a_floor`,
+  `the_first_sys_info_waits_5_s_unless_a_longer_timeout_is_given`;
+  `scout::tests::h4_a_default_scan_ends_within_five_seconds`;
+  `cli::tests::h4_scout_needs_no_link_and_takes_only_seconds`,
+  `the_default_timeout_is_300_ms_on_a_port_and_over_udp`;
+  tests/hil `test_discover`:
+  `test_kd240_console_gets_one_short_probe_unless_a_wait_is_asked_for`,
+  `test_provision`: `test_index_is_an_optional_positional_and_list_is_gone`)*
+- [x] JC11 `--timeout` on a `--zenoh` or `--zenoh-listen` route sets the
+  timeout of a query on an ordinary key (it was ignored there); not given,
+  Zenoh's 2 s applies, not the serial 300 ms. It never shortens the 5 s
+  wait for the first `sys/info` and lengthens it only above 5000 ms. It is
+  not taken with `--espnow`, which has its own timing. `MW_USB_TIMEOUT_MS`
+  (a serial port) and `MW_NET_TIMEOUT_MS` (UDP and Zenoh) set the request
+  timeout the recipes and `tests/hil` pass to `mwctl` as `--timeout`, 300
+  by default on every route, so a Zenoh query from the recipes waits
+  300 ms or its floor. On a zenoh-listen route, where the board connects
+  to the host, they pass none. A value that is not a whole number of at
+  least 1 is an error that names the variable. *(mwctl:
+  `cli::tests::timeout_is_kept_for_a_zenoh_route_only_when_given`,
+  `zlink::tests::an_explicit_timeout_sets_ordinary_queries_and_never_shortens_a_floor`,
+  `the_first_sys_info_waits_5_s_unless_a_longer_timeout_is_given`;
+  tests/hil `test_discover`:
+  `test_timeouts_default_to_300_ms_and_follow_the_environment`; `test_push`:
+  `test_lan_argv_goes_directly_to_the_board`,
+  `test_remote_argv_goes_through_the_router_over_mtls`)*
+- [ ] JC12 Waits on a person or a reboot. The BOOTSEL wait (a person
+  holding a button) is 30 s, was 120 s; `MW_HIL_BOOTSEL_WAIT_S` (seconds)
+  overrides it, and `BOOTSEL_WAIT` is read when that is unset. Not
+  shortened: the wait for a board to come back after an install or an
+  erase (`boards.reattach`, `unprovision.SETTLE_SECONDS`), `os update`,
+  and the ceilings on subprocesses. A board that takes its usual time to
+  reboot after `just provision` is still reported as installed.
+  *(tests/hil `test_unprovision`:
+  `test_the_wait_is_bounded_by_settle_seconds`,
+  `test_a_board_that_answers_after_a_moment_is_success`)* Outstanding: the
+  BOOTSEL wait is in the `_install-rp2350` recipe with no test, and the
+  reattach after an install needs a board.
+- [x] JC13 The scan a recipe asks for is the scan that runs. `mwctl scout`
+  takes a whole number of seconds; the recipes pass one (a fraction is
+  rounded up), and a scout that exits non-zero is reported on stderr with
+  its message: the boards the other sources found are still listed and
+  `just discover` exits 1. (Provisioning passed `--seconds 1.0`, mwctl
+  refused it, and the unchecked exit meant boards reachable only by
+  scouting were never found.) One `mwctl` serves every recipe: it is built
+  when first needed, once, with the features `zenoh,auth`, so a second
+  command links nothing; `MWCTL` names a binary to use instead. (The
+  device listing built it twice with different features and relinked on
+  every run.) *(tests/hil `test_discover`:
+  `test_scout_seconds_reach_mwctl_as_a_whole_number`,
+  `test_scout_exit_status_is_checked_and_stderr_surfaced`,
+  `test_a_failing_scout_is_reported_and_the_rest_is_still_found`,
+  `test_one_mwctl_build_covers_scout_tls_and_auth`)*
+- [ ] JC14 The robot module names no server. In `nix/robot.nix`
+  `services.mw-robot.environmentDefaults` defaults to `{ }`, and the six
+  server settings (`MW_SPIRE_SERVER_ADDRESS`, `MW_GATEWAY_ADDRESS`,
+  `MW_GATEWAY_PORT`, `MW_GATEWAY_SNI`, `MW_ZENOH_GATEWAY_PORT`,
+  `MW_ZENOH_SNI`) have no default. A system sets all six there, or sets
+  `services.mw-robot.serverFromEnvFile` (default false) and leaves the
+  rest to `robot.env`; one that does neither fails an assertion that names
+  the missing settings. The robot VM (`nix/robot-vm.nix`) and the Pi image
+  (`nix/robot-pi.nix`) set `serverFromEnvFile`, so `robot.env` is required
+  on them. At run time `spire-agent` and `mw-envoy` start through a check:
+  a setting still unset stops the unit with exit status 78 and the line
+  `<unit>: <VAR> is not set: set it in /var/lib/mw-robot/robot.env ...`,
+  and the unit is not restarted. When an Envoy setting is left to
+  `robot.env`, `mw-envoy` has `ConditionPathExists` on that file, so an
+  unprovisioned image boots with Envoy held back and nothing failed
+  (MS44). *(`checks.robot-boots`, subtests "unprovisioned robot boots: the
+  app up, envoy and the agent held back, nothing failed" and "a robot.env
+  that leaves a server setting out stops the unit, naming it")*
+  Outstanding: the check is a VM test and has not been recorded as run
+  since the change, and no check evaluates a system that sets neither
+  option to see the assertion.
 
 ### DMA routes (ABI 4)
 

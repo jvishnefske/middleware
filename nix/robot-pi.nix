@@ -105,6 +105,9 @@ in
     enable = true;
     package = robotPackage;
     envoy.concurrency = 1;
+    # One image for every site: no server is built in, and robot.env
+    # (mw-provision, or `mw robot enroll --robot-host`) names them.
+    serverFromEnvFile = true;
   };
   services.mw-gateway = {
     enable = true;
@@ -117,7 +120,7 @@ in
     after = [ "mw-provision.service" ];
   };
   # openFirewall: the node's LAN side (its listener, DNS-SD, Zenoh
-  # scouting), so `mwctl scout` / `just lan` find the Pi.
+  # scouting), so `mwctl scout` / `just discover lan` find the Pi.
   services.mw-posix-node = lib.mkIf (posixNodePackage != null) {
     enable = true;
     package = posixNodePackage;

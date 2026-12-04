@@ -42,11 +42,11 @@
 //! | request  | erases | per-attempt timeout ([`crate::link::Timeouts`]) | kept alive |
 //! |----------|--------|-------------------------------------------------|------------|
 //! | `begin`  | 1 (block 0) | 5 s floor | [`erase_wait`]`(1)` = 5 s (RT image) |
-//! | `chunk`  | 1 (the first chunk of every other 256 KiB block) | `--timeout` (1 s) | [`erase_wait`]`(1)` = 5 s (RT image) |
+//! | `chunk`  | 1 (the first chunk of every other 256 KiB block) | 1 s floor | [`erase_wait`]`(1)` = 5 s (RT image) |
 //! | `commit` | 1 (the record) + hashing the image | 15 s | — |
 //! | `confirm`| 1 (the record) | 5 s floor | — |
-//! | `abort`  | 2 (the record, block 0) | `--timeout` (1 s) | [`erase_wait`]`(2)` = 9 s |
-//! | `reboot` | 1 (the record, normally already saved) | `--timeout` | — (an unanswered reboot is accepted) |
+//! | `abort`  | 2 (the record, block 0) | 1 s floor | [`erase_wait`]`(2)` = 9 s |
+//! | `reboot` | 1 (the record, normally already saved) | 1 s floor | — (an unanswered reboot is accepted) |
 //!
 //! "Kept alive": when the link gives up on such a request (every attempt
 //! timed out), it is sent again until that long has passed since the first
@@ -685,6 +685,7 @@ mod tests {
     fn device(fake: FakeDevice) -> Device<Link<FakeDevice>> {
         let t = Timeouts {
             request: Duration::from_millis(50),
+            settle: Duration::from_millis(50),
             begin: Duration::from_millis(50),
             retries: 1,
         };
@@ -1187,8 +1188,9 @@ mod tests {
         for key in [fw::BEGIN, fw::COMMIT, fw::CONFIRM] {
             assert!(t.for_key(key) > RT_BLOCK_ERASE, "{}", key.as_str());
         }
-        // Chunks and abort use the plain timeout; they are kept alive.
+        // Chunks and abort have the 1 s floor only; they are kept alive.
         assert!(t.for_key(fw::CHUNK) < RT_BLOCK_ERASE);
+        assert!(t.for_key(fw::ABORT) < RT_BLOCK_ERASE);
         assert_eq!(erase_wait(1), Duration::from_secs(5));
         assert_eq!(erase_wait(2), Duration::from_secs(9));
         // The first chunk of the second 256 KiB block erases it: its reply
@@ -1241,6 +1243,7 @@ mod tests {
     fn rt15_a_kept_alive_request_gives_up_after_its_wait() {
         let t = Timeouts {
             request: Duration::from_millis(1),
+            settle: Duration::from_millis(1),
             begin: Duration::from_millis(1),
             retries: 1,
         };

@@ -125,19 +125,31 @@ uid 1000. The app speaks
 plain h2c to `127.0.0.1:15001` and Zenoh TCP to `127.0.0.1:17447`; Envoy's
 admin is on `127.0.0.1:15000`. The h2c listener keeps the request's
 `:authority`, which must match the robot VirtualService's host. The Zenoh
-listener opens TLS to the gateway with SNI `zenohd.apps.infra.local`
-(`MW_ZENOH_SNI`), so the gateway needs a TLS server for that host that
-routes TCP to zenohd.
+listener opens TLS to the gateway with the SNI in `MW_ZENOH_SNI` (the
+Zenoh router's host name at the site), so the gateway needs a TLS server
+for that host that routes TCP to zenohd.
 
 Nothing site specific or secret is built in. The robot reads it at boot
 from `/var/lib/mw-robot`: `join-token` (from `just helm::robot-join <name>
 unix:uid:1000`), `bundle.spiffe` (the SPIFFE-format trust bundle from
 ConfigMap `spire-system/spire-bundle`), and optionally `robot.env`, whose
-`KEY=value` lines override `MW_SPIRE_SERVER_ADDRESS` (default
-192.168.66.11), `MW_GATEWAY_ADDRESS` (192.168.66.11), `MW_GATEWAY_PORT`
-(30443), `MW_GATEWAY_SNI` (`apps.infra.local`), `MW_ZENOH_GATEWAY_PORT`
-(30443) and `MW_ZENOH_SNI`. The SPIRE agent starts only once the token and
-bundle are there. The rest boots without them.
+`KEY=value` lines override `MW_SPIRE_SERVER_ADDRESS`, `MW_GATEWAY_ADDRESS`,
+`MW_GATEWAY_PORT`, `MW_GATEWAY_SNI`, `MW_ZENOH_GATEWAY_PORT` and
+`MW_ZENOH_SNI`. The module has no default for any of these six server
+settings (`services.mw-robot.environmentDefaults` defaults to `{ }`). A
+system either sets all six there, or sets
+`services.mw-robot.serverFromEnvFile = true` and leaves them to `robot.env`;
+one that does neither fails an assertion that names what is missing. The
+robot VM and the Raspberry Pi image in this repository set
+`serverFromEnvFile`, so on them `robot.env` is required (`mw robot enroll`
+writes it with all six).
+
+The SPIRE agent starts only once the token and bundle are there. When an
+Envoy setting is left to `robot.env`, `mw-envoy` starts only once that file
+exists, so an unprovisioned image boots with the app up, Envoy and the agent
+held back, and no failed unit. A setting that is still unset when
+`spire-agent` or `mw-envoy` starts stops that unit with exit status 78 and a
+log line that names the variable; the unit is not restarted.
 
 `nix run .#robot-vm` boots the module as a QEMU guest with the console on
 the terminal (root logs in automatically). The host directory given by
@@ -421,14 +433,147 @@ the VM itself over ssh (`--robot-host`), or a staging directory under
 
 Every command is planned before anything runs, and `--dry-run` prints the
 plan instead of running it. Each step is one program with its argument
-vector, never a shell line, and the first failing step stops the run. The
-defaults follow the lab: nodes 192.168.66.11 and .12, the `apps`
-namespace, and the lab repository in `~/src/k8s-logstash-logging`, whose
-kubeconfig is fetched once into `target/mw/lab.yaml`. `MW_REPO`,
-`MW_LAB_DIR`, `MW_LAB_NODES`, `MW_KUBECONFIG`, `MW_TEMPO_URL`,
-`MW_IMAGE_TAG` and `MW_SSH_USER` override them. SSH to lab nodes never
+vector, never a shell line, and the first failing step stops the run.
+`MW_LAB_NODES` (comma-separated node addresses, server first) has no
+default. `mw load` and `mw robot enroll` need it and fail at plan time, with
+exit status 2 and `mw: MW_LAB_NODES is not set: set it to the comma-separated
+node addresses, server first`; every other command runs without it.
+`mw robot enroll` also needs `MW_GATEWAY_SNI` and `MW_ZENOH_SNI` (the host
+names the mesh gateway serves the robots' h2c and the Zenoh router under)
+and writes them to `robot.env`. The other defaults follow the lab: the `apps` namespace, and
+the lab repository in `~/src/k8s-logstash-logging`, whose kubeconfig is
+fetched once into `target/mw/lab.yaml`. `MW_REPO`, `MW_LAB_DIR`,
+`MW_KUBECONFIG`, `MW_TEMPO_URL`, `MW_IMAGE_TAG` and `MW_SSH_USER` override
+them. SSH to lab nodes never
 prompts and, like the lab's own scripts, does not pin host keys, because
 the VMs are rebuilt on an isolated bridge.
+
+## Commands (`just`)
+
+The root `justfile` has six commands. `just` with no argument lists them, and
+each prints its usage for an argument it does not know.
+
+| command | what it does |
+|---|---|
+| `just discover [lan\|usb] [seconds]` | Lists the boards, numbered: USB boards (sysfs, then each board's `sys/info`), and LAN nodes found by Zenoh scouting, DNS-SD (`_mw-node._tcp`) and `MW_HIL_LAN`. No argument scans both. `seconds` is the LAN scan window, a whole number, 1 by default; it may be given alone (`just discover 4`). |
+| `just provision [index]` | Installs the current base firmware on every board that needs it. With an index it installs on that board, also when it is already current. Arguments that start with `--` go to `tests/hil/provision.py` (`--build`, `--all`, `--no-lan`, `--no-mdns`, `--env-only`, `--enroll-lan`, `--mwctl`, `--scout-seconds`). Sub-commands: `udev` (udev rules for picotool and espflash, uses sudo), `wasm [--no-xtensa]` (both interpreter backends for every platform), `build <chip> [variant]` (build one chip's firmware; no chip lists them), `erase <index>` (remove a board's pinned key; an index or a name, and none lists the boards), `os <image> <cert> <version>` (a Linux root onto the KD240 over the LAN), `check [pytest args]` (the hardware-in-the-loop tests), `image` (the Raspberry Pi SD image), `x86 <target> [--reboot]` (the generic x86_64 system onto a machine's USB stick). |
+| `just remote [auth <issuer-url>] [admin <url>] [router <tls/host:port>] [tls <dir>] [clear]` | Stores the remote servers in `~/.config/mwctl/remote.env`. No argument prints what is in effect and where each value came from. |
+| `just auth [login\|status\|token\|logout]` | `mwctl auth ...` against `MW_AUTH_ISSUER`. The default is `login`. |
+| `just push lan <file> [index]` and `just push remote <file> <node>` | Sends a file to a board. A `.wasm` file is a payload (`mwctl upload --start`); a `.uf2`, `.bin` or `.slot` file is a firmware image (`mwctl fw update`). Both are signed with `MW_HIL_PKCS11` or, when that is unset, `MW_HIL_KEY`. `remote` reaches node `<node>` through `MW_ZENOH_ROUTER` over mutual TLS. |
+| `just demo [all\|up\|provision\|verify\|down\|updates]` | The end-to-end demo (`docs/demo.md`); no argument runs all of it. `updates` is the updates channel demo (`scripts/updates-demo.sh`). |
+
+The per-chip install steps are private recipes (`_install-<chip>`) that
+`just provision` calls. They are not for direct use.
+
+One `mwctl` serves every command: it is built once, with the features
+`zenoh,auth`, when a command first needs it. `MWCTL` names a binary to use
+instead of building one.
+
+### The index
+
+A board has one index, the number `just discover` prints in front of it.
+`just provision <index>`, `just provision erase <index>` and
+`just push lan <file> <index>` take it. USB boards come first (ttys in name
+order, then boards in BOOTSEL), then the LAN boards by node id. A board
+found on both is listed once, under USB. `just discover lan` shows only the
+LAN rows, each with the index it has in the whole list. A KD240 row is
+followed by its board (from its manifest) and its `os info`.
+
+`just discover` prints this list only. `mwctl scout` prints the raw scouting
+table and `scripts/mdns-browse.py` the DNS-SD answers. A scout that fails is
+reported on stderr; the boards the other sources found are still listed, and
+the command exits 1.
+
+Find the boards, then install the firmware on one of them:
+
+```sh
+just discover            # USB and LAN, numbered
+just discover usb        # only USB
+just discover lan 3      # only the LAN, listening for 3 s
+just provision 2         # board 2 of that list, even if it is current
+just provision           # every board that needs it
+```
+
+Push a payload or a firmware image to a discovered board, on USB or the LAN:
+
+```sh
+export MW_HIL_KEY=~/keys/release.key     # or MW_HIL_PKCS11=mw-release
+just push lan blink.wasm 2               # upload and start on board 2
+just push lan rp-base-rp2350-0.61-update.uf2 2
+```
+
+With no index and exactly one board, `push lan` takes that board; with
+several it lists them and sends nothing. It refuses, before anything is
+sent, an unsigned push to a board reached over Zenoh, a firmware image for a
+board reached over UDP, and a board that sits in BOOTSEL (install its
+firmware first with `just provision <index>`).
+
+Set the remote servers once, sign in, and push through the router:
+
+```sh
+just remote auth https://sso.example.org/realms/site \
+            admin https://admin.example.org \
+            router tls/zenoh.example.org:7447 \
+            tls ~/.config/mwctl/tls
+just remote              # what is in effect, and from where
+just auth                # sign in (device login); just auth status shows who
+just push remote blink.wasm 310441d265f82484
+```
+
+`push remote` needs a router of the form `tls/host:port`, a signing key
+(`MW_HIL_PKCS11` or `MW_HIL_KEY`) and a node id of 16 hex digits.
+
+### Remote servers
+
+No server address is built in. Four variables name the remote servers:
+`MW_AUTH_ISSUER` (the OpenID Connect issuer), `MW_ADMIN_URL` (the enrolment
+server), `MW_ZENOH_ROUTER` (the router, `tls/host:port`) and
+`MW_ZENOH_TLS_DIR` (the directory with the client certificate, key and CA).
+Each is taken from the process environment first (an empty value counts as
+unset), then from `remote.env`, the file `just remote` writes:
+`$XDG_CONFIG_HOME/mwctl/remote.env`, else `~/.config/mwctl/remote.env`,
+beside `auth.json`, mode 0600. Only `NAME=value` lines for those four names
+are read from the file; it is never sourced as shell. A command that needs a
+variable that is set in neither place fails with an error that names the
+variable and `just remote`, for example
+`MW_ZENOH_ROUTER is not set: export it, or store it with: just remote router <tls/host:port>`.
+
+`just remote` checks a value before it stores it: the two URLs are
+`https://<host>` (plain `http` only to localhost or 127.0.0.1, no `user@`),
+the router is `tls/host:port`, and the TLS directory exists and is stored as
+an absolute path. An empty value is refused. `just remote clear` removes the
+stored values; `clear` together with new values keeps only those.
+
+### Timeouts
+
+The commands wait as long as a board on a desk or a LAN needs and no longer.
+
+| what | default | override |
+|---|---|---|
+| LAN scan window of `just discover`, `mwctl scout`, `scripts/mdns-browse.py`, the HIL tests | 1 s | the `seconds` argument, `--seconds`, `--scout-seconds`, `--mw-scout-seconds` |
+| scout settle, connect timeout, query wait | 50 ms, 50 ms, 500 ms (a default scan ends within 2.6 s) | |
+| one request over a serial port or UDP | 300 ms | `mwctl --timeout`; from the recipes `MW_USB_TIMEOUT_MS` (serial) and `MW_NET_TIMEOUT_MS` (UDP) |
+| one Zenoh query | 2 s from `mwctl`; the recipes pass 300 ms | `mwctl --timeout`, `MW_NET_TIMEOUT_MS` |
+| first `sys/info` over Zenoh | asked again for 5 s | `--timeout` above 5000 lengthens it; nothing shortens it |
+| KD240 console in discovery | one 300 ms probe | `MW_HIL_KD240_WAIT_S` waits for a board that is still booting |
+| waiting for BOOTSEL (a person holding a button) | 30 s | `MW_HIL_BOOTSEL_WAIT_S` (seconds; `BOOTSEL_WAIT` is the older name and still read) |
+
+A request the board answers only after some work has a floor. `--timeout`
+and the two variables can lengthen a floor and never shorten it:
+
+| requests | serial and UDP | Zenoh |
+|---|---|---|
+| payload start and bind, `sys/net/addr`, fw abort and reboot, `sys/peer/*` | 1 s | 1 s |
+| fw chunk | 1 s | 8 s |
+| loader begin and commit, trust claim, fw begin and confirm | 5 s | 8 s |
+| fw commit (hashes the whole image) | 15 s | 8 s |
+| every `sys/os/*` request except info | (Zenoh only) | 8 s |
+
+`--timeout` applies on `--zenoh` routes as on serial and UDP; it does not
+apply with `--espnow`, which has its own timing. The recipes pass no
+`--timeout` on a zenoh-listen route, where the board connects to the host.
+Waits for a board to come back after an install or an erase, `os update`,
+and the ceilings on subprocesses are not shortened.
 
 ## Device platform
 
@@ -440,8 +585,7 @@ the VMs are rebuilt on an isolated bridge.
 | `firmware-imxrt/`   | i.MX RT1050-EVKB base firmware: A/B bootloader in HyperFlash, the protocol on LPUART1 and USB CDC, a Zenoh node on Ethernet, WASM payloads with IMU and microphone source routes (`tests/payloads/{imu,mic_levels,mic_pcm}.wat`; `mwctl monitor --samples`, `tools/mic_capture.py`), `mwctl fw update`: `./build.sh image`, `./build.sh flash boot a` (SWD) |
 | `gateware-5a75b/`    | Colorlight 5A-75B v7.0 (ECP5) gateware, no CPU: two Ethernet links, frame core, bridge engine, WASM core (`nix develop ./gateware-5a75b`, `pytest tests`, `python soc.py`); work in progress, see design.md CL… |
 | `wasm-hdl-ref/`      | the gateware WASM core as a no_std Rust model, tested against wasmi; writes the gateware's golden vectors |
-| `tools/mwctl/`       | host CLI for one serial port: `cargo run -p mwctl -- --port /dev/ttyUSB0 info`, or one UDP node with `--udp <host>[:port]`; over the air through the bridge with `--espnow <MAC>` (claimed devices, signed uploads); over Zenoh with `--features zenoh` and `--zenoh[-listen] <ENDPOINT> --node <ID>`; `scout` (`just lan`) lists the Zenoh nodes on the LAN; signs with a key file (`--key`) or a key in a PKCS#11 token such as the TPM (`--pkcs11 mw-release`) |
-| `tools/mw-key/`      | keys in an HSM or PKCS#11 token (TPM, smart card, SoftHSM2) behind a WebCrypto-shaped `SubtleCrypto` trait (generate, derive, import, export, wrap, unwrap, encrypt, decrypt, sign, verify; ECDSA P-256, Ed25519, ECDH, AES-GCM, AES-KW, HMAC, HKDF) with a software backend for tests; `just key --help` (`list`, `generate`, `sign`, `wrap`, `delete --yes`, `init-token`, …), PINs from `PKCS11_PIN` or `~/.env` as mwctl |
+| `tools/mwctl/`       | host CLI for one serial port: `cargo run -p mwctl -- --port /dev/ttyUSB0 info`, or one UDP node with `--udp <host>[:port]`; over the air through the bridge with `--espnow <MAC>` (claimed devices, signed uploads); over Zenoh with `--features zenoh` and `--zenoh[-listen] <ENDPOINT> --node <ID>`; `scout` (`just discover lan`) lists the Zenoh nodes on the LAN; signs with a key file (`--key`) or a key in a PKCS#11 token such as the TPM (`--pkcs11 mw-release`) |
 | `keys/`              | public halves of the release keys (`mw-release.pub`: P-256 in the release workstation's TPM) |
 | `tools/espnow-bridge/` | ESP8266 USB↔ESP-NOW bridge sketch for `mwctl --espnow` (`check.sh`: codec test and build; upload with `arduino-cli upload --fqbn esp8266:esp8266:generic -p <port>`) |
 | `wasm-host/`         | WASM payload runtime (wasmi) implementing `wasm_abi`          |

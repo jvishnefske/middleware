@@ -156,11 +156,65 @@ pub fn decode_run(run: &[u8]) -> Option<(usize, Incoming)> {
     None
 }
 
-/// Per-request timing: the web page's defaults.
+/// How long a device may work on a request before it answers. One
+/// classification for every link: [`Timeouts::for_key`] gives each class
+/// its serial and UDP floor, `zlink::query_timeout` its Zenoh one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pace {
+    /// Answered from RAM at once: `sys/info`, a loader chunk, ...
+    Plain,
+    /// Answered after a short piece of work: a sector erase or a record
+    /// write (`sys/fw/chunk`, `sys/fw/abort`, `sys/fw/reboot`,
+    /// `sys/payload/bind`, a `sys/net/addr` set), loading the payload
+    /// (`sys/payload/start`), or a query forwarded to another node
+    /// (`sys/peer/...`).
+    Settle,
+    /// Answered after erasing or programming flash: `sys/loader/begin`,
+    /// `sys/loader/commit`, `sys/trust/claim`, `sys/fw/begin` and
+    /// `sys/fw/confirm`.
+    Erase,
+    /// `sys/fw/commit`: hashes the whole image and writes its first sector.
+    Hash,
+}
+
+/// The [`Pace`] of a request on `key`.
+pub fn pace(key: Key<'_>) -> Pace {
+    use middleware::fw_ota::keys as fw;
+    use middleware::loader::keys as loader;
+    if key == fw::COMMIT {
+        Pace::Hash
+    } else if key == loader::BEGIN
+        || key == loader::COMMIT
+        || key == loader::TRUST_CLAIM
+        || key == fw::BEGIN
+        || key == fw::CONFIRM
+    {
+        Pace::Erase
+    } else if key == loader::START
+        || key == loader::BIND
+        || key == loader::NET_ADDR
+        || key == fw::CHUNK
+        || key == fw::ABORT
+        || key == fw::REBOOT
+        || key
+            .as_str()
+            .starts_with(middleware::loader::peers::PEER_PREFIX)
+    {
+        Pace::Settle
+    } else {
+        Pace::Plain
+    }
+}
+
+/// Per-request timing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
-    /// Per-attempt response timeout.
+    /// Per-attempt response timeout (`--timeout`).
     pub request: Duration,
+    /// Floor for [`Pace::Settle`] requests: a 4 KiB sector erase takes up
+    /// to 400 ms, and a board forwarding `sys/peer/...` waits for the other
+    /// node itself.
+    pub settle: Duration,
     /// Floor for requests that erase or program flash before answering:
     /// `sys/loader/begin`, `sys/loader/commit` and `sys/trust/claim` (a
     /// signed commit and a claim save the trust record: on the RT1050 that
@@ -176,7 +230,8 @@ pub struct Timeouts {
 impl Default for Timeouts {
     fn default() -> Self {
         Timeouts {
-            request: Duration::from_millis(1000),
+            request: Duration::from_millis(300),
+            settle: Duration::from_millis(1000),
             begin: Duration::from_millis(5000),
             retries: 1,
         }
@@ -186,19 +241,11 @@ impl Default for Timeouts {
 impl Timeouts {
     /// The per-attempt timeout for a request on `key`.
     pub fn for_key(&self, key: Key<'_>) -> Duration {
-        use middleware::fw_ota::keys as fw;
-        use middleware::loader::keys as loader;
-        if key == fw::COMMIT {
-            self.request.max(self.begin * 3)
-        } else if key == loader::BEGIN
-            || key == loader::COMMIT
-            || key == loader::TRUST_CLAIM
-            || key == fw::BEGIN
-            || key == fw::CONFIRM
-        {
-            self.request.max(self.begin)
-        } else {
-            self.request
+        match pace(key) {
+            Pace::Plain => self.request,
+            Pace::Settle => self.request.max(self.settle),
+            Pace::Erase => self.request.max(self.begin),
+            Pace::Hash => self.request.max(self.begin * 3),
         }
     }
 }
@@ -450,12 +497,12 @@ mod tests {
     fn timeouts_extend_the_requests_that_erase() {
         let t = Timeouts::default();
         assert_eq!(t.for_key(keys::BEGIN), Duration::from_millis(5000));
-        assert_eq!(t.for_key(keys::CHUNK), Duration::from_millis(1000));
+        assert_eq!(t.for_key(keys::CHUNK), Duration::from_millis(300));
         // A signed commit and a claim save the trust record (an RT1050
         // HyperFlash block erase, up to 4 s).
         assert_eq!(t.for_key(keys::COMMIT), Duration::from_millis(5000));
         assert_eq!(t.for_key(keys::TRUST_CLAIM), Duration::from_millis(5000));
-        assert_eq!(t.for_key(keys::INFO), Duration::from_millis(1000));
+        assert_eq!(t.for_key(keys::INFO), Duration::from_millis(300));
         let slow = Timeouts {
             request: Duration::from_secs(9),
             ..t
@@ -466,5 +513,84 @@ mod tests {
         assert_eq!(t.for_key(fw::CONFIRM), Duration::from_millis(5000));
         assert_eq!(t.for_key(fw::COMMIT), Duration::from_millis(15000));
         assert_eq!(t.for_key(fw::CHUNK), Duration::from_millis(1000));
+    }
+
+    #[test]
+    fn the_default_request_timeout_is_300_ms_and_the_floors_stay() {
+        use middleware::fw_ota::keys as fw;
+        let t = Timeouts::default();
+        assert_eq!(t.request, Duration::from_millis(300));
+        assert_eq!(t.request, crate::cli::DEFAULT_TIMEOUT);
+        assert_eq!(
+            (t.settle, t.begin),
+            (Duration::from_secs(1), Duration::from_secs(5))
+        );
+        // Answered from RAM: the plain timeout.
+        for key in [
+            keys::INFO,
+            keys::CHUNK,
+            keys::STOP,
+            keys::PEERS,
+            keys::BINDING,
+            fw::INFO,
+        ] {
+            assert_eq!(pace(key), Pace::Plain, "{}", key.as_str());
+            assert_eq!(
+                t.for_key(key),
+                Duration::from_millis(300),
+                "{}",
+                key.as_str()
+            );
+        }
+        // A sector erase, a payload load or a forwarded query first: these
+        // keep the 1000 ms the default used to give them.
+        let peer =
+            middleware::loader::peers::peer_key(middleware::SenderId([7; 8]), "manifest").unwrap();
+        let peer = Key::new(&peer).unwrap();
+        for key in [
+            keys::START,
+            keys::BIND,
+            keys::NET_ADDR,
+            fw::CHUNK,
+            fw::ABORT,
+            fw::REBOOT,
+            peer,
+        ] {
+            assert_eq!(pace(key), Pace::Settle, "{}", key.as_str());
+            assert_eq!(t.for_key(key), Duration::from_secs(1), "{}", key.as_str());
+        }
+        for key in [
+            keys::BEGIN,
+            keys::COMMIT,
+            keys::TRUST_CLAIM,
+            fw::BEGIN,
+            fw::CONFIRM,
+        ] {
+            assert_eq!(pace(key), Pace::Erase, "{}", key.as_str());
+            assert_eq!(t.for_key(key), Duration::from_secs(5), "{}", key.as_str());
+        }
+        assert_eq!(pace(fw::COMMIT), Pace::Hash);
+        // A floor is a floor: a longer --timeout wins, a shorter one does
+        // not shorten it.
+        let long = Timeouts {
+            request: Duration::from_secs(20),
+            ..t
+        };
+        let short = Timeouts {
+            request: Duration::from_millis(50),
+            ..t
+        };
+        for key in [keys::INFO, keys::START, keys::BEGIN, fw::COMMIT] {
+            assert_eq!(
+                long.for_key(key),
+                Duration::from_secs(20),
+                "{}",
+                key.as_str()
+            );
+        }
+        assert_eq!(short.for_key(keys::INFO), Duration::from_millis(50));
+        assert_eq!(short.for_key(keys::START), Duration::from_secs(1));
+        assert_eq!(short.for_key(keys::BEGIN), Duration::from_secs(5));
+        assert_eq!(short.for_key(fw::COMMIT), Duration::from_secs(15));
     }
 }

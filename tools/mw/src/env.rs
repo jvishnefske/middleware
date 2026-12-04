@@ -6,11 +6,19 @@
 //! kubeconfig exists, the current time) are passed in by the shell, so
 //! nothing here touches the system.
 //!
+//! No server is a default: the variables that name one are required by
+//! the commands that reach it, and the planner's error names the variable
+//! ([`PlanError::NoNodes`](crate::plan::PlanError::NoNodes),
+//! [`PlanError::NoSni`](crate::plan::PlanError::NoSni)). Every other
+//! command runs without them.
+//!
 //! | variable | meaning | default |
 //! |----------|---------|---------|
 //! | `MW_REPO` | repository root: `nix build` runs here, `target/mw/` lives here | the current directory |
 //! | `MW_LAB_DIR` | lab repository root (holds the `justfile` with the `helm::` module and `envs/helm/nix/run-local-kvm.sh`) | `$HOME/src/k8s-logstash-logging` |
-//! | `MW_LAB_NODES` | comma-separated node addresses, server first | `192.168.66.11,192.168.66.12` |
+//! | `MW_LAB_NODES` | comma-separated node addresses, server first | none: required by `load` and `robot enroll` |
+//! | `MW_GATEWAY_SNI` | host name the mesh gateway serves robots' h2c under; written to `robot.env` | none: required by `robot enroll` |
+//! | `MW_ZENOH_SNI` | host name the mesh gateway serves the Zenoh router under; written to `robot.env` | none: required by `robot enroll` |
 //! | `MW_KUBECONFIG` | kubeconfig for every `kubectl` step | `target/mw/lab.yaml`, fetched once with `run-local-kvm.sh kubeconfig` |
 //! | `MW_TEMPO_URL` | Tempo's HTTP API base URL | a `kubectl port-forward` to `svc/tempo` in `observability` |
 //! | `MW_IMAGE_TAG` | image tag `mw apply` renders | `latest` |
@@ -18,8 +26,6 @@
 
 use std::path::{Path, PathBuf};
 
-/// Default lab nodes: the k3s server, then the agent (lab contract).
-pub const DEFAULT_NODES: [&str; 2] = ["192.168.66.11", "192.168.66.12"];
 /// Default image tag.
 pub const DEFAULT_TAG: &str = "latest";
 /// Default namespace for services and zenohd (lab contract: meshed `apps`).
@@ -58,8 +64,13 @@ pub struct Env {
     pub repo: PathBuf,
     /// Lab repository root.
     pub lab_dir: PathBuf,
-    /// Lab node addresses, server first.
+    /// Lab node addresses, server first; empty when `MW_LAB_NODES` names
+    /// none (there is no default node).
     pub nodes: Vec<String>,
+    /// `MW_GATEWAY_SNI`, when given.
+    pub gateway_sni: Option<String>,
+    /// `MW_ZENOH_SNI`, when given.
+    pub zenoh_sni: Option<String>,
     /// Kubeconfig selection.
     pub kubeconfig: Kubeconfig,
     /// Tempo base URL, when given; otherwise the plan port-forwards.
@@ -92,16 +103,13 @@ impl Env {
             },
             PathBuf::from,
         );
-        let nodes = get("MW_LAB_NODES").map_or_else(
-            || DEFAULT_NODES.iter().map(|s| (*s).to_owned()).collect(),
-            |v| {
-                v.split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .collect()
-            },
-        );
+        let nodes = get("MW_LAB_NODES").map_or_else(Vec::new, |v| {
+            v.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        });
         let kubeconfig = match get("MW_KUBECONFIG") {
             Some(p) => Kubeconfig::Explicit(PathBuf::from(p)),
             None => {
@@ -117,6 +125,8 @@ impl Env {
             repo,
             lab_dir,
             nodes,
+            gateway_sni: get("MW_GATEWAY_SNI").map(|s| s.trim().to_owned()),
+            zenoh_sni: get("MW_ZENOH_SNI").map(|s| s.trim().to_owned()),
             kubeconfig,
             tempo_url: get("MW_TEMPO_URL").map(|u| u.trim_end_matches('/').to_owned()),
             tag: get("MW_IMAGE_TAG").unwrap_or_else(|| DEFAULT_TAG.to_owned()),
@@ -148,7 +158,6 @@ mod tests {
         let e = env(&[("HOME", "/home/u")], false);
         assert_eq!(e.repo, PathBuf::from("/work"));
         assert_eq!(e.lab_dir, PathBuf::from("/home/u/src/k8s-logstash-logging"));
-        assert_eq!(e.nodes, ["192.168.66.11", "192.168.66.12"]);
         assert_eq!(
             e.kubeconfig,
             Kubeconfig::Fetch(PathBuf::from("/work/target/mw/lab.yaml"))
@@ -165,6 +174,8 @@ mod tests {
                 ("MW_REPO", "/r"),
                 ("MW_LAB_DIR", "/lab"),
                 ("MW_LAB_NODES", " 10.0.0.1 , ,10.0.0.2"),
+                ("MW_GATEWAY_SNI", " apps.example.test "),
+                ("MW_ZENOH_SNI", "zenohd.apps.example.test"),
                 ("MW_KUBECONFIG", "/k.yaml"),
                 ("MW_TEMPO_URL", "http://tempo:3200/"),
                 ("MW_IMAGE_TAG", "0.6.0"),
@@ -175,10 +186,27 @@ mod tests {
         assert_eq!(e.repo, PathBuf::from("/r"));
         assert_eq!(e.lab_dir, PathBuf::from("/lab"));
         assert_eq!(e.nodes, ["10.0.0.1", "10.0.0.2"]);
+        assert_eq!(e.gateway_sni.as_deref(), Some("apps.example.test"));
+        assert_eq!(e.zenoh_sni.as_deref(), Some("zenohd.apps.example.test"));
         assert_eq!(e.kubeconfig, Kubeconfig::Explicit(PathBuf::from("/k.yaml")));
         assert_eq!(e.tempo_url.as_deref(), Some("http://tempo:3200"));
         assert_eq!(e.tag, "0.6.0");
         assert_eq!(e.ssh_user, "admin");
+    }
+
+    #[test]
+    fn no_server_is_a_default() {
+        // Unset, empty and blank all leave the servers unnamed: the
+        // planner refuses the commands that need one.
+        for vars in [
+            &[][..],
+            &[("MW_LAB_NODES", ""), ("MW_GATEWAY_SNI", "")][..],
+            &[("MW_LAB_NODES", " , "), ("MW_ZENOH_SNI", "  ")][..],
+        ] {
+            let e = env(vars, false);
+            assert!(e.nodes.is_empty(), "{vars:?}");
+            assert_eq!((e.gateway_sni, e.zenoh_sni), (None, None), "{vars:?}");
+        }
     }
 
     #[test]

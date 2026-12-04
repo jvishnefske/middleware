@@ -10,7 +10,7 @@ import pytest
 import boards as B
 
 SCOUT = """\
-scouting Zenoh on the local network for 3 s ...
+scouting Zenoh on the local network for 1 s ...
 KIND    ZENOH ID  ADDRESS             VIA  NODE              CHIP       FIRMWARE / PAYLOAD
 router  r1        tcp/10.0.0.1:7447   -    -                 -          -
 client  c9        tcp/10.0.0.9:50123  r1   310441d265f82484  imxrt1052  0.6.0 / running
@@ -193,12 +193,12 @@ def test_interface_number_is_found_on_the_port_node_too(tmp_path):
 
 def test_kd240_console_board_is_a_linux_board_not_installed(tmp_path):
     """The KD240 console is found, and provisioning skips it (deployed by
-    `just os-update`) rather than failing."""
+    `just provision os`) rather than failing."""
     _fake_sysfs(tmp_path, "ttyUSB1", "0403", "6011", "KD Carrier Card", "XFL1HM3KDKK1", iface_no=1)
     (b,) = B.usb_candidates(B.usb_ttys(tmp_path), [])
     assert b.kind.family == "kd240-console" and b.address == "/dev/ttyUSB1"
     assert "linux-aarch64" in b.kind.chips
-    with pytest.raises(B.NotInstalled, match="just os-update"):
+    with pytest.raises(B.NotInstalled, match="just provision os"):
         B.install(b, None, build=False)  # raises before it needs mwctl
 
 
