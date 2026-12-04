@@ -25,6 +25,12 @@ fn mw(name: &str, args: &[&str], extra_env: &[(&str, &str)]) -> (Output, PathBuf
         .env("HOME", "/home/test")
         .env("MW_REPO", &repo)
         .current_dir(&repo);
+    // Under cargo-llvm-cov the child is instrumented too: without its
+    // profile path it would write default.profraw into the scratch
+    // repository (failing the empty-repository check) and lose its counts.
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        c.env("LLVM_PROFILE_FILE", profile);
+    }
     for (k, v) in extra_env {
         c.env(k, v);
     }
