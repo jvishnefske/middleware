@@ -1,0 +1,75 @@
+#!/bin/sh
+# The host linker for the firmware workspaces, without a C compiler.
+#
+# A firmware build still links host programs: every dependency's build
+# script, every proc-macro and, for `cargo host-test`, the tests. rustc
+# links those through `cc` by default, so a machine with Rust but no gcc
+# (a bare NixOS, a minimal container) could not build any firmware. Each
+# firmware's .cargo/config.toml instead sets, for the host triple,
+#
+#   linker = "../scripts/host-ld"
+#
+# rustc picks the linker's argument style from its name: one ending in
+# `-ld` gets ld's arguments, not a C compiler's. (No rustflags: cargo does
+# not apply a target's rustflags to build scripts and proc-macros when it
+# cross compiles, but it does use the linker.) This script runs the
+# toolchain's own rust-lld on those arguments with what a C compiler driver
+# would have added: glibc's start files (crt1.o, or Scrt1.o for a
+# position-independent executable), crti.o/crtn.o, the dynamic linker and
+# the library directories. A shared object (a proc-macro) gets only the
+# directories.
+#
+# Everything comes from the rustc in use: rust-lld from its sysroot, and
+# glibc and libgcc_s from what its own driver library is linked against
+# (`ldd`), so the program links against the libraries rustc itself runs
+# on. `-lgcc` (gcc's helper archive) is satisfied by an empty archive in
+# host-ld.lib/: compiler_builtins already provides those functions.
+#
+# Overrides: MW_HOST_GLIBC (the directory holding crt1.o and libc.so),
+# MW_HOST_LIBGCC (the directory holding libgcc_s.so), MW_RUST_LLD.
+set -eu
+
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+die() { echo "host-ld: $*" >&2; exit 1; }
+
+sysroot=$("${RUSTC:-rustc}" --print sysroot) || die "cannot run rustc"
+host=$("${RUSTC:-rustc}" -vV | sed -n 's/^host: //p')
+lld=${MW_RUST_LLD:-$sysroot/lib/rustlib/$host/bin/rust-lld}
+[ -x "$lld" ] || die "no rust-lld at $lld (it ships with every rustup toolchain)"
+
+driver=$(ls "$sysroot"/lib/librustc_driver-*.so 2>/dev/null | head -n 1)
+[ -n "$driver" ] || die "no librustc_driver in $sysroot/lib"
+deps=$(ldd "$driver" 2>/dev/null) || die "ldd $driver failed"
+libc=$(printf '%s\n' "$deps" | sed -n 's/.*libc\.so\.6 => \([^ ]*\).*/\1/p')
+gcc_s_rustc=$(printf '%s\n' "$deps" | sed -n 's/.*libgcc_s\.so\.1 => \([^ ]*\).*/\1/p')
+interp=$(printf '%s\n' "$deps" | sed -n 's/^[[:space:]]*\(\/[^ ]*ld-linux[^ ]*\) .*/\1/p')
+glibc=${MW_HOST_GLIBC:-$(dirname "${libc:?}")}
+libgcc=${MW_HOST_LIBGCC:-$(dirname "${gcc_s_rustc:?}")}
+[ -n "$interp" ] || die "cannot find the dynamic linker in: ldd $driver"
+# Debian and Ubuntu keep the start files beside the static libraries, not
+# beside libc.so.6.
+if [ ! -f "$glibc/crt1.o" ] && [ -f "/usr$glibc/crt1.o" ]; then glibc=/usr$glibc; fi
+[ -f "$glibc/crt1.o" ] || die "no crt1.o in $glibc (glibc's development files; set MW_HOST_GLIBC)"
+
+shared=no pie=no
+for a in "$@"; do
+  case $a in -shared) shared=yes ;; -pie) pie=yes ;; esac
+done
+# -lgcc_s needs an unversioned libgcc_s.so, which only gcc's own directory
+# has on Debian and Ubuntu: link the libgcc_s.so.1 rustc runs on by path.
+gcc_s=${MW_HOST_LIBGCC:+$MW_HOST_LIBGCC/libgcc_s.so.1}
+gcc_s=${gcc_s:-$gcc_s_rustc}
+for a in "$@"; do
+  shift
+  if [ "$a" = -lgcc_s ]; then set -- "$@" "$gcc_s"; else set -- "$@" "$a"; fi
+done
+libs="-L$glibc -L$libgcc -L$here/host-ld.lib"
+if [ $shared = yes ]; then
+  # shellcheck disable=SC2086
+  exec "$lld" -flavor gnu "$@" $libs
+fi
+start=crt1.o
+[ $pie = no ] || start=Scrt1.o
+# shellcheck disable=SC2086
+exec "$lld" -flavor gnu "$@" -dynamic-linker "$interp" \
+  "$glibc/$start" "$glibc/crti.o" $libs "$glibc/crtn.o"

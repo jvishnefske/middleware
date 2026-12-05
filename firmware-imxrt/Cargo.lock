@@ -961,6 +961,7 @@ dependencies = [
  "ed25519-dalek",
  "middleware",
  "p256",
+ "serde_json",
  "serialport",
  "sha2",
  "wasm-hdl-ref",
@@ -1853,6 +1854,7 @@ name = "wire-core"
 version = "26.11.25"
 dependencies = [
  "board-pins",
+ "libm",
  "serde",
  "serde_json",
 ]

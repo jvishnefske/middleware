@@ -75,10 +75,14 @@ else
   rm -f "$linked"
 fi
 
-size_tool="$(command -v llvm-size || command -v rust-size || command -v size)"
+size_tool="$(command -v llvm-size || command -v rust-size || command -v size || true)"
+if [[ -z "$size_tool" ]]; then
+  echo "no size tool (llvm-size, rust-size or size): flash and RAM use not reported" >&2
+else
 "$size_tool" -A "$elf" | awk '
   $1 == ".text" || $1 == ".rodata" || $1 == ".vector_table" || $1 == ".boot2" || $1 == ".start_block" || $1 == ".sentinel_block" || $1 == ".bi_entries" { flash += $2 }
   $1 == ".data" { flash += $2; ram += $2 }
   $1 == ".bss" || $1 == ".uninit" { ram += $2 }
   END { printf "flash %d B, static RAM %d B\n", flash, ram }'
+fi
 ls -l "$elf"
