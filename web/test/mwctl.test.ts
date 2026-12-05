@@ -122,7 +122,9 @@ describe("mwctl in the page", () => {
     const piped = await mwctl.run(["wire", "--json", "-", "--emit", "statements"], { stdin: new TextEncoder().encode(built.stdout) });
     expect(piped.stdout.trim().split("\n")).toEqual(LAMP);
     const missing = await mwctl.run(["wire", "--json", "nowhere.json", "--emit", "json"], { files });
-    expect(missing.code).toBe(1);
+    // A file the page does not have is Error::File: exit status 5, not a
+    // blanket failure. The statuses are mwctl's machine contract.
+    expect(missing.code).toBe(5);
     expect(missing.stderr).toContain("nowhere.json");
   });
 
@@ -134,7 +136,8 @@ describe("mwctl in the page", () => {
     expect(other.code).toBe(1);
     expect(other.stderr).toContain("in a browser the port is `web`");
     const token = await mwctl.run(["key", "pub", "--pkcs11", "mw-release"]);
-    expect(token.code).toBe(1);
+    // No token here is Error::Sign: exit status 6, the signing key's own.
+    expect(token.code).toBe(6);
     expect(token.stderr).toContain("a browser cannot reach a PKCS#11 token");
   });
 
