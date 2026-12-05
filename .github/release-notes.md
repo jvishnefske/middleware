@@ -25,6 +25,6 @@ serves on `sys/board`.
 | File | What |
 |---|---|
 | `mwctl-x86_64-linux` | The command-line tool (glibc). `chmod +x` and run. |
-| `<name>-x86_64-linux-musl`, `<name>-aarch64-linux-musl` | Static service binaries (`mw-posix-node`, `mw-gateway`, …) and `zenohd`; no dependencies. |
+| `<name>-x86_64-linux-none`, `<name>-aarch64-linux-none` | Static service binaries (`mw-posix-node`, `mw-gateway`, …) and `zenohd`; no libc, no dependencies. |
 | `mw-x86-base-x86_64.raw.zst` | Bootable UEFI disk of the x86_64 base system: `zstd -dc mw-x86-base-x86_64.raw.zst \| sudo dd of=/dev/sdX bs=4M conv=fsync status=progress` |
 | `mw-robot-pi-aarch64.img.zst` | Raspberry Pi Zero 2 W / Pi 3 robot SD image, written the same way. See README, "Raspberry Pi robot image". |

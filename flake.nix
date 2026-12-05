@@ -12,9 +12,17 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # The real Rust std on *-unknown-linux-none (no libc): its patches,
+    # runtime, target JSON and pinned nightly. Its sources only; the
+    # toolchain and the patched std are built here, for both build
+    # machines (nix/linux-none.nix).
+    rust-std = {
+      url = "github:jvishnefske/rust-std";
+      flake = false;
+    };
   };
 
-  outputs = { self, nixpkgs, crane, rust-overlay }:
+  outputs = { self, nixpkgs, crane, rust-overlay, rust-std }:
     let
       system = "x86_64-linux";
       armSystem = "aarch64-linux";
@@ -59,10 +67,12 @@
       };
 
       # mw-posix-node linked dynamically against glibc: a host whose node loads
-      # a PKCS#11 module (the TPM, tpm2-pkcs11) needs `dlopen`, which a static
-      # musl binary does not have. Everything else uses the static one
-      # (packages.mw-posix-node). The native toolchain, no cross compiler.
-      gnuCrane = (crane.mkLib pkgs).overrideToolchain pkgs.rust-bin.stable."1.95.0".minimal;
+      # a PKCS#11 module (the TPM, tpm2-pkcs11) needs `dlopen`, which a binary
+      # without libc does not have. Everything else uses the libc-free one
+      # (packages.mw-posix-node). The native toolchain, no cross compiler;
+      # stable rustc, pinned, which also runs the clippy gate.
+      gnuCrane = (crane.mkLib pkgs).overrideToolchain
+        (pkgs.rust-bin.stable."1.95.0".minimal.override { extensions = [ "clippy" ]; });
       gnuCommon = {
         inherit src;
         pname = "mw-posix-node-gnu";
@@ -84,23 +94,47 @@
         (_: b: builtins.pathExists (./. + "/${b.dir}/Cargo.toml"))
         (import ./nix/binaries.nix);
 
-      rust = import ./nix/rust.nix {
-        inherit pkgs lib crane src;
+      # The service binaries and zenohd on x86_64-unknown-linux-none: the
+      # real std with no libc (rust-std), static non-PIE executables
+      # (design.md MS40, MS59).
+      rust = import ./nix/linux-none.nix {
+        inherit pkgs lib src;
+        rustStd = rust-std;
         binaries = binaryList;
       };
       # The same binaries for aarch64 (design.md MS49): cross compiled on
       # x86_64, native on aarch64.
-      armTarget = "aarch64-unknown-linux-musl";
-      rustArmCross = import ./nix/rust.nix {
-        inherit pkgs lib crane src;
+      armTarget = "aarch64-unknown-linux-none";
+      rustArmCross = import ./nix/linux-none.nix {
+        inherit pkgs lib src;
+        rustStd = rust-std;
         binaries = binaryList;
         target = armTarget;
       };
-      rustArmNative = import ./nix/rust.nix {
+      rustArmNative = import ./nix/linux-none.nix {
         pkgs = pkgsArm;
-        inherit lib crane src;
+        inherit lib src;
+        rustStd = rust-std;
         binaries = binaryList;
         target = armTarget;
+      };
+
+      # Clippy over the runner crate and its examples, with the gate's
+      # flags, on stable rustc (lints do not depend on the target).
+      clippy = gnuCrane.cargoClippy {
+        inherit src;
+        pname = "mw-service-clippy";
+        version = "0.0.0";
+        strictDeps = true;
+        cargoArtifacts = gnuCrane.buildDepsOnly {
+          inherit src;
+          pname = "mw-service";
+          version = "0.0.0";
+          strictDeps = true;
+          cargoExtraArgs = "--locked -p mw-service";
+        };
+        cargoExtraArgs = "--locked -p mw-service";
+        cargoClippyExtraArgs = "--all-targets -- -D warnings";
       };
 
       # Image tag and labels: the commit for a clean tree, `dev` otherwise.
@@ -277,7 +311,7 @@
       nixosModules.kd240-sd = ./nix/kd240-sd.nix;
 
       checks.${system} = imageChecks // {
-        clippy = rust.clippy;
+        inherit clippy;
         robot-boots = import ./nix/tests/robot-boots.nix { inherit pkgs robotPackage; };
         robot-vm = vm;
 
@@ -306,15 +340,31 @@
           inherit pkgs lib kd240Services;
           config = kd240;
         };
-        # The aarch64 binaries are static aarch64 executables (MS49).
+        # The service binaries get past their Zenoh configuration at start
+        # (MS57): natively, and the aarch64 build under qemu-user.
         static-startup = import ./nix/tests/static-startup.nix {
           inherit pkgs;
           inherit (rust) binaries;
         };
-
-        aarch64-static = import ./nix/tests/aarch64-static.nix {
-          inherit pkgs lib;
+        aarch64-startup = import ./nix/tests/static-startup.nix {
+          inherit pkgs;
+          name = "aarch64-startup";
           binaries = rustArmCross.binaries;
+          runner = "${pkgs.qemu-user}/bin/qemu-aarch64";
+        };
+
+        # Static, non-PIE, libc-free executables for each machine (MS49, MS59).
+        x86_64-static = import ./nix/tests/linux-none-elf.nix {
+          inherit pkgs lib;
+          name = "x86_64-static";
+          binaries = rust.binaries // { inherit (rust) zenohd; };
+          machine = "Advanced Micro Devices X86-64";
+        };
+        aarch64-static = import ./nix/tests/linux-none-elf.nix {
+          inherit pkgs lib;
+          name = "aarch64-static";
+          binaries = rustArmCross.binaries;
+          machine = "AArch64";
         };
 
         # The launcher maps --tap/--bridge/--state onto QEMU and the share.

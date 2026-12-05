@@ -449,8 +449,7 @@ pub fn block_levels(block: &[i16]) -> (u16, u16) {
         sum = sum.saturating_add(u64::from(m) * u64::from(m));
         peak = peak.max(m);
     }
-    let n = block.len() as u64;
-    let rms = if n == 0 { 0 } else { (sum / n).isqrt() };
+    let rms = sum.checked_div(block.len() as u64).map_or(0, u64::isqrt);
     (u16::try_from(rms).unwrap_or(u16::MAX), peak)
 }
 

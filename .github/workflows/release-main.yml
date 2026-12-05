@@ -18,7 +18,7 @@ name: Release from main
 #   firmware-stm32-ebb42.bin .elf                        (BTT EBB42 CAN, STM32G0B1)
 #   esp-base-<chip>.bin .bsp.json                        (esp32, esp32s3, esp32c3; esp8266 best effort)
 #   mwctl-x86_64-linux                                   (glibc; the tool `fw update` needs)
-#   <name>-<arch>-linux-musl                             (static: every mw-* flake binary, zenohd)
+#   <name>-<arch>-linux-none                             (static, no libc: every mw-* flake binary, zenohd)
 #   mw-x86-base-x86_64.raw.zst                           (once packages.x86-base-image is on main)
 #   mw-robot-pi-aarch64.img.zst                          (best effort)
 #   mw-kd240-aarch64.img.zst                             (best effort)
@@ -285,7 +285,7 @@ jobs:
             arch=x86_64; base="$name"
             if [[ "$name" == *-aarch64 ]]; then arch=aarch64; base="${name%-aarch64}"; fi
             store="$(nix build -L --no-link --print-out-paths ".#$name")"
-            cp "$store/bin/$base" "out/$base-$arch-linux-musl"
+            cp "$store/bin/$base" "out/$base-$arch-linux-none"
           done
           chmod u+w out/*
           ls -l out
