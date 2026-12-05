@@ -176,8 +176,9 @@ fn parse_hex16(v: &[u8]) -> Option<SenderId> {
         return None;
     }
     let mut id = [0u8; 8];
-    for (byte, pair) in id.iter_mut().zip(v.chunks_exact(2)) {
-        *byte = (digit(*pair.first()?)? << 4) | digit(*pair.get(1)?)?;
+    for (i, byte) in id.iter_mut().enumerate() {
+        // `v` is 16 bytes, so both indices are in bounds for i < 8.
+        *byte = (digit(v[2 * i])? << 4) | digit(v[2 * i + 1])?;
     }
     Some(SenderId(id))
 }
