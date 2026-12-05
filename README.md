@@ -98,7 +98,8 @@ against the table and against the remote store over the in-process bus, and
 ## Containers and the robot VM (nix)
 
 The flake at the top of the repository builds the service binaries as
-static musl executables and wraps each in a minimal OCI image. `nix build
+static executables with no libc (`*-unknown-linux-none`, the real
+std from jvishnefske/rust-std) and wraps each in a minimal OCI image. `nix build
 .#hello` gives the binary; `nix build .#image-hello` gives `result`, an
 uncompressed docker-archive tarball of the image `localhost/mw/hello:<tag>`,
 where the tag is the commit's short hash for a clean tree and `dev` for a

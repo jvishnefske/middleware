@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Service binaries without libc (MS59)
+- The flake's service binaries and zenohd are built for `x86_64-unknown-linux-none` and `aarch64-unknown-linux-none` with the real std from jvishnefske/rust-std (new flake input `rust-std`, sources only; `nix/linux-none.nix` replaces `nix/rust.nix`): static, non-PIE executables that link no libc, musl's included. std is rebuilt with `-Zbuild-std` on rust-std's pinned nightly; rust-lld links; `ring`'s C code is compiled by an ordinary gcc. `mw-posix-node-gnu` (glibc, for a TPM's PKCS#11 module) is unchanged.
+- Breaking, release assets: `<name>-<arch>-linux-musl` is now `<name>-<arch>-linux-none`.
+- Checks: `x86_64-static` and `aarch64-static` (`nix/tests/linux-none-elf.nix`: machine, ET_EXEC, no interpreter or dynamic section, no undefined symbol but weak ones) replace `nix/tests/aarch64-static.nix`; new `aarch64-startup` runs MS57's start check on the aarch64 build under qemu-user. `static-startup` now also requires each binary to get past its start: before, `timeout` was not on the cleared `PATH`, so nothing ran and the check passed. `clippy` runs on the pinned stable glibc toolchain.
+
 ### `mwctl`'s machine contract: one JSON envelope, typed exit statuses (P1-16)
 - `mwctl --json` prints exactly one JSON object, `ok` first: `{"ok":true,"result":{...}}` or `{"ok":false,"error":{"code":"...","message":"..."}}`. `--json` is a global flag, accepted anywhere in argv like `--port`; `wire --json <FILE>` and `probe` keep their own meaning. No command emits machine output before `fleet seen`, so every other one refuses `--json` at parse time with the error envelope (`json_unsupported`) and exit status 2, rather than printing prose where a caller expects one object.
 - `error.code` is a stable snake_case word per failure (`port_io`, `file_io`, `timeout`, `device_status`, `malformed_response`, `frame_encode`, `upload_plan`, `key`, `sign`, `bridge`, `payload`, `image`, `fw_update`, `upload_step`). That word is what a caller may match on; the human message names keys, paths and statuses and may be reworded.
