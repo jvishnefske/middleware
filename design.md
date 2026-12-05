@@ -1617,11 +1617,13 @@ and helm with stand-ins that fail).
   `ms66_robot_enrollment_lands_in_the_robot_dir`,
   `ms66_trace_prints_span_trees_from_tempo` *(mw)*.
 
-### Containers and the robot VM (nix, MS40–MS58)
+### Containers and the robot VM (nix, MS40–MS59)
 
 The top-level `flake.nix` builds every service binary listed in
-`nix/binaries.nix` as a static musl executable (crane, a pinned
-rust-overlay toolchain, nixpkgs' static musl C compiler for `ring`), wraps
+`nix/binaries.nix` as a static, libc-free `*-unknown-linux-none`
+executable (`nix/linux-none.nix`: the real std from jvishnefske/rust-std,
+rebuilt with `-Zbuild-std` on its pinned nightly, rust-lld, an ordinary
+gcc for `ring`'s C code), wraps
 each in an OCI image, and builds the emulated robot: a NixOS module
 (`nix/robot.nix`) and a QEMU VM on top of it. nixpkgs is nixos-26.05, not
 the lab repo's nixos-24.11, because 24.11 has no spiffe-helper and its
@@ -1629,8 +1631,9 @@ SPIRE (1.11) is too far behind the lab's SPIRE server (1.15). Checks named
 `checks.<name>` run under `nix flake check`.
 
 - [x] MS40 Every entry of `nix/binaries.nix` (cargo package plus `--example`
-  or `--bin`) builds as `packages.<name>`, a `x86_64-unknown-linux-musl`
-  executable with no ELF interpreter and no shared-library dependencies;
+  or `--bin`) builds as `packages.<name>`, a `x86_64-unknown-linux-none`
+  executable with no ELF interpreter and no shared-library dependencies
+  (MS59);
   `hello` (`service/examples/hello.rs`, kind `demo/hello`, `main` is
   `Service::main`) proves the pipeline — `checks.image-hello-contents`
   (readelf on the entrypoint).
@@ -1649,7 +1652,7 @@ SPIRE (1.11) is too far behind the lab's SPIRE server (1.15). Checks named
   release as `Cargo.lock`'s `zenoh` crate (1.10.1, wire compatible with
   the services); evaluation fails if the lock moves to another release
   without the pin following — `checks.image-zenohd-contents` and the
-  assertion in `nix/rust.nix`.
+  assertion in `nix/linux-none.nix`.
 - [x] MS44 The robot module runs spire-agent (join_token attestor, server
   address, token and SPIFFE-format trust bundle read at run time from
   `/var/lib/mw-robot`, so the image holds no secret), spiffe-helper as uid
@@ -1676,8 +1679,9 @@ SPIRE (1.11) is too far behind the lab's SPIRE server (1.15). Checks named
   a second NIC with the lab MAC (static address 192.168.66.21/24) and
   shares the state directory as `/var/lib/mw-robot`; it needs no
   privileges itself — `checks.robot-vm`, `checks.robot-vm-launcher`.
-- [x] MS47 `mw-service` and its examples pass clippy with `-D warnings` in
-  the static musl build — `checks.clippy`.
+- [x] MS47 `mw-service` and its examples pass clippy with `-D warnings`
+  (pinned stable rustc, the glibc build: lints do not depend on the
+  target) — `checks.clippy`.
 - [x] MS48 `nix run .#e2e` builds every image and prints the end-to-end
   plan without touching the lab (Phase 3 fills in the steps) —
   `checks.e2e-plan`.
@@ -1693,12 +1697,13 @@ build machine, `robot-pi-cross` for an x86_64 one (cross compiled, with
 the kernel and Envoy substituted from the native aarch64 cache).
 
 - [x] MS49 Every entry of `nix/binaries.nix` also builds as a static
-  `aarch64-unknown-linux-musl` executable: `packages.x86_64-linux.<name>-aarch64`
-  cross compiles it (the `pkgsCross.aarch64-multiplatform.pkgsStatic` C
-  compiler for `ring`), `packages.aarch64-linux.<name>` builds it natively;
-  the x86_64 builds are unchanged (same derivations) —
-  `checks.aarch64-static` (readelf: AArch64, no interpreter, no
-  `NEEDED`). Entries whose directory does not exist yet (`mw-posix-node`
+  `aarch64-unknown-linux-none` executable (rust-std's target JSON):
+  `packages.x86_64-linux.<name>-aarch64` cross compiles it (the
+  `pkgsCross.aarch64-multiplatform` C compiler for `ring`, rust-lld
+  links), `packages.aarch64-linux.<name>` builds it natively; the x86_64
+  builds are unchanged (same derivations) — `checks.aarch64-static`
+  (MS59's ELF checks for AArch64), `checks.aarch64-startup` (MS57's start
+  under qemu-user). Entries whose directory does not exist yet (`mw-posix-node`
   until `posix-node/` lands) are skipped by the flake. *Verified cross
   compiled; the native aarch64 build is exercised by the release job
   (MS55).*
@@ -1772,7 +1777,7 @@ the kernel and Envoy substituted from the native aarch64 cache).
   joins Wi-Fi from a dropped `wpa_supplicant.conf`, and plugging in a
   Pico with the RP base firmware creates `/dev/mw-pico` and starts
   `mw-gateway`. *Hardware procedure; not yet run.*
-- [x] MS57 The static musl service binaries get past their Zenoh
+- [x] MS57 The static service binaries get past their Zenoh
   configuration at start: on the main thread of a static musl binary
   `stacker` cannot measure the stack and the configuration parse failed
   with "stack limit reached", so `mw-gateway` and `mw-posix-node` drive their
@@ -1782,13 +1787,28 @@ the kernel and Envoy substituted from the native aarch64 cache).
   `ms57_the_zenoh_configuration_parses_on_that_thread`,
   `ms57_a_panic_on_the_thread_reaches_the_caller` *(mw-service)*;
   `checks.static-startup` (the x86_64 static `mw-gateway` and `mw-posix-node`
-  started against a loopback router report no configuration error).
+  started against a loopback router report no configuration error and get
+  further: the gateway to its serial port, the node still running at the
+  timeout; a binary that cannot start at all fails the check),
+  `checks.aarch64-startup` (the same for the aarch64 build, under
+  qemu-user).
 - [x] MS58 The Pi image does not wait for `network-online.target`
   (`systemd.network.wait-online.enable = false`): an unprovisioned Pi
   never comes online, and the wait failed a unit on every boot; Envoy
   retries its upstream connections itself — `checks.robot-pi-eval`,
   `checks.robot-pi-boots` (subtest "services up without a Pico, nothing
   failed").
+- [x] MS59 The service binaries and zenohd link no libc, musl's included:
+  each is built for `x86_64-unknown-linux-none` (or
+  `aarch64-unknown-linux-none`, MS49) against jvishnefske/rust-std (flake
+  input `rust-std`, sources only), whose patched std talks to the kernel
+  through its runtime crate `linux_none_rt` (entry point, TLS, threads,
+  allocator, vDSO clock and the libc functions crates call). Every one is
+  a static, non-PIE ET_EXEC for its machine with no program interpreter,
+  no dynamic section and no undefined symbol but weak ones — `checks.x86_64-static`,
+  `checks.aarch64-static` (`nix/tests/linux-none-elf.nix`: readelf and nm).
+  `mw-posix-node-gnu` (dynamic glibc, for `dlopen` of a PKCS#11 module)
+  is the one exception.
 
 ### Robots and MCU gateway (RG…)
 

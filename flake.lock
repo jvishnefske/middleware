@@ -35,7 +35,8 @@
       "inputs": {
         "crane": "crane",
         "nixpkgs": "nixpkgs",
-        "rust-overlay": "rust-overlay"
+        "rust-overlay": "rust-overlay",
+        "rust-std": "rust-std"
       }
     },
     "rust-overlay": {
@@ -55,6 +56,22 @@
       "original": {
         "owner": "oxalica",
         "repo": "rust-overlay",
+        "type": "github"
+      }
+    },
+    "rust-std": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796251048,
+        "narHash": "sha256-+5t8I6/SYXfHlS1WVmN8SYHbN4uUjjC7mq0+o5TPnjI=",
+        "owner": "jvishnefske",
+        "repo": "rust-std",
+        "rev": "218f27fbd63f1c3c926697265f06916072c79614",
+        "type": "github"
+      },
+      "original": {
+        "owner": "jvishnefske",
+        "repo": "rust-std",
         "type": "github"
       }
     }
