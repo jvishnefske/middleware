@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Firmware builds without a C compiler
+- The firmware workspaces (`firmware`, `firmware-rp`, `firmware-stm32`, `firmware-nrf52`, `bootloader-nrf52`, `firmware-imxrt`) link their host programs (build scripts, proc-macros, `cargo host-test`) with `scripts/host-ld`: the toolchain's own rust-lld plus glibc's start files and libgcc_s, all found from what rustc itself runs on. A machine with rustup and no gcc (a bare NixOS) builds firmware; the firmware is byte-identical (rp2040 UF2 compared). Not `firmware-esp8266`, whose target linker is `xtensa-lx106-elf-gcc`.
+- `firmware-rp/build.sh` skips the flash/RAM report when no size tool is installed instead of failing after a good build; `firmware-imxrt/build.sh` falls back to the toolchain's `rust-objcopy` and says what is missing instead of exiting silently.
+- `firmware-rp/Cargo.lock` and `firmware-imxrt/Cargo.lock` catch up with their path dependencies (`serde_json`, and `libm` for `wire-core`); cargo rewrote them on the first build.
+
 ### Seven `just` commands, no default server, shorter waits (JC1–JC14)
 - Breaking: the root `justfile` has seven public commands, `discover`, `provision`, `remote`, `auth`, `push`, `demo` and `key` (unchanged). The old recipe names are removed with no alias:
 

@@ -29,7 +29,16 @@ cd "$(dirname "$0")"
 
 target=thumbv7em-none-eabihf
 out="${CARGO_TARGET_DIR:-target}/$target/release"
-objcopy="$(command -v llvm-objcopy || command -v rust-objcopy)"
+objcopy="$(command -v llvm-objcopy || command -v rust-objcopy || true)"
+if [[ -z "$objcopy" ]]; then
+  # Every rustup toolchain ships llvm-objcopy as rust-objcopy in its sysroot.
+  # It loads the toolchain's libLLVM, which (NixOS) its rpath may not find.
+  sysroot="$(rustc --print sysroot)"
+  sysroot_objcopy="$sysroot/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/rust-objcopy"
+  [[ -x "$sysroot_objcopy" ]] || { echo "no objcopy: install llvm-objcopy (or cargo-binutils' rust-objcopy)" >&2; exit 1; }
+  objcopy=sysroot_objcopy
+  sysroot_objcopy() { LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$sysroot_objcopy" "$@"; }
+fi
 crate_version="$(sed -n 's/^version = "\([0-9]*\)\.\([0-9]*\)\.\([0-9]*\).*/\1 \2 \3/p' Cargo.toml | head -1 \
   | { read -r y m d; echo "$y.$((10#$m * 100 + 10#$d))"; })"
 version="$crate_version"

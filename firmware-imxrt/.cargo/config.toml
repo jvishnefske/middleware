@@ -1,0 +1,4 @@
+# Build scripts and proc-macros link with rust-lld, no C compiler
+# (scripts/host-ld).
+[target.x86_64-unknown-linux-gnu]
+linker = "../scripts/host-ld"

@@ -6,3 +6,8 @@ target = "thumbv7em-none-eabihf"
 # chip is not touched. Runs `cargo run` as a download + reset.
 runner = "probe-rs run --chip nRF52833_xxAA"
 rustflags = ["-C", "link-arg=-Tlink.x"]
+
+# Build scripts and proc-macros link with rust-lld, no C compiler
+# (scripts/host-ld).
+[target.x86_64-unknown-linux-gnu]
+linker = "../scripts/host-ld"
