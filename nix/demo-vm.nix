@@ -13,6 +13,8 @@
 # The guest reaches the host at 10.0.2.2 (QEMU's user network).
 { lib, ... }:
 {
+  imports = [ ./common/dev-vm.nix ];
+
   # A fixed node id: the demo names it in the hub's access rules and in the
   # certificate's CN (kd240-<id>) before the VM has ever run.
   services.mw-posix-node.environment.MW_POSIX_NODE_NODE_ID = "0d1e2f3a4b5c6d7e";
@@ -30,10 +32,4 @@
     MaxLevelConsole=info
   '';
   boot.kernelParams = [ "console=ttyS0" ];
-
-  virtualisation.vmVariant.virtualisation = {
-    graphics = false;
-    memorySize = 1024;
-    cores = 2;
-  };
 }

@@ -38,14 +38,6 @@ let
   tpm = cfg.tpm.enable;
   pkcs11 = config.security.tpm2.pkcs11.package;
   store = "${state}/tpm2-pkcs11";
-  # No plugins, no scouting: a router on loopback and nothing else.
-  zenohdConfig = pkgs.writeText "zenohd.json5" (builtins.toJSON {
-    mode = "router";
-    listen.endpoints = [ config.services.mw-posix-node.zenohRouter ];
-    scouting.multicast.enabled = false;
-    scouting.gossip.enabled = false;
-    plugins_loading.enabled = false;
-  });
   tpmEnv = {
     TPM2_PKCS11_STORE = store;
     TPM2_PKCS11_TCTI = "device:/dev/tpmrm0";
@@ -55,7 +47,7 @@ let
   };
 in
 {
-  imports = [ ./posix-node.nix ];
+  imports = [ ./posix-node.nix ./common/zenohd.nix ];
 
   options.mw.x86 = {
     listen = lib.mkOption {
@@ -76,6 +68,11 @@ in
         and enrol over the local serial port instead.
       '';
     };
+    # These two are the base's own names for nix/common/zenohd.nix's
+    # `mw.zenohd.enable` and `mw.zenohd.package`, which they set below. They
+    # stay because the systems built on this base (the nixos repo's rainier)
+    # name them, and because `localRouter` is on by default here while a
+    # bare `mw.zenohd` is not.
     localRouter = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -239,25 +236,11 @@ in
       settings.PasswordAuthentication = lib.mkDefault false;
     };
 
-    systemd.services.mw-zenohd = lib.mkIf cfg.localRouter {
-      description = "Zenoh router for the middleware node (loopback only)";
-      wantedBy = [ "multi-user.target" ];
-      before = [ "mw-posix-node.service" ];
-      after = [ "network.target" ];
-      serviceConfig = {
-        ExecStart = "${lib.getExe' cfg.zenohdPackage "zenohd"} --config ${zenohdConfig}";
-        DynamicUser = true;
-        StateDirectory = "mw-zenohd";
-        Restart = "always";
-        RestartSec = "2s";
-        NoNewPrivileges = true;
-        ProtectSystem = "strict";
-        ProtectHome = true;
-        PrivateTmp = true;
-        PrivateDevices = true;
-        RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" "AF_NETLINK" ];
-        MemoryMax = "128M";
-      };
+    # The router itself is nix/common/zenohd.nix, which the KD240 also runs.
+    mw.zenohd = {
+      enable = cfg.localRouter;
+      package = cfg.zenohdPackage;
+      endpoint = config.services.mw-posix-node.zenohRouter;
     };
 
     systemd.services.mw-posix-node = {
