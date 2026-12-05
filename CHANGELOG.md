@@ -28,6 +28,14 @@
 - `firmware-rp/build.sh` skips the flash/RAM report when no size tool is installed instead of failing after a good build; `firmware-imxrt/build.sh` falls back to the toolchain's `rust-objcopy` and says what is missing instead of exiting silently.
 - `firmware-rp/Cargo.lock` and `firmware-imxrt/Cargo.lock` catch up with their path dependencies (`serde_json`, and `libm` for `wire-core`); cargo rewrote them on the first build.
 
+### x86: the base image is 507 MB, not 1.41 GB
+- `nix/x86-base-image.nix`: the release asset was mostly linux-firmware (825 MiB, already zstd, so it barely compressed). The node is headless and on a cable, so the image keeps the wired-Ethernet firmware out of linux-firmware (`rtl_nic`, `tigon`, `bnx2`, `bnx2x`, `e100`, `cxgb4`, `qed`, `intel/ice`; about 16 MiB, as `hardware.firmware`) and CPU microcode, with `hardware.enableRedistributableFirmware` off; the GPU, Wi-Fi, Bluetooth, sound and SoC firmware is left out.
+- Also dropped, all NixOS defaults a headless node never uses: the nixpkgs source behind the flake registry and `NIX_PATH` (`nixpkgs.flake.setFlakeRegistry`, `setNixPath`; 197 MiB, and `nix run nixpkgs#..` on the node then fetches it), the installer tools (`system.disableInstallerTools`: `nixos-rebuild` and its Python, 128 MiB; a remote `nixos-rebuild --target-host` needs only nix on the node), `environment.defaultPackages` and `documentation.enable` — the same set `nix/robot-pi.nix` and `nix/kd240.nix` already drop. Closure 2148 → 1028 MiB.
+- Every setting is a `mkDefault`, so a host that builds on the base (the nixos repo's rainier) puts any of it back with an ordinary definition. A machine whose NIC needs firmware outside the kept set sets `hardware.enableRedistributableFirmware` or adds to `hardware.firmware`.
+
+### pi: U-Boot from the native set in the cross build
+- `nix/robot-pi-sd.nix`: with `nativePkgs` (the cross build), `ubootRaspberryPi3_64bit` and `ubootRaspberryPi4_64bit` come from the native aarch64 set through an overlay, as the kernel and Envoy already do, so cache.nixos.org substitutes them. Cross building them locally fails under Determinate Nix 2.33 (`path ... is too large at 662944 bytes; limit is 52 bytes`: their empty structured-attrs `outputChecks` read as a size limit).
+
 ### Seven `just` commands, no default server, shorter waits (JC1–JC14)
 - Breaking: the root `justfile` has seven public commands, `discover`, `provision`, `remote`, `auth`, `push`, `demo` and `key` (unchanged). The old recipe names are removed with no alias:
 
