@@ -10,33 +10,22 @@
 //! 1 s repeat on.
 
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
+mod common;
+
 /// The byte-page build's fixed linear memory (build-byte-pages.sh default).
 const MEMORY: &str = "16384";
-
-fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 /// Builds the byte-page build once per test binary; returns its path.
 fn payload() -> &'static PathBuf {
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
     BUILT.get_or_init(|| {
-        let dir = repo().join("payloads");
-        let status = Command::new("bash")
+        let dir = common::payload_dir();
+        let status = common::payload_build("bash")
             .args(["scripts/build-byte-pages.sh", "-q", "-p", "periph_demo"])
-            .current_dir(&dir)
-            // The script sets the wasm rustflags and the target directory
-            // itself; memory and stack are its defaults.
-            .env_remove("RUSTFLAGS")
-            .env_remove("CARGO_ENCODED_RUSTFLAGS")
-            .env_remove("CARGO_BUILD_TARGET")
-            .env_remove("CARGO_TARGET_DIR")
-            .env_remove("MEMORY_BYTES")
-            .env_remove("STACK_BYTES")
             .status()
             .expect("the build script runs");
         assert!(status.success(), "building periph_demo failed");

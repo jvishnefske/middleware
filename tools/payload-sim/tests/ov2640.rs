@@ -8,11 +8,13 @@
 //! does not have (`Unsupported`), and keep retrying on its tick without
 //! trapping.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::OnceLock;
 
 use middleware::wasm_abi::{AbiError, FUEL_PER_CALL};
+
+mod common;
 
 /// The deploy build's fixed linear memory (its `[package.metadata.byte-pages]`).
 const MEMORY: &str = "6144";
@@ -20,26 +22,13 @@ const MEMORY: &str = "6144";
 /// reset, then the payload's 219-entry table.
 const WRITES: usize = 1 + 2 + 219;
 
-fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 /// Builds the deploy build once per test binary; returns its path.
 fn payload() -> &'static PathBuf {
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
     BUILT.get_or_init(|| {
-        let dir = repo().join("payloads");
-        let status = Command::new("bash")
+        let dir = common::payload_dir();
+        let status = common::payload_build("bash")
             .args(["scripts/build-byte-pages.sh", "-p", "cam_ov2640_stream"])
-            .current_dir(&dir)
-            // The script sets the wasm rustflags and the target directory
-            // itself; the memory and stack come from the crate's manifest.
-            .env_remove("RUSTFLAGS")
-            .env_remove("CARGO_ENCODED_RUSTFLAGS")
-            .env_remove("CARGO_BUILD_TARGET")
-            .env_remove("CARGO_TARGET_DIR")
-            .env_remove("MEMORY_BYTES")
-            .env_remove("STACK_BYTES")
             .status()
             .expect("the build script runs");
         assert!(status.success(), "building cam_ov2640_stream failed");

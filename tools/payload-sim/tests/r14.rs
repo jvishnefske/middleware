@@ -12,6 +12,8 @@ use std::sync::OnceLock;
 
 use mw_jpeg::{Decoder, Rgb565Be, Step};
 
+mod common;
+
 const PANEL: usize = 240;
 const PPM_HEADER: &[u8] = b"P6\n240 240\n255\n";
 /// Fuel per call the payloads must stay under: well below the budget.
@@ -25,8 +27,8 @@ fn repo() -> PathBuf {
 fn payloads() -> &'static (PathBuf, PathBuf) {
     static BUILT: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
     BUILT.get_or_init(|| {
-        let dir = repo().join("payloads");
-        let status = Command::new(env!("CARGO"))
+        let dir = common::payload_dir();
+        let status = common::payload_build(env!("CARGO"))
             .args([
                 "build",
                 "--release",
@@ -36,14 +38,6 @@ fn payloads() -> &'static (PathBuf, PathBuf) {
                 "-p",
                 "cam_jpeg_view",
             ])
-            .current_dir(&dir)
-            // The payload workspace's .cargo/config.toml sets the target
-            // and the wasm rustflags; nothing from this build may override
-            // them.
-            .env_remove("RUSTFLAGS")
-            .env_remove("CARGO_ENCODED_RUSTFLAGS")
-            .env_remove("CARGO_BUILD_TARGET")
-            .env_remove("CARGO_TARGET_DIR")
             .status()
             .expect("cargo runs");
         assert!(status.success(), "building the payloads failed");

@@ -62,7 +62,14 @@ jobs:
           key: coverage
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
-          tool: cargo-llvm-cov
+          # Pinned: cargo-llvm-cov injects `-C instrument-coverage` through
+          # a rustc wrapper (`RUSTC_WRAPPER` plus `__CARGO_LLVM_COV_*`), and
+          # which variables those are decides what the tests that spawn a
+          # nested cargo build of the wasm payloads must strip
+          # (tools/payload-sim/tests/common/mod.rs: wasm32 has no
+          # `profiler_builtins`, so an instrumented child build fails). A new
+          # release must not change that silently.
+          tool: cargo-llvm-cov@0.9.3
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends softhsm2
       # The same tests as the workspace job, instrumented. One run, then
       # two reports from its data: Cobertura XML to download, and the

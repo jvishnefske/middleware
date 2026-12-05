@@ -49,7 +49,6 @@ mod src {
 }
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use middleware::Key;
 use middleware::wasm_abi::events::MAX_EVENTS;
@@ -57,6 +56,8 @@ use peak_alloc::PeakAlloc;
 use wasm_host::{Compiled, Limits, Payload, Ticked};
 
 use src::sim::SimDevice;
+
+mod common;
 
 /// The examples `payloads/scripts/check-all.sh` builds, except `bench`:
 /// a CPU benchmark that never stops stepping (about 100 000 fuel per
@@ -89,24 +90,13 @@ const TICKS: u32 = 3;
 /// The panel's D/C pin on the badge (`cam_view`, `cam_jpeg_view`).
 const PANEL_DC: u8 = 13;
 
-fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 /// Builds `cam_jpeg_view`'s deploy build, with 1-byte pages and the
 /// memory and stack of its `[package.metadata.byte-pages]`, as
 /// `payloads/scripts/check-all.sh` does; returns its path.
 fn build_byte_pages() -> PathBuf {
-    let dir = repo().join("payloads");
-    let status = Command::new(dir.join("scripts/build-byte-pages.sh"))
+    let dir = common::payload_dir();
+    let status = common::payload_build(dir.join("scripts/build-byte-pages.sh"))
         .args(["-q", "-p", "cam_jpeg_view"])
-        .current_dir(&dir)
-        .env_remove("RUSTFLAGS")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .env_remove("CARGO_BUILD_TARGET")
-        .env_remove("CARGO_TARGET_DIR")
-        .env_remove("MEMORY_BYTES")
-        .env_remove("STACK_BYTES")
         .status()
         .expect("build-byte-pages.sh runs");
     assert!(status.success(), "building the byte-page payload failed");
@@ -115,20 +105,13 @@ fn build_byte_pages() -> PathBuf {
 
 /// Builds the examples; returns the release directory.
 fn build() -> PathBuf {
-    let dir = repo().join("payloads");
+    let dir = common::payload_dir();
     let mut args = vec!["build", "--release", "-q"];
     for e in EXAMPLES {
         args.extend(["-p", e]);
     }
-    let status = Command::new(env!("CARGO"))
+    let status = common::payload_build(env!("CARGO"))
         .args(&args)
-        .current_dir(&dir)
-        // The payload workspace's .cargo/config.toml sets the target and
-        // the wasm rustflags; nothing from this build may override them.
-        .env_remove("RUSTFLAGS")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .env_remove("CARGO_BUILD_TARGET")
-        .env_remove("CARGO_TARGET_DIR")
         .status()
         .expect("cargo runs");
     assert!(status.success(), "building the payloads failed");
