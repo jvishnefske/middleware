@@ -749,7 +749,7 @@ probes, conflict renames, announcements, answers and goodbyes, and a thin
 tokio shell sends them. Both sockets apply the origin policy of
 `mdns::origin` (D11).
 
-Since W1a the shells are generic over two seams, `datagram::Datagram`
+Since D19–D26 the shells are generic over two seams, `datagram::Datagram`
 (one bound UDP socket) and `clock::Clock`: `MdnsSocket<S, N>` and
 `MdnsAnnouncer<S, C, N>` with an `N`-byte buffer, built with feature
 `mdns-core` (no_std, no heap). `mdns` adds the tokio instantiation
