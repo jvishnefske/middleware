@@ -172,6 +172,14 @@ required-features = ["zenoh-ws"]
 name = "zenoh_board"
 required-features = ["zenoh", "trust"]
 
+# The operator's side of a node's telemetry over a (mutual-TLS) router: one
+# subscriber that prints samples and exits once it has as many as asked for.
+# `mwctl monitor` cannot do it (over Zenoh its link only answers requests),
+# so `scripts/e2e-remote.sh` asserts telemetry with this.
+[[example]]
+name = "mesh_sub"
+required-features = ["zenoh"]
+
 # One service kind discovered over Zenoh, mDNS and cluster DNS (stub on
 # loopback), then called with request_with and Gather over Zenoh and the
 # gRPC mesh client. `test = true`: `cargo test --all-features` runs it (K16).
