@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### `mwctl`'s machine contract: one JSON envelope, typed exit statuses (P1-16)
+- `mwctl --json` prints exactly one JSON object, `ok` first: `{"ok":true,"result":{...}}` or `{"ok":false,"error":{"code":"...","message":"..."}}`. `--json` is a global flag, accepted anywhere in argv like `--port`; `wire --json <FILE>` and `probe` keep their own meaning. No command emits machine output before `fleet seen`, so every other one refuses `--json` at parse time with the error envelope (`json_unsupported`) and exit status 2, rather than printing prose where a caller expects one object.
+- `error.code` is a stable snake_case word per failure (`port_io`, `file_io`, `timeout`, `device_status`, `malformed_response`, `frame_encode`, `upload_plan`, `key`, `sign`, `bridge`, `payload`, `image`, `fw_update`, `upload_step`). That word is what a caller may match on; the human message names keys, paths and statuses and may be reworded.
+- Breaking: `mwctl` exits with a typed status instead of a blanket 1 — `1` anything else, `2` a usage error, `3` nothing answered (timeout), `4` the device understood the request and refused it by policy (`Denied`), `5` a local file could not be read or written, `6` the signing key or its token. A failed upload exits with its cause's status. A script that tested only for non-zero is unaffected; one that tested `== 1` needs updating.
+
 ### Firmware builds without a C compiler
 - The firmware workspaces (`firmware`, `firmware-rp`, `firmware-stm32`, `firmware-nrf52`, `bootloader-nrf52`, `firmware-imxrt`) link their host programs (build scripts, proc-macros, `cargo host-test`) with `scripts/host-ld`: the toolchain's own rust-lld plus glibc's start files and libgcc_s, all found from what rustc itself runs on. A machine with rustup and no gcc (a bare NixOS) builds firmware; the firmware is byte-identical (rp2040 UF2 compared). Not `firmware-esp8266`, whose target linker is `xtensa-lx106-elf-gcc`.
 - `firmware-rp/build.sh` skips the flash/RAM report when no size tool is installed instead of failing after a good build; `firmware-imxrt/build.sh` falls back to the toolchain's `rust-objcopy` and says what is missing instead of exiting silently.
