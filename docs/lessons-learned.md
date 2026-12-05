@@ -87,6 +87,21 @@ not.
 on the empty file. Check `df -h /` before large builds (an x86 slot image
 is ~3 GB, a Pi SD image ~2 GB) and `wc -l` the files you edited after one.
 
+**A nested build must not inherit the coverage instrumentation.** Under
+`cargo llvm-cov`, every `payload-sim` test that shells out to a build of the
+wasm payloads failed with `can't find crate for profiler_builtins`.
+cargo-llvm-cov sets no `RUSTFLAGS` at all: it points `RUSTC_WRAPPER` at
+itself and passes the flags and the crate names to instrument in
+`__CARGO_LLVM_COV_RUSTC_WRAPPER_RUSTFLAGS` and `..._CRATE_NAMES`. `middleware`
+is one of those names and the payload SDK depends on it by path, so the
+nested cargo rebuilt it for `wasm32-unknown-unknown` with
+`-C instrument-coverage` — a target with no profiler runtime.
+`tools/payload-sim/tests/common::payload_build` builds every such child with
+that whole family removed, and ci.yml pins the cargo-llvm-cov version so the
+set of variables cannot change under us. *A spawned host binary of ours is
+the opposite case: there `LLVM_PROFILE_FILE` must be kept, so the child's
+profile joins the run.*
+
 **A rebase merge makes merged branches look unmerged.** After auto-merge
 (rebase), `git rev-list origin/main..<branch>` still counts the branch's
 commits: they were rewritten. Compare trees (`git diff origin/main

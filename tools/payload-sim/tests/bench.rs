@@ -14,13 +14,14 @@ mod src {
     pub mod sim;
 }
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 
 use middleware::wasm_abi::events::{Event, EventKind};
 use wasm_host::{Limits, Payload};
 
 use src::sim::SimDevice;
+
+mod common;
 
 /// The badge's limits (the ESP32-S3 profile's 64 KiB cap, the ABI's fuel
 /// per call).
@@ -31,10 +32,6 @@ const FUEL_TARGET: u64 = 600_000;
 
 /// The bench crate's source, for its constants.
 const SOURCE: &str = include_str!("../../../payloads/examples/bench/src/lib.rs");
-
-fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 /// `pub const NAME: u32 = N;` from the bench source (underscores allowed).
 fn constant(name: &str) -> u64 {
@@ -48,16 +45,9 @@ fn constant(name: &str) -> u64 {
 
 /// Builds `package`'s deploy build; returns its path.
 fn build(package: &str) -> PathBuf {
-    let dir = repo().join("payloads");
-    let status = Command::new(dir.join("scripts/build-byte-pages.sh"))
+    let dir = common::payload_dir();
+    let status = common::payload_build(dir.join("scripts/build-byte-pages.sh"))
         .args(["-q", "-p", package])
-        .current_dir(&dir)
-        .env_remove("RUSTFLAGS")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .env_remove("CARGO_BUILD_TARGET")
-        .env_remove("CARGO_TARGET_DIR")
-        .env_remove("MEMORY_BYTES")
-        .env_remove("STACK_BYTES")
         .status()
         .expect("build-byte-pages.sh runs");
     assert!(status.success(), "building {package} failed");

@@ -15,17 +15,14 @@ use middleware::loader::trust::Version;
 use middleware::wasm_abi::route::{AudioMode, MicConfig, RouteSource, SampleSource};
 use middleware::{Key, SenderId};
 
+mod common;
+
 fn level_meter() -> &'static PathBuf {
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
     BUILT.get_or_init(|| {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../payloads");
-        let status = Command::new(env!("CARGO"))
+        let dir = common::payload_dir();
+        let status = common::payload_build(env!("CARGO"))
             .args(["build", "--release", "-q", "-p", "level_meter"])
-            .current_dir(&dir)
-            .env_remove("RUSTFLAGS")
-            .env_remove("CARGO_ENCODED_RUSTFLAGS")
-            .env_remove("CARGO_BUILD_TARGET")
-            .env_remove("CARGO_TARGET_DIR")
             .status()
             .expect("cargo runs");
         assert!(status.success(), "building level_meter failed");
