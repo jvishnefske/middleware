@@ -8,7 +8,7 @@
 #   mw-posix-node  listens on tcp/0.0.0.0:7447 for Zenoh peers and
 #                  `mwctl scout`, announces itself by DNS-SD
 #                  (_mw-node._tcp), publishes through the loopback zenohd
-#   mw-gateway     optional (pass gatewayPackage); bound to /dev/mw-pico
+#   mw-gateway     optional (flake.nix enables it); bound to /dev/mw-pico
 #                  by the udev rule (nix/gateway.nix)
 #   zenohd         tcp/127.0.0.1:17447, loopback only, no scouting
 #   ttyPS1         assigned to posix-node's local serial link (mwctl over
@@ -20,22 +20,25 @@
 #
 # Update a running board with
 #   nixos-rebuild switch --flake .#kd240 --target-host admin@kd240.local --sudo
-{ posixNodePackage, gatewayPackage ? null, zenohdPackage }:
+#
+# The binaries are `services.mw-posix-node.package`, `mw.zenohd.package` and
+# `services.mw-gateway.package`, which flake.nix sets from the cargo
+# workspace. The gateway is enabled by flake.nix, because its crate may not
+# exist yet (nix/binaries.nix), and what this module says about it is inert
+# until it does.
 { config, lib, pkgs, ... }:
 let
   keys = lib.filter (l: l != "" && !lib.hasPrefix "#" l)
     (lib.splitString "\n" (builtins.readFile ./kd240-authorized-keys));
-
-  zenohdConfig = pkgs.writeText "zenohd.json5" (builtins.toJSON {
-    mode = "router";
-    listen.endpoints = [ "tcp/127.0.0.1:17447" ];
-    scouting.multicast.enabled = false;
-    scouting.gossip.enabled = false;
-    plugins_loading.enabled = false;
-  });
 in
 {
-  imports = [ ./posix-node.nix ./gateway.nix ];
+  imports = [
+    ./posix-node.nix
+    ./gateway.nix
+    ./common/appliance.nix
+    ./common/ssh.nix
+    ./common/zenohd.nix
+  ];
 
   system.stateVersion = "26.05";
 
@@ -43,42 +46,20 @@ in
 
   services.mw-posix-node = {
     enable = true;
-    package = posixNodePackage;
     # LAN listener: peers and `mwctl scout` reach the node here.
     listen = "tcp/0.0.0.0:7447";
     # The KD240's USB-UART, so `mwctl` talks to the node over serial.
     localSerial = "/dev/ttyPS1";
   };
 
-  services.mw-gateway = lib.mkIf (gatewayPackage != null) {
-    enable = true;
-    package = gatewayPackage;
-    zenohRouter = "tcp/127.0.0.1:17447";
-  };
+  # The gateway publishes through our own router (nix/common/zenohd.nix), as
+  # the node does.
+  services.mw-gateway.zenohRouter = config.mw.zenohd.endpoint;
+
+  mw.zenohd.enable = true;
 
   # No getty on the serial port the node owns.
   systemd.services."serial-getty@ttyPS1".enable = false;
-
-  systemd.services.mw-zenohd = {
-    description = "Zenoh router for the middleware node (loopback only)";
-    wantedBy = [ "multi-user.target" ];
-    before = [ "mw-posix-node.service" ];
-    after = [ "network.target" ];
-    serviceConfig = {
-      ExecStart = "${lib.getExe' zenohdPackage "zenohd"} --config ${zenohdConfig}";
-      DynamicUser = true;
-      StateDirectory = "mw-zenohd";
-      Restart = "always";
-      RestartSec = "2s";
-      NoNewPrivileges = true;
-      ProtectSystem = "strict";
-      ProtectHome = true;
-      PrivateTmp = true;
-      PrivateDevices = true;
-      RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" "AF_NETLINK" ];
-      MemoryMax = "128M";
-    };
-  };
 
   # -- networking ---------------------------------------------------------
 
@@ -119,14 +100,8 @@ in
 
   # -- accounts and SSH ---------------------------------------------------
 
-  services.openssh = {
-    enable = true;
-    settings = {
-      PasswordAuthentication = false;
-      KbdInteractiveAuthentication = false;
-      PermitRootLogin = "no";
-    };
-  };
+  # sshd itself and the no-password settings are nix/common/ssh.nix.
+  services.openssh.settings.PermitRootLogin = "no";
   users.users.admin = {
     isNormalUser = true;
     description = "Deploys updates (nixos-rebuild --target-host)";
@@ -146,20 +121,10 @@ in
   };
 
   # -- image size ---------------------------------------------------------
-
-  documentation.enable = false;
-  documentation.man.enable = false;
-  documentation.nixos.enable = false;
-  programs.command-not-found.enable = false;
-  fonts.fontconfig.enable = false;
-  programs.ssh.setXAuthLocation = false;
-  boot.enableContainers = false;
-  environment.defaultPackages = [ ];
-  environment.stub-ld.enable = false;
-  nixpkgs.flake.setFlakeRegistry = false;
-  nixpkgs.flake.setNixPath = false;
-  system.disableInstallerTools = true;
-  services.userborn.enable = true;
+  #
+  # What the board leaves out is nix/common/appliance.nix. These three are
+  # what someone on the board's console actually needs: the serial link, the
+  # USB tree and the SOM's I2C.
 
   environment.systemPackages = with pkgs; [ picocom usbutils i2c-tools ];
 

@@ -30,7 +30,13 @@
 # Memory (512 MiB): Envoy with one worker (--concurrency 1), Go's soft
 # limit on spire-agent and spiffe-helper (GOMEMLIMIT), a MemoryMax on every
 # service of ours, a zstd zram swap of half the RAM, and a small journal.
-{ robotPackage, gatewayPackage, posixNodePackage ? null }:
+#
+# The binaries are `services.mw-robot.package`, `services.mw-gateway.package`
+# and `services.mw-posix-node.package`, which flake.nix sets from the cargo
+# workspace -- cross compiled, or native on an aarch64 builder. The robot and
+# the gateway are always on; the node is enabled by flake.nix, because its
+# crate may not exist yet (nix/binaries.nix), and what this module says about
+# it is inert until it does.
 { config, lib, pkgs, ... }:
 let
   stateDir = "/var/lib/mw-robot";
@@ -97,22 +103,24 @@ let
   '';
 in
 {
-  imports = [ ./robot.nix ./gateway.nix ./posix-node.nix ];
+  imports = [
+    ./robot.nix
+    ./gateway.nix
+    ./posix-node.nix
+    ./common/appliance.nix
+    ./common/ssh.nix
+  ];
 
   system.stateVersion = "26.05";
 
   services.mw-robot = {
     enable = true;
-    package = robotPackage;
     envoy.concurrency = 1;
     # One image for every site: no server is built in, and robot.env
     # (mw-provision, or `mw robot enroll --robot-host`) names them.
     serverFromEnvFile = true;
   };
-  services.mw-gateway = {
-    enable = true;
-    package = gatewayPackage;
-  };
+  services.mw-gateway.enable = true;
   # udev may start the gateway during coldplug, before multi-user.target
   # pulls mw-provision in; bring it in so robot.env is in place first.
   systemd.services.mw-gateway = {
@@ -121,11 +129,7 @@ in
   };
   # openFirewall: the node's LAN side (its listener, DNS-SD, Zenoh
   # scouting), so `mwctl scout` / `just discover lan` find the Pi.
-  services.mw-posix-node = lib.mkIf (posixNodePackage != null) {
-    enable = true;
-    package = posixNodePackage;
-    openFirewall = true;
-  };
+  services.mw-posix-node.openFirewall = true;
 
   # --- memory ---------------------------------------------------------
   zramSwap = {
@@ -147,28 +151,12 @@ in
     environment.GOMEMLIMIT = "24MiB";
     serviceConfig.MemoryMax = "48M";
   };
-  documentation.enable = false;
-  documentation.man.enable = false;
-  documentation.nixos.enable = false;
-  programs.command-not-found.enable = false;
-  # A headless appliance: no fonts, X11 helpers, sudo (no wheel users),
-  # containers or the default perl/rsync/strace set.
-  fonts.fontconfig.enable = false;
-  programs.ssh.setXAuthLocation = false;
+  # The rest of what a headless board leaves out is
+  # nix/common/appliance.nix. Here: no user could run sudo (root logs in
+  # with a key and nothing else does), and only spire's agent output is
+  # wanted, not the 140 MiB server.
   security.sudo.enable = false;
-  boot.enableContainers = false;
-  environment.defaultPackages = [ ];
-  environment.stub-ld.enable = false;
-  # Image size: no nixpkgs source in the registry or NIX_PATH (about
-  # 200 MiB), no on-device nixos-rebuild and its Python (deploy with
-  # `nixos-rebuild --target-host` from another machine, or a new image),
-  # only the agent's output of spire (not the 140 MiB server), and
-  # userborn instead of the Perl user activation script.
-  nixpkgs.flake.setFlakeRegistry = false;
-  nixpkgs.flake.setNixPath = false;
-  system.disableInstallerTools = true;
   services.spire.agent.package = pkgs.spire.agent;
-  services.userborn.enable = true;
 
   # --- accounts and SSH -----------------------------------------------
   users.mutableUsers = false;
@@ -176,13 +164,11 @@ in
   # Root logs in only with a key from the runtime authorized_keys file,
   # which NixOS cannot see at build time.
   users.allowNoPasswordLogin = true;
+  # sshd itself and the no-password settings are nix/common/ssh.nix.
   services.openssh = {
-    enable = true;
     authorizedKeysInHomedir = false;
     authorizedKeysFiles = lib.mkForce [ "${stateDir}/authorized_keys" ];
     settings = {
-      PasswordAuthentication = false;
-      KbdInteractiveAuthentication = false;
       PermitRootLogin = "prohibit-password";
       AllowUsers = [ "root" ];
     };

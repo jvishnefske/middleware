@@ -13,12 +13,12 @@
 # broadcom/bcm2837-rpi-zero-2-w.dtb and bcm2837-rpi-3-b*.dtb;
 # checks.robot-pi-image looks for both.
 #
-# `buildPlatform`: null builds natively (aarch64-linux); "x86_64-linux"
-# cross compiles the system. In the cross build the kernel and envoy-bin
-# (an upstream binary patched for the native glibc) come from the native
-# aarch64 package set, which cache.nixos.org already holds, so the kernel
-# is not compiled.
-{ buildPlatform ? null, nativePkgs ? null }:
+# This is the native (aarch64-linux) build. To cross compile it on x86_64,
+# set `nixpkgs.buildPlatform` and take the two packages that would otherwise
+# be built from source -- the kernel and envoy-bin, an upstream binary
+# patched for the native glibc -- from the native aarch64 package set, which
+# cache.nixos.org already holds: flake.nix's `robot-pi-cross` does exactly
+# that in three lines.
 { config, lib, pkgs, modulesPath, ... }:
 {
   imports = [ "${modulesPath}/installer/sd-card/sd-image-aarch64.nix" ];
@@ -26,10 +26,6 @@
 
   networking.hostName = "mw-robot-pi";
   nixpkgs.hostPlatform = "aarch64-linux";
-  nixpkgs.buildPlatform = lib.mkIf (buildPlatform != null) buildPlatform;
-
-  boot.kernelPackages = lib.mkIf (nativePkgs != null) nativePkgs.linuxPackages;
-  services.mw-robot.envoy.package = lib.mkIf (nativePkgs != null) nativePkgs.envoy-bin;
 
   hardware.enableRedistributableFirmware = lib.mkForce false;
   hardware.firmware = [ pkgs.raspberrypiWirelessFirmware ];

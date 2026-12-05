@@ -16,12 +16,15 @@
 #   * with authorized_keys present sshd starts and refuses passwords
 #   * robot.env's MW_NET_ADDRESS gives eth0 that static address through
 #     /run/systemd/network; a malformed one leaves DHCP alone
-{ pkgs, piModule }:
+#
+# `piModules` is nix/robot-pi.nix and the module that gives it its binaries;
+# the Pi hardware (nix/robot-pi-sd.nix) is deliberately not among them.
+{ pkgs, piModules }:
 pkgs.testers.runNixOSTest {
   name = "robot-pi-boots";
 
   nodes.pi = { lib, ... }: {
-    imports = [ piModule ];
+    imports = piModules;
     # The test's site, built in so Envoy runs before any robot.env: a
     # documentation address (RFC 5737) and names under .test, where
     # nothing answers.

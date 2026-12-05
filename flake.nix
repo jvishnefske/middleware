@@ -156,26 +156,47 @@
 
       robotVm = nixpkgs.lib.nixosSystem {
         inherit system;
-        modules = [ (import ./nix/robot-vm.nix { inherit robotPackage labMac labAddress; }) ];
+        modules = [
+          ./nix/robot-vm.nix
+          {
+            services.mw-robot.package = robotPackage;
+            mw.lab = { mac = labMac; address = labAddress; };
+          }
+        ];
       };
       vm = robotVm.config.virtualisation.vmVariant.system.build.vm;
 
       # The Pi robot (nix/robot-pi.nix on nix/robot-pi-sd.nix): `native`
       # evaluates for an aarch64 build machine, `cross` for x86_64.
+      #
+      # The role takes its binaries through the services' `package` options,
+      # so one module hands it a whole package set.
       piPackages = bs: {
-        robotPackage = bs.mw-robot;
-        gatewayPackage = bs.mw-gateway;
-        posixNodePackage = bs.mw-posix-node or null;
+        services.mw-robot.package = bs.mw-robot;
+        services.mw-gateway.package = bs.mw-gateway;
+        # The Linux payload host joins the image as soon as its crate lands
+        # (nix/binaries.nix); until then nix/robot-pi.nix's settings for it
+        # are inert.
+        services.mw-posix-node = lib.mkIf (bs ? mw-posix-node) {
+          enable = true;
+          package = bs.mw-posix-node;
+        };
+      };
+      # Cross compiling the Pi on x86_64: the kernel and envoy-bin (an
+      # upstream binary patched for the native glibc) come from the native
+      # aarch64 package set, which cache.nixos.org already holds, so the
+      # kernel is not compiled.
+      piCross = {
+        nixpkgs.buildPlatform = system;
+        boot.kernelPackages = pkgsArm.linuxPackages;
+        services.mw-robot.envoy.package = pkgsArm.envoy-bin;
       };
       robotPi = { native }: nixpkgs.lib.nixosSystem {
         modules = [
-          (import ./nix/robot-pi.nix
-            (piPackages (if native then rustArmNative.binaries else rustArmCross.binaries)))
-          (import ./nix/robot-pi-sd.nix (if native then { } else {
-            buildPlatform = system;
-            nativePkgs = pkgsArm;
-          }))
-        ];
+          ./nix/robot-pi.nix
+          ./nix/robot-pi-sd.nix
+          (piPackages (if native then rustArmNative.binaries else rustArmCross.binaries))
+        ] ++ lib.optional (!native) piCross;
       };
       robotPiNative = robotPi { native = true; };
       robotPiCross = robotPi { native = false; };
@@ -184,15 +205,18 @@
       # The Kria KD240 middleware node (nix/kd240.nix on nix/kd240-sd.nix):
       # the base image the cnc-lathe-emco-makeict repo extends. Cross-
       # compiled on x86_64 (the kernel cannot come from the cache).
-      kd240Packages = bs: {
-        posixNodePackage = bs.mw-posix-node;
-        gatewayPackage = bs.mw-gateway;
-        zenohdPackage = rust.zenohd;
-      };
       kd240 = nixpkgs.lib.nixosSystem {
         modules = [
-          (import ./nix/kd240.nix (kd240Packages rustArmCross.binaries))
+          ./nix/kd240.nix
           ./nix/kd240-sd.nix
+          {
+            services.mw-posix-node.package = rustArmCross.binaries.mw-posix-node;
+            mw.zenohd.package = rust.zenohd;
+            services.mw-gateway = lib.mkIf (binaryList ? mw-gateway) {
+              enable = true;
+              package = rustArmCross.binaries.mw-gateway;
+            };
+          }
         ];
       };
       kd240Services = [ "mw-posix-node" "mw-zenohd" "sshd" ]
@@ -278,9 +302,12 @@
       nixosModules.posix-node = ./nix/posix-node.nix;
       # The updates channel client (design.md UP6/UP7).
       nixosModules.updater = ./nix/updater.nix;
-      nixosModules.robot-posix-node = ./nix/posix-node.nix;
-      # The module's name before posix-node hosted more than Pis.
-      nixosModules.robot-pi-node = ./nix/posix-node.nix;
+      # Two older names for posix-node, kept because downstream flakes pin
+      # them (CHANGELOG, the posix-node rename): `robot-posix-node` from
+      # before the module left the robot, `robot-pi-node` from before it
+      # hosted boards other than Pis.
+      nixosModules.robot-posix-node = self.nixosModules.posix-node;
+      nixosModules.robot-pi-node = self.nixosModules.posix-node;
       # The x86_64 base (nix/x86-base.nix): the Linux node with its LAN side
       # and its provisioning, TPM key optional; no orchestrator. `x86-base` is
       # the services (a host brings its own boot and disk layout);
@@ -331,7 +358,7 @@
         # nix/robot-pi.nix in an x86_64 VM with no Pico attached (MS51, MS52).
         robot-pi-boots = import ./nix/tests/robot-pi-boots.nix {
           inherit pkgs;
-          piModule = import ./nix/robot-pi.nix (piPackages rust.binaries);
+          piModules = [ ./nix/robot-pi.nix (piPackages rust.binaries) ];
         };
 
         # The KD240 system evaluates with its services, DHCP on Ethernet,
