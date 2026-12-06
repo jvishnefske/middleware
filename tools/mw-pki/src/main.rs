@@ -8,9 +8,20 @@
 //!
 //! ```text
 //! mw-pki ca     --key <LABEL> <OUT-DIR> <CN>           # the root certificate (ca.crt)
+//! mw-pki csr    --key <LABEL> [--org <O>] <CN> <OUT>   # a request for the token's own key
 //! mw-pki client --key <LABEL> <CA.crt> <CSR> <CN> <OUT> # a kd240-<id> or tool-<id> cert
 //! mw-pki server --key <LABEL> <CA.crt> <CSR> <OUT> <SAN>...  # the router's cert
 //! ```
+//!
+//! `csr` is the three-layer model's air gap (`docs/pki-three-layer.md`): the
+//! issuing CA's key stays in the Wyse's TPM, and only its certification
+//! request travels to the offline root, which certifies it as a CA. `ca`
+//! self-signs instead, which is the single-tier arrangement.
+//!
+//! `client` and `server` are unchanged by the extra layer. They check that
+//! `CA.crt` is a certificate *of the token's key*, which a root-signed
+//! issuing-CA certificate still is, so the same code issues leaves under
+//! either arrangement; only the chain the holder is given grows by one.
 //!
 //! The device's own key is never an input: `client` and `server` take only a
 //! CSR, so a certificate is always for a key its holder made (MESH.md).
@@ -112,6 +123,30 @@ fn ca_cert<C: SecureChip>(key: &ChipKey<C>, cn: &str) -> Result<String, String> 
     Ok(params.self_signed(key).map_err(|e| e.to_string())?.pem())
 }
 
+/// A PKCS#10 certification request (PEM) for the token's own key, subject
+/// `cn` under organisation `org`.
+///
+/// This is how a key that cannot travel asks a higher CA to certify it: the
+/// issuing CA's key stays in the Wyse's TPM and only this request crosses to
+/// the offline root. The request carries the subject and the public key and
+/// nothing else -- the root applies its own profile (`docs/pki-three-layer.md`).
+///
+/// A request is self-signed by definition, which is also the proof that the
+/// token holds the private half.
+fn csr_for_key<C: SecureChip>(
+    key: &ChipKey<C>,
+    cn: &str,
+    org: Option<&str>,
+) -> Result<String, String> {
+    let mut params = CertificateParams::default();
+    params.distinguished_name = subject_dn(cn, org);
+    params
+        .serialize_request(key)
+        .map_err(|e| e.to_string())?
+        .pem()
+        .map_err(|e| e.to_string())
+}
+
 /// What a certificate is for.
 enum Role {
     /// A `kd240-<id>` or `tool-<id>` client.
@@ -168,6 +203,12 @@ fn issue<C: SecureChip>(
     params.distinguished_name = dn(cn);
     params.is_ca = IsCa::ExplicitNoCa;
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    // Name the issuing key. RFC 5280 requires it on anything not self-signed,
+    // and `openssl verify -x509_strict` refuses a leaf without it ("Missing
+    // Authority Key Identifier"), which is how the three-layer chain is
+    // checked in CI. With one CA above a leaf it was merely absent; with two
+    // it is what tells a verifier which of them signed this.
+    params.use_authority_key_identifier_extension = true;
     validity(&mut params, 365);
     params.serial_number = Some(random_serial());
     // Only the CSR's public key survives; its requested subject and
@@ -285,6 +326,7 @@ struct Args {
     module: Option<PathBuf>,
     key: Option<String>,
     pin_var: String,
+    org: Option<String>,
     positional: Vec<String>,
     san: Vec<String>,
 }
@@ -295,6 +337,7 @@ fn parse(argv: &[String]) -> Result<(String, Args), String> {
         module: None,
         key: None,
         pin_var: PIN_VAR.to_owned(),
+        org: None,
         positional: Vec::new(),
         san: Vec::new(),
     };
@@ -304,6 +347,7 @@ fn parse(argv: &[String]) -> Result<(String, Args), String> {
             "--module" => a.module = Some(it.next().ok_or("--module needs a path")?.into()),
             "--key" => a.key = Some(it.next().ok_or("--key needs a token key label")?.clone()),
             "--pin-env" => a.pin_var = it.next().ok_or("--pin-env needs a name")?.clone(),
+            "--org" => a.org = Some(it.next().ok_or("--org needs an organisation name")?.clone()),
             other => a.positional.push(other.to_owned()),
         }
     }
@@ -315,7 +359,7 @@ fn parse(argv: &[String]) -> Result<(String, Args), String> {
 }
 
 fn usage() -> String {
-    "usage: mw-pki ca --key LABEL OUT-DIR CN | client --key LABEL CA.crt CSR CN OUT | server --key LABEL CA.crt CSR OUT SAN...".into()
+    "usage: mw-pki ca --key LABEL OUT-DIR CN | csr --key LABEL [--org O] CN OUT | client --key LABEL CA.crt CSR CN OUT | server --key LABEL CA.crt CSR OUT SAN...".into()
 }
 
 fn read(p: &str) -> Result<String, String> {
@@ -349,6 +393,19 @@ fn run(argv: &[String]) -> Result<String, String> {
             write_pem(&out.join("ca.crt"), &pem)?;
             Ok(format!(
                 "CA {cn}: {}/ca.crt (key on the token, label {key_label})",
+                out.display()
+            ))
+        }
+        "csr" => {
+            if p.len() != 2 {
+                return Err(usage());
+            }
+            let (cn, out) = (p[0].clone(), PathBuf::from(&p[1]));
+            let key = token_key(&loc, &key_label, &a.pin_var)?;
+            let pem = csr_for_key(&key, &cn, a.org.as_deref())?;
+            write_pem(&out, &pem)?;
+            Ok(format!(
+                "request for {cn}: {} (key stays on the token, label {key_label})",
                 out.display()
             ))
         }
@@ -392,7 +449,17 @@ fn run(argv: &[String]) -> Result<String, String> {
 }
 
 fn dn(cn: &str) -> DistinguishedName {
+    subject_dn(cn, None)
+}
+
+/// `O=<org>, CN=<cn>`, or just `CN=<cn>`. The order is the order a verifier
+/// prints, and `ceremony sign-csr` keeps a request's subject verbatim, so an
+/// existing CA's name is preserved by asking for it exactly.
+fn subject_dn(cn: &str, org: Option<&str>) -> DistinguishedName {
     let mut d = DistinguishedName::new();
+    if let Some(o) = org {
+        d.push(DnType::OrganizationName, o);
+    }
     d.push(DnType::CommonName, cn);
     d
 }
@@ -512,6 +579,131 @@ mod tests {
         );
         let eku = leaf.extended_key_usage().unwrap().unwrap().value;
         assert!(eku.client_auth && !eku.server_auth);
+    }
+
+    /// The air-gap step: the request carries the token's public key and the
+    /// subject asked for, is self-signed (proof the token holds the private
+    /// half), and asks for nothing else.
+    #[test]
+    fn a_request_for_the_tokens_key_carries_the_key_the_subject_and_nothing_else() {
+        let key = ca_key();
+        let pem = csr_for_key(&key, "vishnefske-edge zenoh CA", Some("vishnefske-edge")).unwrap();
+
+        let der = pem_der(&pem, "the request").unwrap();
+        let (_, req) = X509CertificationRequest::from_der(&der).unwrap();
+        req.verify_signature().expect("a request is self-signed");
+
+        let info = &req.certification_request_info;
+        assert_eq!(
+            info.subject_pki.subject_public_key.data.as_ref(),
+            key.point.as_slice(),
+            "the token's key, uncompressed"
+        );
+        assert_eq!(
+            info.subject.to_string(),
+            "O=vishnefske-edge, CN=vishnefske-edge zenoh CA",
+            "the existing CA's name, in the order a verifier prints"
+        );
+        // Nothing requested: the root applies its own profile either way, but
+        // a request that asks for nothing cannot mislead a reader of it.
+        assert!(
+            info.attributes().is_empty(),
+            "no requested extensions: {:?}",
+            info.attributes()
+        );
+    }
+
+    /// A request names only a CN when no organisation is given, and the same
+    /// request is what `mw-pki csr` writes for an operator's or a board's key.
+    #[test]
+    fn a_request_without_an_organisation_is_just_a_common_name() {
+        let key = ca_key();
+        let pem = csr_for_key(&key, "tool-laptop", None).unwrap();
+        let der = pem_der(&pem, "the request").unwrap();
+        let (_, req) = X509CertificationRequest::from_der(&der).unwrap();
+        assert_eq!(
+            req.certification_request_info.subject.to_string(),
+            "CN=tool-laptop"
+        );
+        assert!(csr_key_is_p256(&pem).is_ok(), "a P-256 request");
+    }
+
+    /// The three-layer model's load-bearing property for this tool: once the
+    /// root has certified the issuing CA, `client`/`server` still issue under
+    /// it, because the issuing-CA certificate is still a certificate of the
+    /// token's key. Here a software "root" signs the request, standing in for
+    /// the offline ceremony.
+    #[test]
+    fn leaves_are_issued_under_a_root_signed_issuing_ca() {
+        let issuing = ca_key();
+        let csr_pem = csr_for_key(
+            &issuing,
+            "vishnefske-edge zenoh CA",
+            Some("vishnefske-edge"),
+        )
+        .expect("the request for the token key");
+
+        // The offline root: P-384, pathlen 1, exactly as the ceremony makes it.
+        let root_kp = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+        let mut root_params = CertificateParams::new(Vec::new()).unwrap();
+        root_params.distinguished_name = dn("vishnefske-edge mesh root CA");
+        root_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
+        root_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let root = root_params.self_signed(&root_kp).unwrap();
+
+        // The root certifies the request as a CA:TRUE pathlen:0 issuing CA.
+        let mut req = CertificateSigningRequestParams::from_pem(&csr_pem).unwrap();
+        let mut ca_params = CertificateParams::new(Vec::new()).unwrap();
+        ca_params.distinguished_name =
+            subject_dn("vishnefske-edge zenoh CA", Some("vishnefske-edge"));
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        validity(&mut ca_params, 3650);
+        ca_params.serial_number = Some(random_serial());
+        req.params = ca_params;
+        let issuing_pem = req
+            .signed_by(&Issuer::from_params(&root_params, &root_kp))
+            .unwrap()
+            .pem();
+
+        // The point of the test: the same `issue` call works against it.
+        let device = KeyPair::generate().unwrap();
+        let leaf_pem = issue(
+            &issuing,
+            &issuing_pem,
+            &greedy_csr(&device),
+            "kd240-0a1b2c3d4e5f6071",
+            &Role::Client,
+        )
+        .expect("a root-signed issuing CA is still a certificate of the token's key");
+
+        let (leaf_der, ca_der, root_der) = (der(&leaf_pem), der(&issuing_pem), der(&root.pem()));
+        let (_, leaf) = X509Certificate::from_der(&leaf_der).unwrap();
+        let (_, ca) = X509Certificate::from_der(&ca_der).unwrap();
+        let (_, root_cert) = X509Certificate::from_der(&root_der).unwrap();
+
+        leaf.verify_signature(Some(ca.public_key()))
+            .expect("leaf signed by the issuing CA");
+        ca.verify_signature(Some(root_cert.public_key()))
+            .expect("issuing CA signed by the root");
+        assert_ne!(ca.subject(), ca.issuer(), "no longer self-signed");
+        let bc = ca.basic_constraints().unwrap().unwrap().value;
+        assert!(bc.ca && bc.path_len_constraint == Some(0), "{bc:?}");
+
+        // Which of the two CAs signed the leaf: its AKI is the issuing CA's
+        // subject key identifier, not the root's.
+        let aki = leaf
+            .get_extension_unique(&x509_parser::oid_registry::OID_X509_EXT_AUTHORITY_KEY_IDENTIFIER)
+            .unwrap()
+            .expect("a leaf names its issuer's key (openssl -x509_strict needs it)");
+        let ski = ca
+            .get_extension_unique(&x509_parser::oid_registry::OID_X509_EXT_SUBJECT_KEY_IDENTIFIER)
+            .unwrap()
+            .expect("the issuing CA has a subject key identifier");
+        assert!(
+            aki.value.ends_with(&ski.value[ski.value.len() - 20..]),
+            "the leaf's AKI is the issuing CA's SKI"
+        );
     }
 
     #[test]
