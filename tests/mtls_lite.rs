@@ -1,10 +1,12 @@
 //! `mtls_lite` against the real thing: a board's key, its CSR signed by a
 //! mesh CA, the chain installed and checked, then TLS 1.3 with client
 //! certificates to a real `zenoh` 1.10 router (`tls/`, `enable_mtls`), and
-//! `zenoh_lite` publishing through it. Then what must be refused: a router
-//! from another CA, under another name, or presenting a client certificate;
-//! a board certificate from another CA; and install bodies that are not
-//! this board's.
+//! `zenoh_lite` publishing through it -- under the single-tier CA and under
+//! the three-layer chain (docs/pki-three-layer.md), where the board trusts
+//! a P-384 root and the router presents the issuing CA with its own
+//! certificate. Then what must be refused: a router from another CA, under
+//! another name, or presenting a client certificate; a board certificate
+//! from another CA; and install bodies that are not this board's.
 #![cfg(all(feature = "mtls-lite", feature = "zenoh"))]
 
 use std::path::Path;
@@ -16,6 +18,7 @@ use rand_core::OsRng;
 use rcgen::{
     BasicConstraints, CertificateParams, CertificateSigningRequestParams, DnType,
     ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256,
+    PKCS_ECDSA_P384_SHA384,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -95,6 +98,35 @@ fn ca(name: &str) -> Ca {
     }
 }
 
+/// The offline root of the three-layer model (docs/pki-three-layer.md):
+/// P-384/SHA-384, self-signed, `CA:TRUE pathlen:1`.
+fn root(name: &str) -> Ca {
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
+    let mut p = CertificateParams::new(vec![]).unwrap();
+    p.distinguished_name.push(DnType::CommonName, name);
+    p.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
+    p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    let pem = p.self_signed(&key).unwrap().pem();
+    Ca {
+        issuer: Issuer::new(p, key),
+        pem,
+    }
+}
+
+/// The issuing CA: P-256, `pathlen:0`, certified by `parent`.
+fn issuing_ca(name: &str, parent: &Ca) -> Ca {
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let mut p = CertificateParams::new(vec![]).unwrap();
+    p.distinguished_name.push(DnType::CommonName, name);
+    p.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    let pem = p.signed_by(&key, &parent.issuer).unwrap().pem();
+    Ca {
+        issuer: Issuer::new(p, key),
+        pem,
+    }
+}
+
 /// A leaf for `cn` with `eku`, SANs `dns`; its PEM and key PEM.
 fn leaf(ca: &Ca, cn: &str, dns: &[&str], eku: ExtendedKeyUsagePurpose) -> (String, String) {
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
@@ -137,8 +169,8 @@ fn board(ca: &Ca) -> (FlashKey<OsRng>, Identity, [u8; 65]) {
 
 // --- an mTLS zenoh router ---------------------------------------------------
 
-async fn router(dir: &Path, ca: &Ca, cert: &(String, String)) -> (zenoh::Session, u16) {
-    std::fs::write(dir.join("ca"), &ca.pem).unwrap();
+async fn router(dir: &Path, trust: &str, cert: &(String, String)) -> (zenoh::Session, u16) {
+    std::fs::write(dir.join("ca"), trust).unwrap();
     std::fs::write(dir.join("cert"), &cert.0).unwrap();
     std::fs::write(dir.join("key"), &cert.1).unwrap();
     let port = {
@@ -288,7 +320,10 @@ fn install_takes_only_this_boards_certificate_from_its_ca() {
         IdentityError::WrongKey
     );
     assert!(
-        matches!(err(body(r, &good, &other.pem), CN), IdentityError::Cert(_)),
+        matches!(
+            err(body(r, &good, &other.pem), CN),
+            IdentityError::LeafSignature(_)
+        ),
         "not signed by this CA"
     );
     let (server_cert, _) = leaf(&mesh, CN, &["x"], ExtendedKeyUsagePurpose::ServerAuth);
@@ -323,7 +358,7 @@ async fn a_board_joins_the_mtls_router_and_publishes_through_it() {
         &["localhost"],
         ExtendedKeyUsagePurpose::ServerAuth,
     );
-    let (router, port) = router(&dir, &mesh, &server).await;
+    let (router, port) = router(&dir, &mesh.pem, &server).await;
 
     let sub = router.declare_subscriber("app/telemetry/**").await.unwrap();
     let (mut chip, id, _) = board(&mesh);
@@ -375,7 +410,7 @@ async fn the_board_refuses_a_router_it_should_not_trust() {
     let d = tempdir("other-ca");
     let (_r, port) = router(
         &d,
-        &other,
+        &other.pem,
         &leaf(
             &other,
             "r",
@@ -394,7 +429,7 @@ async fn the_board_refuses_a_router_it_should_not_trust() {
     let d = tempdir("name");
     let (_r, port) = router(
         &d,
-        &mesh,
+        &mesh.pem,
         &leaf(
             &mesh,
             "r",
@@ -418,7 +453,7 @@ async fn the_board_refuses_a_router_it_should_not_trust() {
     let d = tempdir("client-as-server");
     let (_r, port) = router(
         &d,
-        &mesh,
+        &mesh.pem,
         &leaf(
             &mesh,
             "localhost",
@@ -469,7 +504,7 @@ async fn an_enrolled_device_cannot_forge_a_router_with_its_own_key() {
     // [forged router, its own certificate].
     let (forged, forged_key) = forged_by(tool, tool_key, "localhost", &["localhost"]);
     let d = tempdir("forged-chain");
-    let (_r, port) = router(&d, &mesh, &(format!("{forged}{tool_pem}"), forged_key)).await;
+    let (_r, port) = router(&d, &mesh.pem, &(format!("{forged}{tool_pem}"), forged_key)).await;
 
     let e = handshake(port, &id, &mut chip, "localhost")
         .await
@@ -488,7 +523,7 @@ async fn a_router_may_send_the_mesh_ca_after_its_certificate() {
         ExtendedKeyUsagePurpose::ServerAuth,
     );
     let d = tempdir("with-ca");
-    let (_r, port) = router(&d, &mesh, &(format!("{cert}{}", mesh.pem), key)).await;
+    let (_r, port) = router(&d, &mesh.pem, &(format!("{cert}{}", mesh.pem), key)).await;
 
     assert_eq!(handshake(port, &id, &mut chip, "localhost").await, Ok(()));
 }
@@ -500,7 +535,7 @@ async fn the_router_refuses_a_board_from_another_ca() {
     let d = tempdir("board-ca");
     let (_r, port) = router(
         &d,
-        &mesh,
+        &mesh.pem,
         &leaf(
             &mesh,
             "r",
@@ -542,4 +577,43 @@ fn tempdir(name: &str) -> std::path::PathBuf {
     ));
     std::fs::create_dir_all(&d).unwrap();
     d
+}
+
+/// The three-layer chain against a real router: the board trusts the root
+/// alone and is given its certificate and the issuing CA; the router
+/// presents its own certificate and the issuing CA, and trusts both the
+/// root and the issuing CA, so the board's leaf alone verifies there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_board_joins_the_router_through_the_issuing_ca_under_the_root() {
+    let root = root("mesh root");
+    let issuing = issuing_ca("zenoh CA", &root);
+    let server = leaf(
+        &issuing,
+        "mesh-router",
+        &["localhost"],
+        ExtendedKeyUsagePurpose::ServerAuth,
+    );
+    let d = tempdir("three-layer");
+    let (_r, port) = router(
+        &d,
+        &format!("{}{}", root.pem, issuing.pem),
+        &(format!("{}{}", server.0, issuing.pem), server.1),
+    )
+    .await;
+
+    let mut chip = FlashKey::empty(OsRng);
+    chip.generate_key(Slot::DEVICE).unwrap();
+    let cert = enrol(&issuing, &mut chip, CN);
+    let point = csr::point(&mut chip, Slot::DEVICE).unwrap();
+    let body = format!(
+        "router=tls/localhost:7447\n{cert}{}{}",
+        issuing.pem, root.pem
+    );
+    let id = Identity::install(body.as_bytes(), CN, &point).expect("the three-layer chain");
+    assert_eq!(
+        &id.ca[..],
+        &x509_der(&root.pem)[..],
+        "the anchor is the root"
+    );
+    assert_eq!(handshake(port, &id, &mut chip, "localhost").await, Ok(()));
 }
