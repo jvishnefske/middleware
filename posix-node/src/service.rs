@@ -10,8 +10,12 @@
 //!    machine, payload lifecycle and trust rules of esp-base and rp-base),
 //!    with no re-key window (a Linux host has no presence button: re-key by
 //!    stopping the node and deleting the trust sectors, `flash/sector-0128`
-//!    and `flash/sector-0129`) and no staging (requests come over the
-//!    serial protocol, never over the air);
+//!    and `flash/sector-0129`) and staging per request
+//!    ([`Service::handle_from`]): a request the node took straight off the
+//!    mesh stages a `begin` beside the running payload and refuses an
+//!    unsigned bind, as the firmwares' over-the-air path does, while the
+//!    serial port and the gateway's link keep the staging-free behaviour
+//!    ([`Service::handle`]);
 //! 2. performs the storage action, as rp-base's service does: erase and
 //!    write the inactive slot, activate it (a raised `min_version` saved
 //!    inside `PayloadStore::activate_with`, after the CRC check and before
@@ -51,7 +55,7 @@ use esp_base::trust_store::{Persisted, RECORD_LEN, TrustStore};
 use middleware::loader::manifest::{
     BoardName, ControlModules, Groups, Limits, Link, LinkKind, Manifest,
 };
-use middleware::loader::trust::TrustState;
+use middleware::loader::trust::{ControlCounter, TrustState};
 use middleware::loader::{PayloadStatus, keys};
 use middleware::transport::{HandlerError, Request};
 use middleware::{Key, SenderId};
@@ -397,12 +401,35 @@ impl<F: NorFlash + Durable> Service<F> {
         };
     }
 
-    /// Handles one request; a reply body is written into `out`.
+    /// Handles one request from the serial port or the gateway's link; a
+    /// reply body is written into `out`. [`Service::handle_from`] without
+    /// staging.
     pub fn handle(&mut self, key: Key<'_>, body: &[u8], out: &mut [u8]) -> Handled {
+        self.handle_from(key, body, out, false)
+    }
+
+    /// Handles one request; a reply body is written into `out`. With
+    /// `staging` (`Context::staging`: a request the node took straight off
+    /// the mesh, [`crate::controller::Via::Mesh`]) a `sys/loader/begin`
+    /// stages the image beside the running payload instead of stopping it,
+    /// and `sys/payload/bind` refuses an unsigned binding on a claimed
+    /// node (BD2) — the rules the firmwares apply over the air. Without it
+    /// the dispatch is what it has always been.
+    pub fn handle_from(
+        &mut self,
+        key: Key<'_>,
+        body: &[u8],
+        out: &mut [u8],
+        staging: bool,
+    ) -> Handled {
         if self.trust.is_none() && loader_needs_trust(key) {
             return Handled::now(Err(HandlerError::Unavailable));
         }
-        let outcome = handle_request(self.state, &self.ctx, &Request::new(key, body), out);
+        let ctx = Context {
+            staging,
+            ..self.ctx
+        };
+        let outcome = handle_request(self.state, &ctx, &Request::new(key, body), out);
         if matches!(outcome.action, Action::Bind { .. } | Action::Binding) {
             let done = match self.store.as_mut() {
                 Some(st) => {
@@ -449,6 +476,45 @@ impl<F: NorFlash + Durable> Service<F> {
             reply: Reply::Now(reply),
             stop,
             notes,
+        }
+    }
+
+    /// Persists `counter`, the counter of a signed control request the
+    /// controller's gate accepted ([`crate::controller::Controller`]),
+    /// with the trust record (the trust state unchanged), then adopts it,
+    /// so a replay of the same request is refused from now on and across
+    /// restarts. Call it before dispatching the request; on an error do
+    /// not dispatch it (reply `Internal`). Same record and same write as
+    /// a claim's in [`Service::storage`], and the same `sync` before the
+    /// reply goes out; the firmwares do this too
+    /// (`firmware-imxrt::service::Service::accept_control`).
+    ///
+    /// `Rollback` for a counter not above the last accepted (nothing is
+    /// written; the caller's `TrustState::accept_control` has checked
+    /// that already, so this is the second lock on the same door);
+    /// `Flash` without a readable trust record or when the write or the
+    /// sync failed, with the trust record on flash adopted.
+    pub fn accept_control(&mut self, counter: ControlCounter) -> Result<(), StoreError> {
+        if counter <= self.state.control() {
+            return Err(StoreError::Rollback);
+        }
+        let next = Persisted {
+            trust: self.state.trust(),
+            control: counter,
+        };
+        let (Some(store), Some(ts)) = (self.store.as_mut(), self.trust.as_mut()) else {
+            return Err(StoreError::Flash);
+        };
+        let saved = ts.save(store.flash(), &next);
+        match saved.and_then(|()| self.sync()) {
+            Ok(()) => {
+                self.state = self.state.with_control(counter);
+                Ok(())
+            }
+            Err(e) => {
+                self.state = self.adopt_persisted(self.state);
+                Err(e)
+            }
         }
     }
 

@@ -1002,3 +1002,165 @@ async fn pn22_the_node_answers_its_own_record_on_sys_node_status() {
     let _ = pi.stop().await;
     let _ = std::fs::remove_dir_all(&state);
 }
+
+/// PN23 `mwctl --zenoh --node <id> deploy`: the deploy keys
+/// (`sysnode::DEPLOY_KEYS`) are served per node straight from the
+/// controller, so a signed payload is installed and started over the mesh
+/// without a `gw/sys` updater — which could never have admitted the
+/// request, since a Zenoh query carries no principal. A claimed node takes
+/// the transfer, needs the pinned key's signature on the commit and on the
+/// `start`, and refuses a replay of the same control counter.
+#[tokio::test(flavor = "multi_thread")]
+async fn pn23_a_signed_payload_is_deployed_and_started_over_zenoh_per_node() {
+    use middleware::transport::Target;
+
+    let state = state_dir("deploy");
+    let (mut cluster, session) = zenoh_pair().await;
+    let front = ZenohTransport::new(session.session().clone()).with_sender(NODE);
+    let (local_test, local_node) = pair();
+    let config = gateway_config(&state);
+    let store = ControlStore::in_dir(&config.state_dir);
+    let floor = control_floor(&store, wall_clock_ms());
+    let device = DeviceParts {
+        flash: open_state_flash(&state).expect("state"),
+        facts: facts(NODE),
+        limits: limits(1024 * 1024),
+        certs: None,
+        local: Some(local_node),
+        driver: Box::new(mw_posix_node::driver::NoDriver),
+        provision: None,
+        os: None,
+    };
+    let gateway = GatewayParts {
+        bridge: config.bridge_with_floor(floor),
+        options: config.shell_options(),
+        store,
+    };
+    let (pi, sys) = start(device, gateway, session).await.expect("start");
+    let mut local: Local = SerialLink::with_inbox(local_test);
+    // Exactly what app.rs serves: the gateway's allowlist and the deploy
+    // keys, with no Linux A/B root.
+    let keys_served = mw_posix_node::sysnode::keys_served(
+        config.sys_allow.keys().map(|k| k.as_str().to_owned()),
+        false,
+    );
+    for k in mw_posix_node::sysnode::DEPLOY_KEYS {
+        assert!(
+            keys_served.iter().any(|s| s == k.as_str()),
+            "{}",
+            k.as_str()
+        );
+    }
+    let tasks = mw_posix_node::sysnode::serve(&front, &sys, &pi.direct(), keys_served)
+        .await
+        .expect("serve");
+    let opts = RequestOptions::DEFAULT
+        .with_target(Target::Node(NODE))
+        .with_timeout(Duration::from_secs(5));
+    async fn ask(
+        cluster: &mut ZenohTransport,
+        opts: &RequestOptions<'_>,
+        key: Key<'static>,
+        body: &[u8],
+    ) -> Result<Vec<u8>, HandlerError> {
+        let mut out = vec![0u8; 4096];
+        let n = tokio::time::timeout(TIMEOUT, async {
+            loop {
+                match cluster.request_with(key, body, &mut out, opts).await {
+                    Ok(r) => return Ok(r.len()),
+                    Err(middleware::zenoh::ZenohError::Handler(e)) => return Err(e),
+                    Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+                }
+            }
+        })
+        .await
+        .expect("answered");
+        n.map(|n| out[..n].to_vec())
+    }
+    let status = |cluster: &mut ZenohTransport| {
+        let opts = &opts;
+        let mut cluster = cluster.clone();
+        async move {
+            let raw = ask(&mut cluster, opts, keys::INFO, &[])
+                .await
+                .expect("sys/info");
+            DeviceInfo::decode(&raw).expect("decode").status
+        }
+    };
+    // Claimed over the local link (physical access), as a board is over USB.
+    local_request(
+        &mut local,
+        "sys/trust/claim",
+        test_seed().public_key().as_bytes(),
+    )
+    .await
+    .expect("claim");
+
+    // The transfer and a commit signed by the pinned key, all over Zenoh.
+    let image = demo();
+    let auth = sign_commit(&image, &test_seed(), Version(1_761_600_000)).expect("sign");
+    let steps = upload_plan(&image, None, Some(auth)).expect("plan");
+    let (commit, transfer) = steps.split_last().expect("steps");
+    for step in transfer {
+        ask(&mut cluster, &opts, step.key, &step.body)
+            .await
+            .unwrap_or_else(|e| panic!("{}: {e:?}", step.key.as_str()));
+    }
+    // (An unsigned commit on a claimed node is refused on every link and
+    // abandons the transfer; the service tests cover that rule, so this
+    // one does not spend its transfer on it.)
+    ask(&mut cluster, &opts, commit.key, &commit.body)
+        .await
+        .expect("signed commit");
+    assert_eq!(status(&mut cluster).await, PayloadStatus::Stopped);
+
+    // The start needs a control request signed for this node and command.
+    let signed = |op: ControlOp, counter: u64| {
+        sign_control(
+            &test_seed(),
+            op,
+            &mwctl::zlink::target(NODE),
+            ControlCounter(counter),
+        )
+        .expect("sign")
+        .encode()
+        .to_vec()
+    };
+    assert_eq!(
+        ask(&mut cluster, &opts, keys::START, &[]).await,
+        Err(HandlerError::Denied),
+        "unsigned"
+    );
+    ask(
+        &mut cluster,
+        &opts,
+        keys::START,
+        &signed(ControlOp::Start, 1),
+    )
+    .await
+    .expect("signed start");
+    assert_eq!(status(&mut cluster).await, PayloadStatus::Running);
+    // The same request again: refused, the payload keeps running.
+    assert_eq!(
+        ask(
+            &mut cluster,
+            &opts,
+            keys::START,
+            &signed(ControlOp::Start, 1)
+        )
+        .await,
+        Err(HandlerError::Denied),
+        "replayed counter"
+    );
+    assert_eq!(status(&mut cluster).await, PayloadStatus::Running);
+    ask(&mut cluster, &opts, keys::STOP, &signed(ControlOp::Stop, 2))
+        .await
+        .expect("signed stop");
+    assert_eq!(status(&mut cluster).await, PayloadStatus::Stopped);
+
+    for t in tasks {
+        t.abort();
+    }
+    let _ = pi.stop().await;
+    let _ = std::fs::remove_dir_all(&state);
+}

@@ -6,7 +6,7 @@
 //!
 //! * [`Controller::boot`] logs what the flash holds, publishes the status
 //!   and starts an installed payload, as a board does at power-up.
-//! * [`Controller::request`] routes one request with `esp_base::serve`
+//! * [`Controller::request_via`] routes one request with `esp_base::serve`
 //!   (rp-base's `requests::handle`): `sys/...` and keys nothing serves to
 //!   the [`Service`]; a key the running payload serves to
 //!   `Payload::request` with a 512-byte reply
@@ -45,6 +45,17 @@
 //!   the key's fingerprint and never a caller: a Zenoh request carries no
 //!   authenticated principal.
 //!
+//! * Deploying from the mesh ([`Via::Mesh`], the responders of
+//!   [`crate::sysnode`]): because a Zenoh query names no principal, the
+//!   gateway's updater gate can never admit one, so the deploy keys come
+//!   here instead and the node gates them on its own pinned key.
+//!   `sys/payload/start` and `sys/payload/stop` must carry a signed
+//!   control request ([`Controller::gate_control`]); a `sys/payload/bind`
+//!   must be signed too, and a `sys/loader/begin` stages beside the
+//!   running payload rather than stopping it, because the dispatcher
+//!   stages for these requests ([`Via::staging`]). A commit already needs
+//!   the pinned key's signature on a claimed node, on every link.
+//!
 //! There is no heap check before a start (`esp_base::start`): the node
 //! runs on an operating system with virtual memory, and the payload's
 //! linear memory is capped by [`Limits::max_memory_bytes`].
@@ -55,6 +66,7 @@ use esp_base::periph::overflow_report;
 use esp_base::serve::{REPLY_CAPACITY, Route, ServedKeys, payload_reply, route_request};
 use esp_base::store::StoreError;
 use middleware::Key;
+use middleware::loader::trust::{ControlOp, SignedControl, TrustState};
 use middleware::loader::{PayloadStatus, keys};
 use middleware::serial::frame::MAX_RAW_FRAME;
 use middleware::transport::{HandlerError, RequestMeta};
@@ -68,6 +80,63 @@ use crate::service::{Boot, Facts, Handled, Reply, Service, StartFailure};
 
 /// Room for the controller's own lines beside a payload call's outbox.
 pub const CONTROL_OUTBOX: usize = OUTBOX + 16;
+
+/// Which link a request arrived on. The node asks different things of
+/// each, because they have authenticated different amounts:
+///
+/// * [`Via::Serial`] — the node's own serial port. Physical access, so
+///   nothing is signed (trust on first use), as on a board.
+/// * [`Via::Gateway`] — the gateway's link (`gw/sys`). The gateway has
+///   already matched the caller's mTLS principal against its updaters and
+///   verified the signature on a control request, and it strips the body
+///   before forwarding (`gateway::update::UpdateGate::admit`), so the node
+///   sees an authorised request with no signature left in it. A board
+///   treats this link the same way (`firmware::ota::admit` gates
+///   `Origin::Air`, never `Origin::Gateway`).
+/// * [`Via::Mesh`] — a Zenoh responder for the node's own keys
+///   ([`crate::sysnode`]). A Zenoh query carries no authenticated
+///   principal (`src/zenoh.rs`), so nothing upstream of the node has
+///   vouched for it: a claimed node verifies the operator's signature
+///   itself, against the key it pinned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Via {
+    /// The local serial port.
+    Serial,
+    /// The gateway's link.
+    Gateway,
+    /// A Zenoh responder for the node's own keys.
+    Mesh,
+}
+
+impl Via {
+    /// Whether the request came from off the board rather than from the
+    /// local serial port: what `sys/cert/*` and `sys/os/*` call `network`
+    /// (see [`crate::os`]).
+    pub const fn network(self) -> bool {
+        !matches!(self, Via::Serial)
+    }
+
+    /// Whether the dispatcher stages (`Context::staging`): only from the
+    /// mesh, the one link that authenticated nothing, where a
+    /// `sys/loader/begin` must not stop the running payload and an
+    /// unsigned bind must be refused ([`crate::service::Service::handle_from`]).
+    pub const fn staging(self) -> bool {
+        matches!(self, Via::Mesh)
+    }
+}
+
+/// The control command a deploy key names, if any (`firmware::ota`'s
+/// `control_op`): the two keys whose body is a [`SignedControl`] over the
+/// network and empty on the wire to the dispatcher.
+fn control_op(key: Key<'_>) -> Option<ControlOp> {
+    if key == keys::START {
+        Some(ControlOp::Start)
+    } else if key == keys::STOP {
+        Some(ControlOp::Stop)
+    } else {
+        None
+    }
+}
 
 /// Why a start failed.
 #[derive(Debug)]
@@ -232,26 +301,28 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
         .with_trust(pinned.as_ref(), pending.as_ref())
     }
 
-    /// A request from the network (the gateway's Zenoh link).
+    /// A request from the gateway's link (what `gw/sys` forwards).
     pub fn request(
         &mut self,
         key: Key<'_>,
         body: &[u8],
         meta: &RequestMeta<'_>,
     ) -> Result<Vec<u8>, HandlerError> {
-        self.request_on(key, body, meta, true)
+        self.request_via(key, body, meta, Via::Gateway)
     }
 
-    /// A request from a link: `network` is true for the gateway's Zenoh
-    /// link, false for the local serial port (`sys/os/*` control requests
-    /// need a signature only from the network, see [`crate::os`]).
-    pub fn request_on(
+    /// A request from the link `via` ([`Via`]): which decides whether
+    /// `sys/cert/*` and `sys/os/*` need a signature (`network`), whether
+    /// a deploy control request needs one ([`Controller::gate_control`]),
+    /// and whether the dispatcher stages.
+    pub fn request_via(
         &mut self,
         key: Key<'_>,
         body: &[u8],
         meta: &RequestMeta<'_>,
-        network: bool,
+        via: Via,
     ) -> Result<Vec<u8>, HandlerError> {
+        let network = via.network();
         let mut out = vec![0u8; MAX_RAW_FRAME];
         if key.as_str().starts_with("sys/cert/") {
             let trust = self.svc.trust_state();
@@ -311,6 +382,15 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
             out.truncate(n);
             return Ok(out);
         }
+        // A deploy control request off the mesh: the node's own signature
+        // gate, and the body stripped before dispatch.
+        let body = match control_op(key).filter(|_| via == Via::Mesh) {
+            Some(op) => {
+                self.gate_control(key, op, body)?;
+                &[][..]
+            }
+            None => body,
+        };
         let running = self.payload.is_some() && self.svc.status() == PayloadStatus::Running;
         let route = match self.payload.as_ref() {
             Some(p) if running => route_request(key, PayloadStatus::Running, p.serves()),
@@ -319,7 +399,7 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
         let result = match route {
             Route::Payload if running => self.ask_payload(key, body, meta, &mut out),
             Route::Refuse(e) => Err(e),
-            Route::System | Route::Payload => self.ask_service(key, body, &mut out),
+            Route::System | Route::Payload => self.ask_service(key, body, &mut out, via.staging()),
         };
         self.settle();
         result.and_then(|n| {
@@ -356,14 +436,82 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
         answered.reply
     }
 
-    /// A request for the service (`sys/...`, or a key nothing serves).
+    /// A deploy control request (`sys/payload/start`, `sys/payload/stop`)
+    /// off the mesh. Over the network, on a CLAIMED node, it must carry a
+    /// [`SignedControl`] verified against the pinned key with a counter
+    /// above the last accepted; the body is then stripped to empty before
+    /// dispatch, and the new counter persisted. Unclaimed, or over the
+    /// local serial port, no signature is needed (trust on first use, and
+    /// physical access).
+    ///
+    /// The counter is persisted *before* the request acts
+    /// ([`Service::accept_control`]), so a captured request cannot act
+    /// twice, not even across a restart; a counter that cannot be saved
+    /// refuses the request rather than acting on it. The caller strips the
+    /// body whatever this answers, because the dispatcher takes none on
+    /// these keys (`middleware::loader::Command::parse`) — the gateway and
+    /// the firmwares' air path strip it the same way
+    /// (`gateway::update`, `firmware::ota::Admission::Control`).
+    ///
+    /// `Unavailable` when the trust record could not be read: a node that
+    /// does not know whether it is claimed refuses rather than guesses.
+    fn gate_control(
+        &mut self,
+        key: Key<'_>,
+        op: ControlOp,
+        body: &[u8],
+    ) -> Result<(), HandlerError> {
+        let trust = self.svc.trust_state().ok_or(HandlerError::Unavailable)?;
+        if !matches!(trust, TrustState::Claimed { .. }) {
+            return Ok(());
+        }
+        let Ok(Some(auth)) = SignedControl::parse_body(body) else {
+            self.outbox.log(&format!(
+                "trust: {} over the mesh must be signed by the pinned key",
+                key.as_str()
+            ));
+            return Err(HandlerError::Denied);
+        };
+        let target = crate::os::control_target(self.svc.node());
+        let next = match trust.accept_control(self.svc.state().control(), op, &target, &auth) {
+            Ok(n) => n,
+            Err(e) => {
+                self.outbox.log(&format!(
+                    "trust: {} refused (signature for this node and command, or counter not above the last)",
+                    key.as_str()
+                ));
+                return Err(e);
+            }
+        };
+        match self.svc.accept_control(next) {
+            Ok(()) => {
+                self.outbox.log(&format!(
+                    "trust: signed {} accepted, counter {}",
+                    key.as_str(),
+                    next.0
+                ));
+                Ok(())
+            }
+            Err(e) => {
+                self.outbox.log(&format!(
+                    "trust: control counter not saved ({e}); {} ignored",
+                    key.as_str()
+                ));
+                Err(HandlerError::Internal)
+            }
+        }
+    }
+
+    /// A request for the service (`sys/...`, or a key nothing serves),
+    /// dispatched with `staging` ([`Service::handle_from`]).
     fn ask_service(
         &mut self,
         key: Key<'_>,
         body: &[u8],
         out: &mut [u8],
+        staging: bool,
     ) -> Result<usize, HandlerError> {
-        let Handled { reply, stop, notes } = self.svc.handle(key, body, out);
+        let Handled { reply, stop, notes } = self.svc.handle_from(key, body, out, staging);
         for note in &notes {
             self.outbox.log(&note.to_string());
         }
@@ -492,11 +640,11 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
             return;
         };
         let fp = crate::provision::fingerprint(&key);
-        let claim = self.request_on(
+        let claim = self.request_via(
             middleware::loader::keys::TRUST_CLAIM,
             key.as_bytes(),
             &RequestMeta::NONE,
-            false,
+            Via::Serial,
         );
         match claim {
             Ok(_) => self
