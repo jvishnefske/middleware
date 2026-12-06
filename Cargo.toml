@@ -60,9 +60,14 @@ secure-chip = []
 # Mutual TLS 1.3 for `zenoh_lite` on boards (`mtls_lite`): the board's key
 # behind `SecureChip`, a PKCS#10 request made on the board, the installed
 # chain checked against that key, and a TLS client (embedded-tls) that pins
-# the mesh CA and refuses a server certificate not issued for servers.
-# no_std, no heap.
-mtls-lite = ["zenoh-lite", "secure-chip", "dep:embedded-tls", "dep:p256", "p256?/pem", "dep:signature", "dep:rand_core"]
+# the mesh trust anchor and refuses a server certificate not issued for
+# servers. no_std, no heap.
+#
+# p384, here and in embedded-tls, is the offline root's curve alone
+# (docs/pki-three-layer.md): every leaf and the issuing CA are P-256, but a
+# board that trusts the root has to check the issuing CA's P-384/SHA-384
+# signature, in `x509::Cert::signed_by` and in embedded-tls's own chain walk.
+mtls-lite = ["zenoh-lite", "secure-chip", "dep:embedded-tls", "embedded-tls?/p384", "dep:p256", "p256?/pem", "dep:p384", "dep:signature", "dep:rand_core"]
 
 # Cloud / host transports (std, tokio)
 zenoh = ["std", "dep:zenoh", "dep:tokio"]
@@ -121,6 +126,9 @@ ed25519-dalek = { version = "2.2", default-features = false, optional = true }
 # ECDSA P-256 / SHA-256 for keys held in hardware tokens (TPM 2.0, PIV):
 # no std, no alloc; the linker drops the signing half the firmware never calls.
 p256 = { version = "0.13", default-features = false, features = ["ecdsa"], optional = true }
+# Verification only, and only for the offline root (`mtls-lite`): P-384 /
+# SHA-384 is the one algorithm above the mesh's P-256 profile.
+p384 = { version = "0.13", default-features = false, features = ["ecdsa"], optional = true }
 embedded-tls = { version = "0.19", default-features = false, features = ["rustpki"], optional = true }
 signature = { version = "2.2", default-features = false, optional = true }
 rand_core = { version = "0.6", default-features = false, optional = true }

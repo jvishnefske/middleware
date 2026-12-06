@@ -47,12 +47,28 @@ def _openssl(*args: str, data: str | None = None) -> str:
     return r.stdout
 
 
-def _one_cert(pem: object, what: str) -> str:
-    """`pem` if it is exactly one PEM certificate."""
-    if not isinstance(pem, str) or pem.count("-----BEGIN CERTIFICATE-----") != 1 \
-            or pem.count("-----END CERTIFICATE-----") != 1:
-        raise B.InstallError(f"{what} is not one PEM certificate")
-    return pem.strip() + "\n"
+CERT_BEGIN = "-----BEGIN CERTIFICATE-----"
+CERT_END = "-----END CERTIFICATE-----"
+
+
+def _certs(pem: object, what: str, most: int = 2) -> list[str]:
+    """The PEM certificates in `pem`, one per string: at least one, at most
+    `most`. Two because the mesh has three layers (docs/pki-three-layer.md):
+    a leaf comes with the issuing CA that signed it, and the Wyse's `ca.crt`
+    is that issuing CA then the root."""
+    if not isinstance(pem, str):
+        raise B.InstallError(f"{what} is not PEM text")
+    out = []
+    for part in pem.split(CERT_BEGIN)[1:]:
+        body, end, _rest = part.partition(CERT_END)
+        if not end:
+            raise B.InstallError(f"{what} has an unterminated PEM certificate")
+        out.append(f"{CERT_BEGIN}{body}{CERT_END}\n")
+    if not out:
+        raise B.InstallError(f"{what} is not a PEM certificate")
+    if len(out) > most:
+        raise B.InstallError(f"{what} holds {len(out)} PEM certificates, at most {most} expected")
+    return out
 
 
 def _sha256_of_cert(pem: str) -> str:
@@ -65,50 +81,86 @@ def _sha256_of_cert(pem: str) -> str:
 
 
 def pinned_ca_sha256() -> str | None:
-    """The mesh CA the board must be given, as the hex SHA-256 of its DER:
-    from MW_PKI_CA (a PEM file) when set, else MW_MESH_CA_SHA256; None when
-    neither is set."""
+    """The trust anchor the board must end up with, as the hex SHA-256 of its
+    DER: from MW_PKI_CA (a PEM file) when set, else MW_MESH_CA_SHA256; None
+    when neither is set.
+
+    MW_PKI_CA may hold a chain -- in production it is the Wyse's `ca.crt`,
+    the issuing CA then the root -- and the anchor is then its **last**
+    certificate. What is pinned is the root, not the issuing CA that signs
+    the leaves: the issuing CA is replaceable, the anchor is not."""
     ca = os.environ.get("MW_PKI_CA", "")
     if ca:
         try:
             with open(ca) as f:
-                return _sha256_of_cert(_one_cert(f.read(), f"MW_PKI_CA ({ca})"))
+                text = f.read()
         except OSError as e:
             raise B.InstallError(f"MW_PKI_CA: {e}") from None
+        return _sha256_of_cert(_certs(text, f"MW_PKI_CA ({ca})")[-1])
     pin = os.environ.get("MW_MESH_CA_SHA256", "").strip().lower().replace(":", "")
     if not pin:
         return None
     if not re.fullmatch(r"[0-9a-f]{64}", pin):
-        raise B.InstallError("MW_MESH_CA_SHA256 must be the 64 hex digits of the CA certificate's SHA-256 (DER)")
+        raise B.InstallError(
+            "MW_MESH_CA_SHA256 must be the 64 hex digits of the trust anchor's SHA-256 (DER)")
     return pin
 
 
 def check_chain(leaf: object, ca: object, csr: str, cn: str, pin: str) -> str:
-    """The chain (leaf, then CA) once it is what the board should get: the CA
-    is the pinned one (`pin`, hex SHA-256 of its DER), the leaf is signed by
-    it for client use, holds the CSR's key, and its subject is exactly
-    CN=`cn`. The board itself checks only that the leaf matches its key and
-    the CA that came with it, and then trusts that CA, so this is where the
-    trust root is checked."""
-    leaf = _one_cert(leaf, "the certificate")
-    ca = _one_cert(ca, "the CA certificate")
-    if _sha256_of_cert(ca) != pin:
-        raise B.InstallError("the CA returned is not the pinned mesh CA (MW_PKI_CA / MW_MESH_CA_SHA256)")
+    """The body for `sys/cert/install` -- the board's certificate, the issuing
+    CA when there is one, then the trust anchor -- once it is what the board
+    should get.
+
+    `leaf` is one or two certificates (the board's, optionally followed by
+    the issuing CA that signed it) and `ca` one or two (the trust anchor,
+    optionally preceded by that same issuing CA, because the Wyse's `ca.crt`
+    is the chain). The anchor is the **last** certificate of `ca`, and it is
+    the anchor -- not the issuing CA -- that has to be the pinned one
+    (`pin`, hex SHA-256 of its DER). Then the leaf must verify to the anchor,
+    through the issuing CA when there is one, for client use; hold the CSR's
+    key; and have exactly CN=`cn` as its subject. The board checks the same
+    path from the anchor down and then trusts the anchor, so this is where
+    the trust root is checked."""
+    certs = _certs(leaf, "the certificate") + _certs(ca, "the CA certificate")
+    # The issuing CA may arrive with either half; one copy is kept, in order,
+    # and compared by fingerprint rather than by text.
+    path: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for c in certs:
+        h = _sha256_of_cert(c)
+        if h not in seen:
+            seen.add(h)
+            path.append((h, c))
+    (anchor_hash, anchor), chain = path[-1], [c for _h, c in path[:-1]]
+    if anchor_hash != pin:
+        raise B.InstallError(
+            "the trust anchor returned is not the pinned one (MW_PKI_CA / MW_MESH_CA_SHA256)")
+    if not chain:
+        raise B.InstallError("no certificate for the board: only the trust anchor was returned")
+    if len(chain) > 2:
+        raise B.InstallError(
+            f"{len(chain)} certificates below the trust anchor; at most the leaf and one issuing CA")
     with tempfile.TemporaryDirectory() as d:
         ca_path, leaf_path = os.path.join(d, "ca.pem"), os.path.join(d, "leaf.pem")
         with open(ca_path, "w") as f:
-            f.write(ca)
+            f.write(anchor)
         with open(leaf_path, "w") as f:
-            f.write(leaf)
-        _openssl("verify", "-purpose", "sslclient", "-CAfile", ca_path, leaf_path)
-    leaf_key = _openssl("x509", "-noout", "-pubkey", data=leaf).split()
+            f.write(chain[0])
+        args = ["verify", "-purpose", "sslclient", "-CAfile", ca_path]
+        if len(chain) > 1:
+            mid_path = os.path.join(d, "untrusted.pem")
+            with open(mid_path, "w") as f:
+                f.writelines(chain[1:])
+            args += ["-untrusted", mid_path]
+        _openssl(*args, leaf_path)
+    leaf_key = _openssl("x509", "-noout", "-pubkey", data=chain[0]).split()
     csr_key = _openssl("req", "-noout", "-pubkey", data=csr).split()
     if leaf_key != csr_key:
         raise B.InstallError("the certificate is not for the board's key (it differs from the CSR's)")
-    subject = _openssl("x509", "-noout", "-subject", "-nameopt", "RFC2253", data=leaf).strip()
+    subject = _openssl("x509", "-noout", "-subject", "-nameopt", "RFC2253", data=chain[0]).strip()
     if subject != f"subject=CN={cn}":
         raise B.InstallError(f"the certificate's subject is '{subject}', not CN={cn}")
-    return leaf + ca
+    return "".join(chain) + anchor
 
 
 def sign_locally(csr: str, cn: str) -> str:

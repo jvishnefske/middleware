@@ -43,7 +43,8 @@ use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use x509_parser::certification_request::X509CertificationRequest;
-use x509_parser::oid_registry::{OID_EC_P256, OID_KEY_TYPE_EC_PUBLIC_KEY};
+use x509_parser::der_parser::asn1_rs::{Integer, Sequence};
+use x509_parser::oid_registry::{OID_EC_P256, OID_KEY_TYPE_EC_PUBLIC_KEY, OID_PKCS1_RSAENCRYPTION};
 use x509_parser::prelude::{FromDer, X509Certificate};
 use x509_parser::x509::SubjectPublicKeyInfo;
 
@@ -161,9 +162,9 @@ enum Role {
 /// for besides its public key is carried over, so a device cannot request a
 /// CA certificate, another name, or extra extensions.
 ///
-/// The CSR's key must be P-256 (what the mesh's devices make), and `ca_pem`
-/// must be the certificate of `key` itself: a certificate signed by the chip
-/// under another CA's name would not chain to anything.
+/// The CSR's key must be one this role is allowed to hold ([`csr_key_ok`]),
+/// and `ca_pem` must be the certificate of `key` itself: a certificate
+/// signed by the chip under another CA's name would not chain to anything.
 fn issue<C: SecureChip>(
     key: &ChipKey<C>,
     ca_pem: &str,
@@ -172,7 +173,7 @@ fn issue<C: SecureChip>(
     role: &Role,
 ) -> Result<String, String> {
     ca_holds_key(ca_pem, &key.point)?;
-    csr_key_is_p256(csr_pem)?;
+    csr_key_ok(csr_pem, role)?;
     let issuer = Issuer::from_ca_cert_pem(ca_pem, key).map_err(|e| e.to_string())?;
     let mut csr = CertificateSigningRequestParams::from_pem(csr_pem).map_err(|e| e.to_string())?;
     let mut params = CertificateParams::default();
@@ -266,15 +267,62 @@ fn pem_der(pem: &str, what: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("{what}: not PEM ({e})"))
 }
 
-/// The CSR's key is a P-256 key.
-fn csr_key_is_p256(csr_pem: &str) -> Result<(), String> {
+/// The smallest RSA modulus a server request may carry. 2048 is what the
+/// Wyse's TPM can do at all -- it is a Nuvoton, and `TPM2_TestParms` says
+/// rsa3072 and rsa4096 are unsupported -- so it is also the floor.
+const MIN_RSA_BITS: usize = 2048;
+
+/// The RSA modulus size in bits of `spki`, if it is an RSA key.
+///
+/// The modulus is the first INTEGER of `RSAPublicKey ::= SEQUENCE { modulus
+/// INTEGER, publicExponent INTEGER }`, and DER pads a positive integer whose
+/// top bit is set with a leading zero byte, so the significant length is
+/// what gets counted.
+fn rsa_bits(spki: &SubjectPublicKeyInfo<'_>) -> Option<usize> {
+    if spki.algorithm.algorithm != OID_PKCS1_RSAENCRYPTION {
+        return None;
+    }
+    let (_, seq) = Sequence::from_der(&spki.subject_public_key.data).ok()?;
+    let (_, modulus) = Integer::from_der(seq.content.as_ref()).ok()?;
+    let bytes = modulus.as_ref();
+    let significant = bytes
+        .iter()
+        .position(|b| *b != 0)
+        .map_or(0, |i| bytes.len() - i);
+    Some(significant * 8)
+}
+
+/// The CSR's key is one this role may hold.
+///
+/// A **client** key must be P-256: that is what the mesh's devices make, and
+/// `middleware::secure_chip` verifies nothing else.
+///
+/// A **server** key may also be RSA of at least [`MIN_RSA_BITS`], because the
+/// mesh router's key lives in the Wyse's TPM and is served by HAProxy through
+/// OpenSSL 3's pkcs11-provider, which cannot sign with a token EC key at all:
+/// it fails in `EVP_DigestSignUpdate` and then segfaults, `CKM_ECDSA` having
+/// no multi-part form (`docs/pki-three-layer.md`). Nothing about the issued
+/// certificate changes -- the issuing CA still signs it with ECDSA P-256
+/// through the token -- only the subject public key it carries.
+fn csr_key_ok(csr_pem: &str, role: &Role) -> Result<(), String> {
     let der = pem_der(csr_pem, "the CSR")?;
     let (_, req) = X509CertificationRequest::from_der(&der).map_err(|e| format!("the CSR: {e}"))?;
-    p256_key(&req.certification_request_info.subject_pki)
-        .map(|_| ())
-        .ok_or_else(|| {
-            "the CSR's key is not a P-256 key (the mesh's devices make P-256 keys)".into()
-        })
+    let spki = &req.certification_request_info.subject_pki;
+    if p256_key(spki).is_some() {
+        return Ok(());
+    }
+    match (role, rsa_bits(spki)) {
+        (Role::Server(_), Some(bits)) if bits >= MIN_RSA_BITS => Ok(()),
+        (Role::Server(_), Some(bits)) => Err(format!(
+            "the CSR's RSA key is {bits} bits; a server key must be at least {MIN_RSA_BITS}"
+        )),
+        (Role::Server(_), None) => Err(format!(
+            "the CSR's key is neither P-256 nor RSA-{MIN_RSA_BITS}-or-larger (the router's key is RSA, in the TPM)"
+        )),
+        (Role::Client, _) => {
+            Err("the CSR's key is not a P-256 key (the mesh's devices make P-256 keys)".into())
+        }
+    }
 }
 
 /// `ca_pem` is the certificate of the key whose uncompressed point is `point`.
@@ -613,6 +661,90 @@ mod tests {
         );
     }
 
+    /// Throwaway RSA requests for the router's name, both made once with
+    /// `openssl req -new -newkey rsa:<bits> -nodes -subj
+    /// "/O=example-edge/CN=mesh.updates.example.org"`. A request has no
+    /// validity period, so neither fixture can rot. The RSA path exists
+    /// because the mesh router's key is RSA in the Wyse's TPM; it is proved
+    /// end to end, against a real non-extractable SoftHSM key, by
+    /// `scripts/mesh-pki-rehearsal.sh` (CI job `mesh-pki`).
+    const RSA2048_CSR: &str = "\
+-----BEGIN CERTIFICATE REQUEST-----
+MIICgjCCAWoCAQAwPTEYMBYGA1UECgwPdmlzaG5lZnNrZS1lZGdlMSEwHwYDVQQD
+DBhtZXNoLnVwZGF0ZXMuZXhhbXBsZS5vcmcwggEiMA0GCSqGSIb3DQEBAQUAA4IB
+DwAwggEKAoIBAQDJX5JzGbjysy2j9pmtzO1iASfAcexZgL2NsKoPAI4Srtl6LmY4
+ktcgcPgv2JiRvbx7iGfn5bFCzoGtMlca9/oHrwhLjb/gmLB0/HJp/yV99fk6o9XZ
+GyqKBWwJlQsJtJ9fcdarYWICSuX2t9oeMsZhtmv4NN5f/bD0JBKmEBZAbZRXjjAZ
+DHjjjbVIM3CKYb7Tfgv2f8PbKwQ2g8xBTSrSAh6B85qTJbuiJIXleg3EEwhAI6yv
+XUOUAB+bUWTpf8Yyn6Un7XBBUGj55TpeB1iMtijUTWbNZ94dxzEIfogpJzAfiUFQ
+Y19/yD4yW3dvHtaz/9KHPSHlmMbzK6P3of/3AgMBAAGgADANBgkqhkiG9w0BAQsF
+AAOCAQEAXpcpa5ctLgVfWv0gRKqM4Np6omupJL/72MsRP2/SP04Sw0IW1uf4d5Lr
+LTOAaD/V9xDcmN7neHL7I3qyHATRPOr9/rc2VbXWcHB27yEJIcC2MrgGs8VixRWT
+Gm0fJC12urXHaRs0o91n0x79+RKltBfJNPD9/QyhU0qQCNnP/H3Pan9aHxpZiprX
+vgdBjSaKUYN296fvmaDum4154E21dd+wQmaa/RxcZoWA0XW3XaySopeFSsTT/bDY
+o4QgOPCClRzLiafoKV2v3D3JRcZzbQQ5M48HSo4FSJmf5SPfUd3bi3XYZ9cSLbVz
+ZEHteQhrP/V3rOjK/VDzsV8LMRIYEQ==
+-----END CERTIFICATE REQUEST-----
+";
+
+    const RSA1024_CSR: &str = "\
+-----BEGIN CERTIFICATE REQUEST-----
+MIIBfDCB5gIBADA9MRgwFgYDVQQKDA92aXNobmVmc2tlLWVkZ2UxITAfBgNVBAMM
+GG1lc2gudXBkYXRlcy5leGFtcGxlLm9yZzCBnzANBgkqhkiG9w0BAQEFAAOBjQAw
+gYkCgYEAygtXXLYI1RhM89yuZWdTqugfBuus4XAZUVDoKug9w09pegkJ26rtn63D
+umqwy6VS9STfH2r86YFUrRV00ftFupV5TxqV6JeQTCcNQQNP4A+hsyT+g8YnOk4N
+93DctqaKAQpYYTd2IVATOdEU6azPZ+jVo7RqS5bBkzXMdzKBokkCAwEAAaAAMA0G
+CSqGSIb3DQEBCwUAA4GBACGDCoKi/JbVr2tib44qoc2vnmxx6PsrspHobrN/1iS5
+avGWAWnGnA0IENVdqZnxNvNtqNv6eouCVgRbBZkIB/kpv94R02JSGytCKHTebafG
+fWcCMiCAW/TaHS023ERLVjzNNyL7nqblSwUe7os6M0l4PW9PbEMWM2ltr5PhBuDD
+-----END CERTIFICATE REQUEST-----
+";
+
+    fn server_role() -> Role {
+        Role::Server(vec!["mesh.updates.example.org".into()])
+    }
+
+    /// The modulus size is read off the DER, leading zero byte and all.
+    #[test]
+    fn an_rsa_modulus_is_measured_in_significant_bits() {
+        let der = pem_der(RSA2048_CSR, "the CSR").unwrap();
+        let (_, req) = X509CertificationRequest::from_der(&der).unwrap();
+        assert_eq!(
+            rsa_bits(&req.certification_request_info.subject_pki),
+            Some(2048)
+        );
+        let der = pem_der(RSA1024_CSR, "the CSR").unwrap();
+        let (_, req) = X509CertificationRequest::from_der(&der).unwrap();
+        assert_eq!(
+            rsa_bits(&req.certification_request_info.subject_pki),
+            Some(1024)
+        );
+    }
+
+    /// The router's key is RSA because OpenSSL 3's pkcs11-provider cannot
+    /// sign with a token EC key at all, so a server request may carry one.
+    #[test]
+    fn a_server_request_may_carry_an_rsa_key() {
+        csr_key_ok(RSA2048_CSR, &server_role()).expect("RSA-2048 is a server key");
+    }
+
+    /// Only the router. A board or an operator makes a P-256 key, and
+    /// `middleware::secure_chip` verifies nothing else, so an RSA client
+    /// request is refused however large.
+    #[test]
+    fn a_client_request_may_not_carry_an_rsa_key() {
+        let e = csr_key_ok(RSA2048_CSR, &Role::Client).expect_err("RSA is not a client key");
+        assert!(e.contains("P-256"), "{e}");
+    }
+
+    /// 2048 is the floor because it is all the Wyse's TPM can do, so
+    /// anything smaller is a mistake rather than a choice.
+    #[test]
+    fn a_server_request_below_the_rsa_floor_is_refused() {
+        let e = csr_key_ok(RSA1024_CSR, &server_role()).expect_err("1024 is below the floor");
+        assert!(e.contains("1024") && e.contains("2048"), "{e}");
+    }
+
     /// A request names only a CN when no organisation is given, and the same
     /// request is what `mw-pki csr` writes for an operator's or a board's key.
     #[test]
@@ -625,7 +757,7 @@ mod tests {
             req.certification_request_info.subject.to_string(),
             "CN=tool-laptop"
         );
-        assert!(csr_key_is_p256(&pem).is_ok(), "a P-256 request");
+        assert!(csr_key_ok(&pem, &Role::Client).is_ok(), "a P-256 request");
     }
 
     /// The offline root (P-384, `pathlen:1`, as the ceremony makes it) and
