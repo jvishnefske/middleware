@@ -1,6 +1,6 @@
 # Cargo tarpaulin coverage (checks/coverage): fails if coverage < 75% or if new uncovered lines appear.
 # Design.md MS41: coverage floors prevent regressions; pinned tools in CI with fixed version for reproducibility.
-{ pkgs, lib }:
+{ pkgs }:
 pkgs.stdenv.mkDerivation {
   name = "cargo-tarpaulin";
   
