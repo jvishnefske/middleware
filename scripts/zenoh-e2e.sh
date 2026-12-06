@@ -5,7 +5,7 @@
 #   root of trust   scripts/zenoh-pki.sh: a CA key on a SoftHSM token (mw-pki)
 #   router          eclipse/zenoh:1.10.1 in docker, deploy/zenoh/mtls/zenohd.json5
 #                   (mTLS, default-deny ACL by client CN)
-#   device          mw-posix-node (kd240-ci), with an A/B root on files
+#   device          mw-posix-node (kd240-<node id>), with an A/B root on files
 #   operator        mwctl (tool-ci) over --zenoh tls/... --zenoh-tls-dir
 #
 # Checks: the operator reaches the node with its certificate and reads its
@@ -83,11 +83,13 @@ say "root of trust (SoftHSM token, mw-pki)"
 scripts/zenoh-pki.sh token "$W/pki" >/dev/null || exit 2
 scripts/zenoh-pki.sh ca "$W/pki" >/dev/null || exit 2
 scripts/zenoh-pki.sh server "$W/pki" router localhost 127.0.0.1 >/dev/null || exit 2
+# The device's CN is its node id: mw-pki issues kd240-<16 lowercase hex
+# digits> and nothing else, so a name like kd240-ci is refused.
 scripts/zenoh-pki.sh csr "$W/pki" kd240-ci >/dev/null
-scripts/zenoh-pki.sh client "$W/pki" kd240-ci kd240-ci >/dev/null || exit 2
+scripts/zenoh-pki.sh client "$W/pki" kd240-ci "kd240-$NODE_ID" >/dev/null || exit 2
 scripts/zenoh-pki.sh csr "$W/pki" tool-ci >/dev/null
 scripts/zenoh-pki.sh client "$W/pki" tool-ci tool-ci >/dev/null || exit 2
-pass "CA on the token; router, kd240-ci and tool-ci certificates issued from CSRs"
+pass "CA on the token; router, kd240-$NODE_ID and tool-ci certificates issued from CSRs"
 
 # A second, unrelated CA: its tool certificate has the right CN and the wrong root.
 mkdir -p "$W/rogue/tool-ci"
@@ -142,7 +144,7 @@ wait_node() {
 
 say "the device answers the operator over mTLS"
 start_node
-if wait_node; then pass "tool-ci reaches kd240-ci (sys/info)"; else fail "no answer over mTLS"; tail -20 "$W/node.log"; fi
+if wait_node; then pass "tool-ci reaches kd240-$NODE_ID (sys/info)"; else fail "no answer over mTLS"; tail -20 "$W/node.log"; fi
 
 say "the operator's view"
 if op info | grep -q '^chip:'; then pass "info: chip"; else fail "info has no chip"; fi
