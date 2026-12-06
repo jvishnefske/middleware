@@ -82,7 +82,7 @@
 //! | `cam-fixtures` | `stream::frames::fixtures` | `no_std`, no heap | 53 KB of baked JPEG frames (`fixtures/cam`) |
 //! | `zenoh`    | `zenoh`     | `std`             | tokio, zenoh              |
 //! | `zenoh-lite` | `zenoh_lite` | `no_std`, no heap | `embedded-io-async`; Zenoh 1.x client over one TCP stream |
-//! | `mtls-lite` | `mtls_lite` | `no_std`, no heap | `zenoh-lite`, `secure-chip`, embedded-tls, p256; mTLS to the mesh router from a board |
+//! | `mtls-lite` | `mtls_lite` | `no_std`, no heap | `zenoh-lite`, `secure-chip`, embedded-tls, p256, p384 (the offline root's curve, verify only); mTLS to the mesh router from a board |
 //! | `grpc`     | `grpc`      | `std`             | tokio, tonic              |
 //! | `istio`    | `grpc::istio`, `grpc::mesh` | `std` | `grpc`                |
 //! | `mdns-core` | `mdns::socket`, `mdns::announce`, `mdns::origin` (generic shells) | `no_std`, no heap | the `Datagram` and `Clock` seams |

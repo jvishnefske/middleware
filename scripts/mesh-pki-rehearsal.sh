@@ -332,6 +332,116 @@ trusting the root alone"
   trap - EXIT
 fi
 
+# --- the router's own key: RSA, in a token, and what serves with it --------
+# In production the router's key is an RSA key inside the Wyse's TPM, in its
+# own token, and HAProxy serves with it through OpenSSL 3's pkcs11-provider.
+# RSA rather than EC because the provider cannot sign with a token EC key at
+# all (it fails in EVP_DigestSignUpdate and then segfaults: CKM_ECDSA has no
+# multi-part form), and 2048 because that is all the Wyse's Nuvoton TPM does
+# -- TPM2_TestParms says rsa3072 and rsa4096 are unsupported.
+#
+# What is rehearsed here is the middleware half: the key really is on a token
+# and really is non-extractable, and `mw-pki server` really issues an RSA
+# leaf under the issuing CA that chains to the root. The HAProxy half needs
+# haproxy >= 3.3 and pkcs11-provider, so it runs only where both are present
+# and says so when they are not; homelab-flux gates it on every PR
+# (its mesh check.sh and provision-test.sh).
+softhsm2-util --init-token --free --label mesh-router \
+  --pin "$(<"$W/pins/edge-user.pin")" --so-pin "$(<"$W/pins/edge-so.pin")" >/dev/null
+
+have () { command -v "$1" >/dev/null 2>&1; }
+provider=""
+for pp in "${PKCS11_PROVIDER_SO:-}" \
+          /usr/lib/x86_64-linux-gnu/ossl-modules/pkcs11.so \
+          /usr/lib64/ossl-modules/pkcs11.so /usr/lib/ossl-modules/pkcs11.so; do
+  [ -n "$pp" ] && [ -e "$pp" ] && provider=$pp && break
+done
+if [ -z "$provider" ] && command -v nix >/dev/null; then
+  pr=$(nix build --no-link --print-out-paths nixpkgs#pkcs11-provider 2>/dev/null | head -1) || true
+  [ -n "${pr:-}" ] && [ -e "$pr/lib/ossl-modules/pkcs11.so" ] && provider=$pr/lib/ossl-modules/pkcs11.so
+fi
+if ! have pkcs11-tool && command -v nix >/dev/null; then
+  op=$(nix build --no-link --print-out-paths nixpkgs#opensc 2>/dev/null | head -1) || true
+  [ -n "${op:-}" ] && export PATH="$op/bin:$PATH"
+fi
+
+if have pkcs11-tool; then
+  # No --private and no --sensitive: the defaults already give `sensitive,
+  # always sensitive, never extractable, local`, and --private would also set
+  # CKA_PRIVATE on the public half, hiding it from a label lookup.
+  pkcs11-tool --module "$module" --token-label mesh-router --login \
+    --pin "$(<"$W/pins/edge-user.pin")" --keypairgen --key-type rsa:2048 \
+    --label router --id 01 --usage-sign >/dev/null 2>&1
+  attrs=$(pkcs11-tool --module "$module" --token-label mesh-router --login \
+    --pin "$(<"$W/pins/edge-user.pin")" --list-objects --type privkey 2>/dev/null)
+  if grep -q "never extractable" <<<"$attrs" && grep -q "always sensitive" <<<"$attrs"; then
+    ok "the router's RSA-2048 key is on the token, never extractable"
+  else
+    bad "the router's key is extractable or not sensitive: $attrs"
+  fi
+else
+  echo "  skip  the token router key (no pkcs11-tool)"
+fi
+
+# The request for the router's key. Through pkcs11-provider where it exists,
+# which is the production path; otherwise a software RSA key, which still
+# exercises mw-pki's side of it.
+if [ -n "$provider" ] && have pkcs11-tool; then
+  cat > "$W/pkcs11.cnf" <<EOF
+openssl_conf = openssl_init
+[openssl_init]
+providers = provider_sect
+[provider_sect]
+default = default_sect
+pkcs11 = pkcs11_sect
+[default_sect]
+activate = 1
+[pkcs11_sect]
+module = $provider
+pkcs11-module-path = $module
+activate = 1
+EOF
+  # The exit status is ignored on purpose: openssl writes a complete request
+  # and then crashes in OPENSSL_cleanup tearing the PKCS#11 session down,
+  # inside the module. The verify below is the property that matters.
+  OPENSSL_CONF=$W/pkcs11.cnf openssl req -new \
+    -key "pkcs11:token=mesh-router;object=router;type=private?pin-source=file:$W/pins/edge-user.pin" \
+    -sha256 -subj "/O=$ORG/CN=$ROUTER" -out "$W/leaf/router-rsa.csr" >/dev/null 2>&1 || true
+  if [ -s "$W/leaf/router-rsa.csr" ]; then
+    check "the token's RSA key signed its own request (pkcs11-provider)" \
+      openssl req -in "$W/leaf/router-rsa.csr" -noout -verify
+  else
+    bad "pkcs11-provider produced no request for the token's RSA key"
+  fi
+else
+  echo "  skip  the request through pkcs11-provider (not installed); using a software RSA key"
+  openssl genrsa -out "$W/leaf/router-rsa.key" 2048 2>/dev/null
+  openssl req -new -key "$W/leaf/router-rsa.key" -sha256 -subj "/O=$ORG/CN=$ROUTER" \
+    -out "$W/leaf/router-rsa.csr" 2>/dev/null
+fi
+
+# mw-pki signs it. This is the property the cluster's provisioning Job needs:
+# `server` takes an RSA request, while `client` still takes P-256 only.
+if "$mwpki" server --key zenoh-ca "$W/out/zenoh-ca.pem" "$W/leaf/router-rsa.csr" \
+     "$W/leaf/router-rsa.crt" "$ROUTER" mesh-zenohd.mesh.svc.cluster.local >/dev/null 2>&1
+then
+  ok "mw-pki issued the router's RSA leaf under the issuing CA"
+else
+  bad "mw-pki refused the router's RSA request"
+fi
+check "the router's RSA leaf verifies as a server under the root" \
+  openssl verify -x509_strict -purpose sslserver -CAfile "$W/out/root.pem" \
+  -untrusted "$W/out/zenoh-ca.pem" "$W/leaf/router-rsa.crt"
+if openssl x509 -in "$W/leaf/router-rsa.crt" -noout -text | grep -q "Public Key Algorithm: rsaEncryption"; then
+  ok "the leaf carries the RSA key, signed by the token's P-256 issuing CA"
+else
+  bad "the router's leaf is not an RSA leaf"
+fi
+# A board or an operator still may not hand in an RSA key.
+refute "an RSA request is refused for a client certificate" \
+  "$mwpki" client --key zenoh-ca "$W/out/zenoh-ca.pem" "$W/leaf/router-rsa.csr" \
+  tool-rsa-attempt "$W/leaf/tool-rsa.crt"
+
 echo
 if [ "$fail" -eq 0 ]; then
   echo "mesh-pki rehearsal: PASS"

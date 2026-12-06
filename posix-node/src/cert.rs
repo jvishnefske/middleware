@@ -7,10 +7,10 @@
 //! board's keys, so a board can present only its own identity.
 //!
 //! `install` writes three files in the store: `cert` (the chain, leaf first),
-//! `ca` (the root) and `env` (the router URL and the TLS directory, for the
-//! service's EnvironmentFile). It is refused over the network on a claimed board
-//! until installs are signed by the pinned key; over the local serial port it is
-//! the physical authority, as for the rest of the board.
+//! `ca` (the trust anchor) and `env` (the router URL and the TLS directory, for
+//! the service's EnvironmentFile). It is refused over the network on a claimed
+//! board until installs are signed by the pinned key; over the local serial port
+//! it is the physical authority, as for the rest of the board.
 //!
 //! The node reads these files when it starts, so a new certificate takes effect
 //! after a restart.
@@ -121,8 +121,24 @@ impl CertStore {
     }
 
     /// Installs the signed chain and the router URL (`sys/cert/install`).
-    /// The body is `router=<locator>` on the first line, then the chain's PEM:
-    /// the board's certificate, then the CA that signed it.
+    ///
+    /// The body is `router=<locator>` on the first line, then PEM
+    /// certificates. The **last** is the trust anchor; the one or two before
+    /// it are the chain this board will present, leaf first:
+    ///
+    /// * three layers (docs/pki-three-layer.md): this board's certificate,
+    ///   the issuing CA that signed it, then the offline root, which is the
+    ///   anchor;
+    /// * the single tier it replaces: this board's certificate, then the
+    ///   self-signed CA that signed it, which is both issuer and anchor.
+    ///
+    /// Each link is checked: the leaf is signed by the intermediate when
+    /// there is one and by the anchor otherwise, the intermediate is signed
+    /// by the anchor, and the anchor verifies under its own key when it
+    /// names itself as its issuer. The anchor and any intermediate must be
+    /// CAs and the leaf must not be. The anchor itself is trusted because
+    /// it is what was installed, so it is not required to be self-signed; a
+    /// fourth certificate, or a chain with none, is refused.
     fn install(
         &self,
         body: &[u8],
@@ -144,13 +160,17 @@ impl CertStore {
             return Err(HandlerError::InvalidRequest);
         }
         let blocks = pem_blocks(pem)?;
-        if blocks.len() != 2 {
-            return Err(HandlerError::InvalidRequest); // the certificate, then its CA
-        }
-        let (leaf_der, ca_der) = (&blocks[0], &blocks[1]);
+        // leaf + anchor, or leaf + intermediate + anchor. The anchor is
+        // last; a fourth certificate is refused, the hierarchy being
+        // exactly this deep (the root's pathlen:1).
+        let (leaf_der, mid_der, ca_der) = match blocks.as_slice() {
+            [leaf, ca] => (leaf, None, ca),
+            [leaf, mid, ca] => (leaf, Some(mid), ca),
+            _ => return Err(HandlerError::InvalidRequest),
+        };
         let (_, leaf) =
             X509Certificate::from_der(leaf_der).map_err(|_| HandlerError::InvalidRequest)?;
-        let (_, ca) =
+        let (_, anchor) =
             X509Certificate::from_der(ca_der).map_err(|_| HandlerError::InvalidRequest)?;
         // The key the certificate names is the board's own key.
         let key = chip_key(self.chip.clone())?;
@@ -166,28 +186,42 @@ impl CertStore {
         if cn != Some(self.cn().as_str()) {
             return Err(HandlerError::Denied);
         }
-        // Signed by the CA it comes with, which must be a CA.
-        if leaf.issuer() != ca.subject() {
-            return Err(HandlerError::Denied);
+        // A leaf is not a CA, and the anchor is.
+        if is_ca(&leaf) {
+            return Err(refuse("the certificate is a CA"));
         }
-        let is_ca = ca
-            .basic_constraints()
-            .ok()
-            .flatten()
-            .is_some_and(|bc| bc.value.ca);
-        if !is_ca {
-            return Err(HandlerError::Denied);
+        if !is_ca(&anchor) {
+            return Err(refuse("the trust anchor is not a CA"));
         }
-        if leaf.verify_signature(Some(ca.public_key())).is_err() {
-            return Err(HandlerError::Denied);
+        // Nothing stands above the anchor, so it is trusted as installed --
+        // but when it names itself as its issuer, that signature has to be
+        // its own.
+        if anchor.issuer() == anchor.subject()
+            && anchor.verify_signature(Some(anchor.public_key())).is_err()
+        {
+            return Err(refuse("the trust anchor does not verify under its own key"));
+        }
+        match mid_der {
+            None => signed_by(&leaf, &anchor, "the certificate", "the trust anchor")?,
+            Some(der) => {
+                let (_, mid) =
+                    X509Certificate::from_der(der).map_err(|_| HandlerError::InvalidRequest)?;
+                if !is_ca(&mid) {
+                    return Err(refuse("the intermediate is not a CA"));
+                }
+                signed_by(&leaf, &mid, "the certificate", "the intermediate")?;
+                signed_by(&mid, &anchor, "the intermediate", "the trust anchor")?;
+            }
         }
         std::fs::create_dir_all(&self.dir).map_err(|_| HandlerError::Internal)?;
         write_atomic(&self.path(CA), pem_of(ca_der).as_bytes(), 0o644)?;
-        write_atomic(
-            &self.path(CERT),
-            format!("{}{}", pem_of(leaf_der), pem_of(ca_der)).as_bytes(),
-            0o644,
-        )?;
+        // `cert` is the chain this node presents: its own certificate and
+        // the CA that signed it. Under three layers that is the issuing CA
+        // and the root stays out of it; in the single tier the issuer *is*
+        // the anchor, so the file is what it has always been (the layout
+        // scripts/zenoh-pki.sh writes).
+        let chain = format!("{}{}", pem_of(leaf_der), pem_of(mid_der.unwrap_or(ca_der)));
+        write_atomic(&self.path(CERT), chain.as_bytes(), 0o644)?;
         let env = format!(
             "MW_ZENOH_ROUTER={router}\nMW_ZENOH_TLS_DIR={}\n",
             self.dir.display()
@@ -287,6 +321,39 @@ impl SecureChip for Chip {
             Chip::Pkcs11 { at, label } => token::sign(at, label, message),
         }
     }
+}
+
+/// A refused install, logged with the link that failed. The requester is
+/// only told `Denied`: it may be unauthenticated, so the detail stays here.
+fn refuse(why: &str) -> HandlerError {
+    eprintln!("mw-posix-node: cert: install refused: {why}");
+    HandlerError::Denied
+}
+
+fn is_ca(cert: &X509Certificate<'_>) -> bool {
+    cert.basic_constraints()
+        .ok()
+        .flatten()
+        .is_some_and(|bc| bc.value.ca)
+}
+
+/// `cert` is signed by `issuer`: the names chain and the signature checks
+/// out. `what` and `by` name the link in the log.
+fn signed_by(
+    cert: &X509Certificate<'_>,
+    issuer: &X509Certificate<'_>,
+    what: &str,
+    by: &str,
+) -> Result<(), HandlerError> {
+    if cert.issuer() != issuer.subject() {
+        return Err(refuse(&format!(
+            "{what}'s issuer is not the subject of {by}"
+        )));
+    }
+    if cert.verify_signature(Some(issuer.public_key())).is_err() {
+        return Err(refuse(&format!("{what} is not signed by {by}")));
+    }
+    Ok(())
 }
 
 /// The file key, parsed from its PKCS#8 PEM.
@@ -507,9 +574,14 @@ fn write_atomic(path: &Path, data: &[u8], mode: u32) -> Result<(), HandlerError>
 mod tests {
     use super::*;
     use middleware::loader::trust::{PublicKey, Version};
-    use rcgen::{BasicConstraints, CertificateSigningRequestParams, IsCa, Issuer};
+    use rcgen::{
+        BasicConstraints, CertificateSigningRequestParams, IsCa, Issuer, KeyUsagePurpose,
+        PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384, SignatureAlgorithm,
+    };
 
     const NODE: SenderId = SenderId([0x0a, 0x1b, 0x2c, 0x3d, 0x4e, 0x5f, 0x60, 0x71]);
+    const ROOT_CN: &str = "mw-test mesh root CA";
+    const CA_CN: &str = "mw-test zenoh CA";
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("mw-cert-{}-{name}", std::process::id()));
@@ -528,6 +600,108 @@ mod tests {
         let cert = p.self_signed(&key).unwrap();
         let pem = cert.pem();
         (Issuer::new(p, key), pem)
+    }
+
+    /// One layer of a three-layer hierarchy, built the way
+    /// `scripts/mesh-pki-rehearsal.sh` builds the real one: a P-384 root
+    /// (`pathlen:1`), a P-256 issuing CA (`pathlen:0`) certified by it, and
+    /// P-256 leaves.
+    struct Layer {
+        issuer: Issuer<'static, KeyPair>,
+        pem: String,
+        cn: String,
+        /// The algorithm of the key it signs with, so a forgery can claim
+        /// the same one.
+        alg: &'static SignatureAlgorithm,
+    }
+
+    /// `O=mw-test, CN=<cn>`: the same name from the same parts every time,
+    /// so an impostor can be given a real CA's name exactly.
+    fn ca_params(cn: &str, pathlen: u8) -> CertificateParams {
+        let mut p = CertificateParams::default();
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::OrganizationName, "mw-test");
+        dn.push(DnType::CommonName, cn);
+        p.distinguished_name = dn;
+        p.is_ca = IsCa::Ca(BasicConstraints::Constrained(pathlen));
+        p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        p
+    }
+
+    /// The offline root: P-384/SHA-384, self-signed, `pathlen:1`.
+    fn root() -> Layer {
+        let p = ca_params(ROOT_CN, 1);
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
+        let pem = p.self_signed(&key).unwrap().pem();
+        Layer {
+            issuer: Issuer::new(p, key),
+            pem,
+            cn: ROOT_CN.into(),
+            alg: &PKCS_ECDSA_P384_SHA384,
+        }
+    }
+
+    /// The issuing CA: P-256, `pathlen:0`, certified by `parent`.
+    fn issuing_ca(parent: &Layer) -> Layer {
+        let p = ca_params(CA_CN, 0);
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let pem = p.signed_by(&key, &parent.issuer).unwrap().pem();
+        Layer {
+            issuer: Issuer::new(p, key),
+            pem,
+            cn: CA_CN.into(),
+            alg: &PKCS_ECDSA_P256_SHA256,
+        }
+    }
+
+    /// A self-signed P-256 CA with `pathlen:0`: the single tier's mesh CA,
+    /// and -- given the issuing CA's name -- an impostor.
+    fn self_signed_ca(cn: &str) -> Layer {
+        let p = ca_params(cn, 0);
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let pem = p.self_signed(&key).unwrap().pem();
+        Layer {
+            issuer: Issuer::new(p, key),
+            pem,
+            cn: cn.into(),
+            alg: &PKCS_ECDSA_P256_SHA256,
+        }
+    }
+
+    /// A CA with the issuing CA's name, naming `parent` as its issuer, but
+    /// signed with a key of its own on `parent`'s curve. Same name, another
+    /// key: what the clean cut has to refuse.
+    fn forged_ca(parent: &Layer) -> Layer {
+        let p = ca_params(CA_CN, 0);
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let liar = KeyPair::generate_for(parent.alg).unwrap();
+        let pem = p
+            .signed_by(&key, &Issuer::new(ca_params(&parent.cn, 1), liar))
+            .unwrap()
+            .pem();
+        Layer {
+            issuer: Issuer::new(p, key),
+            pem,
+            cn: CA_CN.into(),
+            alg: &PKCS_ECDSA_P256_SHA256,
+        }
+    }
+
+    /// `router=` then the certificates given, in order.
+    fn chain_body(router: &str, parts: &[&str]) -> Vec<u8> {
+        let mut s = format!("router={router}\n");
+        for p in parts {
+            s.push_str(p);
+        }
+        s.into_bytes()
+    }
+
+    /// How many PEM certificates a store file holds.
+    fn certs_in(path: &Path) -> usize {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .matches("BEGIN CERTIFICATE")
+            .count()
     }
 
     fn csr_of(store: &CertStore) -> String {
@@ -797,6 +971,154 @@ mod tests {
         assert_eq!(
             install(&store, leaf_only.as_bytes(), None, false),
             Err(HandlerError::InvalidRequest)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_three_layer_chain_is_installed_against_the_root() {
+        let dir = tmp("three-layer");
+        let store = CertStore::new(&dir, NODE);
+        let csr = csr_of(&store);
+        let root = root();
+        let ca = issuing_ca(&root);
+        let leaf = csr_pem_leaf(&csr, &store.cn(), &ca.issuer);
+
+        let b = chain_body("tls/mesh.example:443", &[&leaf, &ca.pem, &root.pem]);
+        assert_eq!(
+            install(&store, &b, Some(&TrustState::Unclaimed), false),
+            Ok(0)
+        );
+        // `ca` is the root alone; `cert` is the chain the node presents.
+        assert_eq!(std::fs::read_to_string(dir.join(CA)).unwrap(), root.pem);
+        assert_eq!(certs_in(&dir.join(CERT)), 2);
+        let cert = std::fs::read_to_string(dir.join(CERT)).unwrap();
+        assert!(cert.ends_with(&ca.pem), "the issuing CA follows the leaf");
+        assert!(
+            !cert.contains(root.pem.lines().nth(1).unwrap()),
+            "the root stays out of the chain"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_leaf_alone_under_the_root_is_refused() {
+        let dir = tmp("no-intermediate");
+        let store = CertStore::new(&dir, NODE);
+        let csr = csr_of(&store);
+        let root = root();
+        let ca = issuing_ca(&root);
+        let leaf = csr_pem_leaf(&csr, &store.cn(), &ca.issuer);
+        // The root did not sign the leaf: the intermediate is required.
+        assert_eq!(
+            install(
+                &store,
+                &chain_body("tls/x:1", &[&leaf, &root.pem]),
+                None,
+                false
+            ),
+            Err(HandlerError::Denied)
+        );
+        assert!(!dir.join(CERT).exists(), "nothing installed on a refusal");
+        // And the leaf on its own is no chain at all.
+        assert_eq!(
+            install(&store, &chain_body("tls/x:1", &[&leaf]), None, false),
+            Err(HandlerError::InvalidRequest)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_intermediate_with_the_issuing_cas_name_but_another_key_is_refused() {
+        let dir = tmp("impostor");
+        let store = CertStore::new(&dir, NODE);
+        let csr = csr_of(&store);
+        let root = root();
+        let real = issuing_ca(&root);
+        // Two impostors, both carrying the real issuing CA's name: one
+        // self-signed, so it does not chain to the root at all, and one
+        // that names the root as its issuer but signed itself with a key of
+        // its own on the root's curve. Only the signature gives the second
+        // away (scripts/mesh-pki-rehearsal.sh asserts the same of
+        // `openssl verify`).
+        for impostor in [self_signed_ca(CA_CN), forged_ca(&root)] {
+            assert_eq!(
+                impostor.cn, real.cn,
+                "the impostor carries the real CA's name"
+            );
+            let leaf = csr_pem_leaf(&csr, &store.cn(), &impostor.issuer);
+            assert_eq!(
+                install(
+                    &store,
+                    &chain_body("tls/x:1", &[&leaf, &impostor.pem, &root.pem]),
+                    None,
+                    false
+                ),
+                Err(HandlerError::Denied),
+                "the leaf checks out under it; the root's signature does not"
+            );
+            assert!(!dir.join(CERT).exists(), "nothing installed on a refusal");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn four_certificates_are_refused() {
+        let dir = tmp("four");
+        let store = CertStore::new(&dir, NODE);
+        let csr = csr_of(&store);
+        let root = root();
+        let ca = issuing_ca(&root);
+        let leaf = csr_pem_leaf(&csr, &store.cn(), &ca.issuer);
+        assert_eq!(
+            install(
+                &store,
+                &chain_body("tls/x:1", &[&leaf, &ca.pem, &ca.pem, &root.pem]),
+                None,
+                false
+            ),
+            Err(HandlerError::InvalidRequest),
+            "the hierarchy is three deep and no deeper"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_intermediate_must_be_a_ca_and_the_leaf_must_not_be() {
+        let dir = tmp("constraints");
+        let store = CertStore::new(&dir, NODE);
+        let csr = csr_of(&store);
+        let root = root();
+        let ca = issuing_ca(&root);
+        // A tool's certificate from the issuing CA, put where the
+        // intermediate belongs: it signed the leaf, but it is not a CA.
+        let tool_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let mut tool = CertificateParams::default();
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, "tool-mallory");
+        tool.distinguished_name = dn;
+        tool.is_ca = IsCa::ExplicitNoCa;
+        let tool_pem = tool.signed_by(&tool_key, &ca.issuer).unwrap().pem();
+        let leaf = csr_pem_leaf(&csr, &store.cn(), &Issuer::new(tool, tool_key));
+        assert_eq!(
+            install(
+                &store,
+                &chain_body("tls/x:1", &[&leaf, &tool_pem, &root.pem]),
+                None,
+                false
+            ),
+            Err(HandlerError::Denied)
+        );
+        // The same certificate offered as the anchor.
+        let leaf = csr_pem_leaf(&csr, &store.cn(), &ca.issuer);
+        assert_eq!(
+            install(
+                &store,
+                &chain_body("tls/x:1", &[&leaf, &tool_pem]),
+                None,
+                false
+            ),
+            Err(HandlerError::Denied)
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
