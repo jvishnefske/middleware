@@ -45,6 +45,12 @@
 //!   update (a base firmware answers) or ready to flash, and by which
 //!   bootloader, from `sys/info`, an Espressif ROM `SYNC` and the port's
 //!   USB id.
+//! * [`csr`] — `mwctl key csr`: a PKCS#10 certificate request for a key in
+//!   a file or a token, signed through [`middleware::secure_chip`] so the
+//!   private key is never read.
+//! * [`enroll`] — `mwctl enroll` (feature `auth`): that request, a bearer
+//!   token from [`auth`], the admin server's `/api/enroll`, and the
+//!   certificate written beside the key.
 //! * [`report`] — human-readable formatting of device info, firmware
 //!   update state and publications.
 //! * [`error`] — [`error::Error`], with context-specific explanations of
@@ -67,8 +73,11 @@ pub mod auth;
 pub mod bindspec;
 pub mod bridge;
 pub mod cli;
+pub mod csr;
 pub mod device;
 pub mod ecp5;
+#[cfg(feature = "auth")]
+pub mod enroll;
 pub mod error;
 pub mod ev;
 pub mod fw;

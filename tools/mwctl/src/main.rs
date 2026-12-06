@@ -17,6 +17,12 @@
 //! token is opened (and its PIN read from `PKCS11_PIN` or `~/.env`) once
 //! per run, only when a signature or the public key is needed.
 //!
+//! `key csr` and `enroll` are about a certificate rather than a device:
+//! `key csr` writes a certificate request for a key here, and `enroll`
+//! (feature `auth`) sends it to the admin server with a bearer token from
+//! the sign-in and writes the certificate beside the key. Both open the key
+//! as a [`middleware::secure_chip::SecureChip`], so neither reads it.
+//!
 //! Over Zenoh (`--zenoh`, feature `zenoh`) every command goes to one board
 //! through [`mwctl::zlink::ZenohLink`]; `fw reboot|confirm|abort` and the
 //! reboot and confirm of `fw update` are signed control requests there.
@@ -39,9 +45,11 @@ use middleware::fw_ota::StateCode;
 #[cfg(not(target_family = "wasm"))]
 use middleware::loader::trust::KeyKind;
 use middleware::loader::trust::{ControlCounter, ControlOp, SignedControl, Version};
+use middleware::secure_chip::SecureChip;
 use mwctl::air::{AirLink, AirTiming};
 use mwctl::bridge::{Mac, Msg, format_mac};
 use mwctl::cli::{self, Cmd, KeyCmd, KeySpec, Parsed};
+use mwctl::csr::FileKey;
 use mwctl::device::{Device, Progress, UploadOptions};
 use mwctl::error::Error;
 use mwctl::ev::Ev;
@@ -135,6 +143,13 @@ fn open_signer(spec: &KeySpec) -> Result<Box<dyn Signer>, Error> {
         }
         #[cfg(target_family = "wasm")]
         KeySpec::Pkcs11(_) => Err(no_token()),
+        // A mesh identity key signs certificate requests; the device
+        // protocol's signatures are Ed25519 (design.md UP1-UP3).
+        KeySpec::P256File(path) => Err(Error::Payload(format!(
+            "{} is a mesh identity key (--p256), which signs certificate requests, not \
+             payloads or control requests: pass --key <KEYFILE>",
+            path.display()
+        ))),
     }
 }
 
@@ -206,8 +221,81 @@ fn key(cmd: KeyCmd) -> Result<(), Error> {
         KeyCmd::Pub {
             key: KeySpec::File(file),
         } => println!("{}", hex(read_seed(&file)?.public_key().as_bytes())),
+        KeyCmd::New {
+            key: KeySpec::P256File(file),
+        } => {
+            let (_, public) = FileKey::create(&file)?;
+            eprintln!(
+                "wrote mesh identity key {} (P-256, mode 0600); keep it secret",
+                file.display()
+            );
+            println!("{}", hex(&public));
+        }
+        KeyCmd::Pub {
+            key: KeySpec::P256File(file),
+        } => println!("{}", hex(&FileKey::read(&file)?.public())),
+        KeyCmd::Csr {
+            key,
+            cn,
+            dns,
+            out,
+            json,
+        } => return csr(&key, &cn, &dns, out.as_deref(), json),
     }
     Ok(())
+}
+
+/// `key csr`: the request for `key`, to `out` or stdout. The key is opened
+/// as a [`SecureChip`] either way, so the private half is never read here.
+fn csr(
+    key: &KeySpec,
+    cn: &str,
+    dns: &[String],
+    out: Option<&Path>,
+    json: bool,
+) -> Result<(), Error> {
+    let pem = with_chip(key, |chip| {
+        mwctl::csr::pem(chip, cn, dns).map_err(Error::from)
+    })?;
+    if let Some(path) = out {
+        std::fs::write(path, &pem).map_err(|e| io_context(path, e))?;
+        if !json {
+            eprintln!(
+                "wrote the certificate request for {cn} to {}",
+                path.display()
+            );
+        }
+    }
+    if json {
+        mwctl::report::print_envelope(&mwctl::report::envelope_ok(&serde_json::json!({
+            "cn": cn,
+            "dns": dns,
+            "csr": pem,
+            "out": out.map(|p| p.display().to_string()),
+        })));
+    } else if out.is_none() {
+        print!("{pem}");
+    }
+    Ok(())
+}
+
+/// Runs `f` with the key `spec` names as a [`SecureChip`]: a P-256 key file,
+/// or the token key (opened, and its PIN read, only here).
+fn with_chip<T>(
+    spec: &KeySpec,
+    f: impl FnOnce(&mut dyn SecureChip<Error = mwctl::sign::SignError>) -> Result<T, Error>,
+) -> Result<T, Error> {
+    match spec {
+        KeySpec::File(path) | KeySpec::P256File(path) => f(&mut FileKey::read(path)?),
+        #[cfg(not(target_family = "wasm"))]
+        KeySpec::Pkcs11(label) => {
+            let at = Location::from_settings();
+            let pin = pkcs11::pin(pkcs11::ENV_PIN)?;
+            f(&mut mwctl::pkcs11::Pkcs11Chip::new(at, label, pin))
+        }
+        #[cfg(target_family = "wasm")]
+        KeySpec::Pkcs11(_) => Err(no_token()),
+    }
 }
 
 fn run(cli: cli::Cli, out: Out) -> Result<(), Error> {
@@ -1034,6 +1122,77 @@ fn auth(_cmd: cli::AuthCmd) -> Result<(), String> {
     Err("this mwctl was built without auth: cargo build -p mwctl --features auth".into())
 }
 
+/// `enroll`: a mesh certificate for a key here, from the admin server. The
+/// bearer token comes from the sign-in (`auth token`'s code path) and is
+/// neither printed nor kept by this command.
+#[cfg(feature = "auth")]
+fn enroll(e: cli::EnrollCli) -> Result<(), Error> {
+    use mwctl::enroll::{self, Profile};
+    let url = match e.url {
+        Some(u) => u,
+        None => std::env::var(enroll::ENV_ADMIN_URL)
+            .ok()
+            .filter(|u| !u.is_empty())
+            .ok_or_else(|| Error::Enroll {
+                message: format!(
+                    "no admin server: pass --url <URL> or set {}",
+                    enroll::ENV_ADMIN_URL
+                ),
+                denied: false,
+            })?,
+    };
+    let request = enroll::Request {
+        // The word was checked against cli::PROFILES at parse time.
+        profile: Profile::parse(&e.profile).unwrap_or(Profile::Node),
+        cn: e.cn,
+        dns: e.dns,
+        out_dir: e.out_dir,
+        url,
+    };
+    // The sign-in is read only when a token is actually needed, so a name
+    // the server would refuse is named here rather than behind a complaint
+    // about MW_AUTH_ISSUER.
+    let mut token = || {
+        mwctl::auth::Config::from_env(|k| std::env::var(k).ok())
+            .and_then(|cfg| mwctl::auth::access_token(&cfg))
+    };
+    let issued = with_chip(&e.key, |chip| enroll::run(&request, chip, &mut token))?;
+    let files: Vec<String> = issued
+        .files
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    if e.json {
+        mwctl::report::print_envelope(&mwctl::report::envelope_ok(&serde_json::json!({
+            "profile": request.profile.as_str(),
+            "cn": request.cn,
+            "serial": issued.serial,
+            "certificates": issued.certificates,
+            "request_id": issued.request_id,
+            "out_dir": request.out_dir.display().to_string(),
+            "files": files,
+        })));
+    } else {
+        println!(
+            "enrolled {} as {} (serial {}): {} ({} certificates in the chain)",
+            request.cn,
+            request.profile.as_str(),
+            issued.serial,
+            files.join(", "),
+            issued.certificates
+        );
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "auth"))]
+fn enroll(_e: cli::EnrollCli) -> Result<(), Error> {
+    Err(Error::Enroll {
+        message: "this mwctl was built without auth: cargo build -p mwctl --features auth".into(),
+        denied: false,
+    })
+}
+
 /// `wire`: reads the wiring, prints its issues, writes what was asked for
 /// (`--emit` on stdout, `-o`), and with `--port` checks it against the
 /// board's chip, uploads it and starts it.
@@ -1156,6 +1315,7 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        Ok(Parsed::Enroll(e)) => exit(enroll(e)),
         Ok(Parsed::Wire(w)) => exit(wire(w)),
         Ok(Parsed::Scout { seconds }) => exit(scout(seconds)),
         Ok(Parsed::Run(c)) => exit(run(c, &mut mwctl::ev::print)),

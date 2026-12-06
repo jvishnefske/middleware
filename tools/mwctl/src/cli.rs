@@ -58,7 +58,11 @@ USAGE:
     mwctl --port <PATH> probe [--usb <VID:PID>]     (ready to flash or to update?)
     mwctl key new <KEYFILE> | key pub <KEYFILE>
     mwctl key new --pkcs11 <LABEL> | key pub --pkcs11 <LABEL> | key init-token <TOKEN>
+    mwctl key new --p256 <KEYFILE> | key pub --p256 <KEYFILE>   (a mesh identity key)
+    mwctl key csr <KEYFILE> | --pkcs11 <LABEL> --cn <CN> [--dns <NAME>]... [--out <FILE>]
     mwctl auth login | auth token | auth logout | auth status   (sign-in, see below)
+    mwctl enroll --profile node|tool|router --cn <CN> <KEY> [--dns <NAME>]... --out-dir <DIR>
+                                                    (a mesh certificate, see below)
 
 COMMANDS:
     info                       Print chip, firmware, ABI, capacity and payload status
@@ -238,6 +242,30 @@ COMMANDS:
     key init-token <TOKEN>     Initialise the module's one UNinitialised token with label
                                TOKEN, SO PIN PKCS11_SO_PIN and user PIN PKCS11_PIN;
                                refuses when every token is initialised (that would erase it)
+    key new --p256 <KEYFILE>   Create a mesh identity key: a P-256 private key as PKCS#8
+                               PEM, mode 0600, never overwriting; prints the public key.
+                               This is the key a certificate is for (mutual TLS to the
+                               mesh router), not a payload-signing seed
+    key pub --p256 <KEYFILE>   Print a mesh key file's public key (hex, compressed SEC1)
+    key csr <KEY> --cn <CN>    Write a PKCS#10 certificate request for that key (a
+                               <KEYFILE> made by `key new --p256`, or --pkcs11 <LABEL>):
+                               --dns <NAME> for each name a server certificate must be
+                               valid for, --out <FILE> or stdout. The private key is not
+                               read: the request is signed where the key lives. Needs no
+                               --port
+    enroll                     Ask the admin server for a certificate for a key here and
+                               write it beside the key: makes the request (`key csr`),
+                               takes a bearer token (`auth token`), POSTs both to
+                               MW_ADMIN_URL/api/enroll, and writes `cert` (the chain it
+                               presents: its own certificate, then every CA certificate
+                               the server sent), `ca` (what to trust) and `serial` into
+                               --out-dir, mode 0600.
+                               --profile node (kd240-<16 hex>), tool (tool-<id>) or
+                               router (serverAuth and --dns names, which the server
+                               allows only from its own list). The request and its id
+                               are kept in --out-dir, so running it again after a lost
+                               answer gets the same certificate, not a second one.
+                               Prints neither the token nor the key. Needs no --port
 
 OPTIONS:
     --port <PATH>      Serial port to open, e.g. /dev/ttyUSB0 (required; never scanned)
@@ -290,6 +318,17 @@ OPTIONS:
                        upload, start, stop and fw update/reboot/confirm/abort need a key
                        (signed commits and signed control requests); trust claim,
                        monitor and reset do not go over Zenoh.
+    --p256 <KEYFILE>   A mesh identity key in a file (P-256, PEM) instead of --key's
+                       Ed25519 signing seed: `key new`, `key pub`, `key csr` and
+                       `enroll` take it. A key file is not a token: whoever reads the
+                       file has the key
+    --cn <CN>          The common name of the certificate `key csr` or `enroll` asks for
+    --dns <NAME>       A DNS name the certificate must be valid for, repeatable; only for
+                       a server (router) certificate
+    --out <FILE>       Where `key csr` writes the request [default: stdout]
+    --out-dir <DIR>    Where `enroll` keeps the request, its id and the certificate
+    --profile <KIND>   What `enroll` asks for: node, tool or router
+    --url <URL>        The admin server `enroll` asks [default: MW_ADMIN_URL]
     -h, --help         Print this help
 
 KEYS IN A TOKEN:
@@ -351,6 +390,10 @@ pub enum KeySpec {
     /// `--pkcs11 <LABEL>`: the key with this label in a PKCS#11 token
     /// (module, token and PIN from `PKCS11_*`, see [`crate::pkcs11`]).
     Pkcs11(String),
+    /// `--p256 <FILE>`: a mesh identity key, a P-256 private key in a PEM
+    /// file ([`crate::csr::FileKey`]). It signs certificate requests, not
+    /// payloads: the device protocol's signatures are Ed25519.
+    P256File(PathBuf),
 }
 
 impl From<&str> for KeySpec {
@@ -364,6 +407,7 @@ impl std::fmt::Display for KeySpec {
         match self {
             KeySpec::File(p) => write!(f, "{}", p.display()),
             KeySpec::Pkcs11(l) => write!(f, "PKCS#11 key '{l}'"),
+            KeySpec::P256File(p) => write!(f, "{}", p.display()),
         }
     }
 }
@@ -387,6 +431,20 @@ pub enum KeyCmd {
     InitToken {
         /// The new token's label.
         token: String,
+    },
+    /// `key csr <KEY> --cn <CN> [--dns <NAME>]... [--out <FILE>]`: a
+    /// PKCS#10 certificate request for a mesh identity key.
+    Csr {
+        /// The key the request is for (a P-256 key file, or a token key).
+        key: KeySpec,
+        /// The common name asked for.
+        cn: String,
+        /// The DNS names a server certificate must be valid for.
+        dns: Vec<String>,
+        /// Where to write the request; `None` is stdout.
+        out: Option<PathBuf>,
+        /// `--json`: the request in one envelope object.
+        json: bool,
     },
 }
 
@@ -593,6 +651,8 @@ pub enum Parsed {
     Wire(WireCli),
     /// `auth <login|token|logout|status>`: the sign-in to MW_AUTH_ISSUER.
     Auth(AuthCmd),
+    /// `enroll ...`: a mesh certificate from the admin server.
+    Enroll(EnrollCli),
     /// Print [`HELP`] and exit successfully.
     Help,
     /// `--json` on a command that has no machine output yet: `main` answers
@@ -824,6 +884,171 @@ pub enum AuthCmd {
     Status,
 }
 
+/// The profiles `enroll --profile` takes, in the admin server's own words.
+pub const PROFILES: [&str; 3] = ["node", "tool", "router"];
+
+/// `mwctl enroll`: what to ask the admin server for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnrollCli {
+    /// One of [`PROFILES`].
+    pub profile: String,
+    /// The certificate's common name.
+    pub cn: String,
+    /// The key the certificate is for.
+    pub key: KeySpec,
+    /// DNS names for a server certificate.
+    pub dns: Vec<String>,
+    /// Where the request, its id and the answer are kept.
+    pub out_dir: PathBuf,
+    /// `--url`; `None` takes the admin server from `MW_ADMIN_URL`.
+    pub url: Option<String>,
+    /// `--json`: one envelope object instead of a line of prose.
+    pub json: bool,
+}
+
+/// The flags `key csr` and `enroll` share. Nothing here reaches a device,
+/// so none of the link options apply.
+#[derive(Debug, Default)]
+struct CertFlags {
+    key: Option<KeySpec>,
+    keys_given: u8,
+    cn: Option<String>,
+    dns: Vec<String>,
+    out: Option<PathBuf>,
+    out_dir: Option<PathBuf>,
+    profile: Option<String>,
+    url: Option<String>,
+    json: bool,
+    positional: Vec<String>,
+}
+
+/// The flags of `who` (`key csr` or `enroll`). A flag that belongs to the
+/// other one is still parsed here and refused by the caller, so the message
+/// names the command rather than calling the flag unknown.
+fn cert_flags(rest: &[String], who: &str) -> Result<CertFlags, String> {
+    let mut f = CertFlags::default();
+    let mut it = rest.iter();
+    let value = |it: &mut std::slice::Iter<'_, String>, flag: &str| {
+        it.next()
+            .cloned()
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| format!("{flag} needs a value"))
+    };
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--key" => {
+                f.keys_given += 1;
+                f.key = Some(KeySpec::File(value(&mut it, "--key")?.into()));
+            }
+            "--p256" => {
+                f.keys_given += 1;
+                f.key = Some(KeySpec::P256File(value(&mut it, "--p256")?.into()));
+            }
+            "--pkcs11" => {
+                f.keys_given += 1;
+                f.key = Some(KeySpec::Pkcs11(value(&mut it, "--pkcs11")?));
+            }
+            "--cn" => f.cn = Some(value(&mut it, "--cn")?),
+            "--dns" => f.dns.push(value(&mut it, "--dns")?),
+            "--out" => f.out = Some(value(&mut it, "--out")?.into()),
+            "--out-dir" => f.out_dir = Some(value(&mut it, "--out-dir")?.into()),
+            "--profile" => f.profile = Some(value(&mut it, "--profile")?),
+            "--url" => f.url = Some(value(&mut it, "--url")?),
+            "--json" => f.json = true,
+            other if other.starts_with('-') => {
+                return Err(format!("unknown option '{other}' for {who}"));
+            }
+            other => f.positional.push(other.to_owned()),
+        }
+    }
+    Ok(f)
+}
+
+/// `key csr <KEY> --cn <CN> [--dns <NAME>]... [--out <FILE>]`: the key is
+/// one positional file or one key option.
+fn parse_key_csr(rest: &[String]) -> Result<Parsed, String> {
+    let mut f = cert_flags(rest, "key csr")?;
+    for (flag, given) in [
+        ("--profile", f.profile.is_some()),
+        ("--url", f.url.is_some()),
+        ("--out-dir", f.out_dir.is_some()),
+    ] {
+        if given {
+            return Err(format!(
+                "{flag} applies to `mwctl enroll`, not to `key csr`"
+            ));
+        }
+    }
+    if f.keys_given > 1 {
+        return Err("give one key: <KEYFILE>, --p256 <KEYFILE> or --pkcs11 <LABEL>".into());
+    }
+    let key = match (f.key, f.positional.len()) {
+        (Some(k), 0) => k,
+        (Some(_), _) => {
+            return Err(format!(
+                "unexpected argument '{}' (the key is already named by an option)",
+                f.positional[0]
+            ));
+        }
+        (None, 1) => KeySpec::P256File(PathBuf::from(f.positional.remove(0))),
+        (None, 0) => {
+            return Err(
+                "key csr needs the key the request is for: <KEYFILE> or --pkcs11 <LABEL>".into(),
+            );
+        }
+        (None, _) => return Err(format!("unexpected argument '{}'", f.positional[1])),
+    };
+    Ok(Parsed::Key(KeyCmd::Csr {
+        key,
+        cn: f
+            .cn
+            .ok_or("key csr needs --cn <CN>: the certificate's common name")?,
+        dns: f.dns,
+        out: f.out,
+        json: f.json,
+    }))
+}
+
+/// `enroll --profile <KIND> --cn <CN> <KEY> [--dns <NAME>]... --out-dir <DIR>`.
+fn parse_enroll(rest: &[String]) -> Result<Parsed, String> {
+    let f = cert_flags(rest, "enroll")?;
+    if let Some(extra) = f.positional.first() {
+        return Err(format!(
+            "unexpected argument '{extra}' (enroll takes only options)"
+        ));
+    }
+    if f.out.is_some() {
+        return Err("--out applies to `key csr`; enroll writes into --out-dir".into());
+    }
+    if f.keys_given > 1 {
+        return Err("give one key: --key <KEYFILE>, --p256 <KEYFILE> or --pkcs11 <LABEL>".into());
+    }
+    let profile = f
+        .profile
+        .ok_or_else(|| format!("enroll needs --profile: {}", PROFILES.join(", ")))?;
+    if !PROFILES.contains(&profile.as_str()) {
+        return Err(format!(
+            "unknown profile '{profile}': {}",
+            PROFILES.join(", ")
+        ));
+    }
+    Ok(Parsed::Enroll(EnrollCli {
+        profile,
+        cn: f
+            .cn
+            .ok_or("enroll needs --cn <CN>: the certificate's common name")?,
+        key: f.key.ok_or(
+            "enroll needs the key the certificate is for: --key <KEYFILE> or --pkcs11 <LABEL>",
+        )?,
+        dns: f.dns,
+        out_dir: f
+            .out_dir
+            .ok_or("enroll needs --out-dir <DIR>: where the certificate is written")?,
+        url: f.url,
+        json: f.json,
+    }))
+}
+
 /// `auth <SUB>`: exactly one subcommand and nothing else. The provider comes
 /// from the environment, so no flag applies.
 fn parse_auth(rest: &[String]) -> Result<Parsed, String> {
@@ -876,6 +1101,19 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
         && first == "auth"
     {
         return parse_auth(rest);
+    }
+    // `key csr` and `enroll` are about a certificate for a key here: the
+    // link options below apply to neither, and both have flags of their own.
+    if let Some((first, rest)) = args.split_first()
+        && first == "enroll"
+    {
+        return parse_enroll(rest);
+    }
+    if let [first, second, rest @ ..] = args.as_slice()
+        && first == "key"
+        && second == "csr"
+    {
+        return parse_key_csr(rest);
     }
     if let Some(word @ ("wire" | "probe")) = command_word(&args) {
         let word = word.to_owned();
@@ -947,6 +1185,12 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
                     args.next()
                         .ok_or("--pkcs11 needs a key label, e.g. mw-release")?,
                 ));
+                key_flags += 1;
+            }
+            "--p256" => {
+                key = Some(KeySpec::P256File(PathBuf::from(
+                    args.next().ok_or("--p256 needs a key file")?,
+                )));
                 key_flags += 1;
             }
             "--version" => version = Some(args.next().ok_or("--version needs a value")?),
@@ -1169,6 +1413,10 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
             true,
             &[key_cmds, &["key new", "key pub"]].concat(),
         )?,
+        // A mesh identity key is made and read by `key new`/`key pub`; it
+        // signs certificate requests (`key csr`, `enroll`), never a payload
+        // or a control request, so it is in no other command's list.
+        Some(KeySpec::P256File(_)) => only("--p256", true, &["key new", "key pub"])?,
         None => {}
     }
     only(
@@ -1474,6 +1722,169 @@ mod tests {
                 .contains("applies only to 'net'")
         );
         assert!(p("--udp h net --link x").unwrap_err().contains("--link"));
+    }
+
+    #[test]
+    fn key_csr_names_one_key_and_a_common_name() {
+        assert_eq!(
+            p("key csr router.key --cn mesh.example --dns mesh.example --out r.csr"),
+            Ok(Parsed::Key(KeyCmd::Csr {
+                key: KeySpec::P256File("router.key".into()),
+                cn: "mesh.example".into(),
+                dns: vec!["mesh.example".into()],
+                out: Some("r.csr".into()),
+                json: false,
+            }))
+        );
+        // The key may be named by an option instead, and --dns repeats.
+        assert_eq!(
+            p("key csr --pkcs11 mesh-id --cn tool-laptop --dns a.example --dns b.example --json"),
+            Ok(Parsed::Key(KeyCmd::Csr {
+                key: KeySpec::Pkcs11("mesh-id".into()),
+                cn: "tool-laptop".into(),
+                dns: vec!["a.example".into(), "b.example".into()],
+                out: None,
+                json: true,
+            }))
+        );
+        assert_eq!(
+            p("key csr --p256 id.key --cn tool-x"),
+            p("key csr id.key --cn tool-x"),
+            "--p256 <FILE> and a positional file are the same key"
+        );
+        for (line, want) in [
+            ("key csr --cn tool-x", "needs the key"),
+            ("key csr id.key", "needs --cn"),
+            (
+                "key csr id.key other.key --cn tool-x",
+                "unexpected argument",
+            ),
+            (
+                "key csr --p256 id.key other.key --cn tool-x",
+                "already named",
+            ),
+            ("key csr --p256 a --pkcs11 b --cn tool-x", "give one key"),
+            ("key csr id.key --cn", "--cn needs a value"),
+            ("key csr id.key --cn tool-x --dns", "--dns needs a value"),
+            (
+                "key csr id.key --cn tool-x --profile node",
+                "applies to `mwctl enroll`",
+            ),
+            (
+                "key csr id.key --cn tool-x --out-dir d",
+                "applies to `mwctl enroll`",
+            ),
+            (
+                "key csr id.key --cn tool-x --port /dev/ttyUSB0",
+                "unknown option",
+            ),
+        ] {
+            let e = p(line).unwrap_err();
+            assert!(e.contains(want), "{line}: {e} (wanted {want})");
+        }
+    }
+
+    #[test]
+    fn enroll_needs_a_profile_a_name_a_key_and_somewhere_to_write() {
+        assert_eq!(
+            p(
+                "enroll --profile router --cn mesh.example --p256 r.key --dns mesh.example --out-dir /tmp/r"
+            ),
+            Ok(Parsed::Enroll(EnrollCli {
+                profile: "router".into(),
+                cn: "mesh.example".into(),
+                key: KeySpec::P256File("r.key".into()),
+                dns: vec!["mesh.example".into()],
+                out_dir: "/tmp/r".into(),
+                url: None,
+                json: false,
+            }))
+        );
+        assert_eq!(
+            p(
+                "enroll --profile node --cn kd240-0a1b2c3d4e5f6071 --key b.key --out-dir d --url https://admin.example --json"
+            ),
+            Ok(Parsed::Enroll(EnrollCli {
+                profile: "node".into(),
+                cn: "kd240-0a1b2c3d4e5f6071".into(),
+                key: KeySpec::File("b.key".into()),
+                dns: Vec::new(),
+                out_dir: "d".into(),
+                url: Some("https://admin.example".into()),
+                json: true,
+            }))
+        );
+        for (line, want) in [
+            ("enroll --cn tool-x --p256 k --out-dir d", "needs --profile"),
+            (
+                "enroll --profile tools --cn tool-x --p256 k --out-dir d",
+                "unknown profile",
+            ),
+            ("enroll --profile tool --p256 k --out-dir d", "needs --cn"),
+            (
+                "enroll --profile tool --cn tool-x --out-dir d",
+                "needs the key",
+            ),
+            (
+                "enroll --profile tool --cn tool-x --p256 k",
+                "needs --out-dir",
+            ),
+            (
+                "enroll --profile tool --cn tool-x --p256 k --out-dir d --out f",
+                "--out applies to",
+            ),
+            (
+                "enroll --profile tool --cn tool-x --p256 k --pkcs11 l --out-dir d",
+                "give one key",
+            ),
+            (
+                "enroll --profile tool --cn tool-x --p256 k --out-dir d extra",
+                "unexpected argument",
+            ),
+            ("enroll --profile", "--profile needs a value"),
+        ] {
+            let e = p(line).unwrap_err();
+            assert!(e.contains(want), "{line}: {e} (wanted {want})");
+        }
+        // Every profile the help names parses.
+        for profile in PROFILES {
+            let line = format!("enroll --profile {profile} --cn tool-x --p256 k --out-dir d");
+            assert!(matches!(p(&line), Ok(Parsed::Enroll(_))), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_mesh_key_is_for_the_certificate_commands_only() {
+        assert_eq!(
+            p("key new --p256 id.key"),
+            Ok(Parsed::Key(KeyCmd::New {
+                key: KeySpec::P256File("id.key".into())
+            }))
+        );
+        assert_eq!(
+            p("key pub --p256 id.key"),
+            Ok(Parsed::Key(KeyCmd::Pub {
+                key: KeySpec::P256File("id.key".into())
+            }))
+        );
+        for line in [
+            "--port /dev/ttyUSB0 upload p.wasm --p256 id.key",
+            "--port /dev/ttyUSB0 trust claim --p256 id.key",
+            "--port /dev/ttyUSB0 --espnow e4:b0:63:81:d3:24 start --p256 id.key",
+        ] {
+            let e = p(line).unwrap_err();
+            assert!(e.contains("--p256"), "{line}: {e}");
+        }
+        assert!(
+            p("key new --p256 a --pkcs11 b")
+                .unwrap_err()
+                .contains("one key")
+        );
+        assert_eq!(
+            KeySpec::P256File("id.key".into()).to_string(),
+            "id.key",
+            "a key spec names the file, never its contents"
+        );
     }
 
     #[test]

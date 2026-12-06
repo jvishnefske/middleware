@@ -512,7 +512,10 @@ pub fn forget(cfg: &Config) -> Result<Option<Tokens>, String> {
 // The provider
 // ---------------------------------------------------------------------------
 
-fn client() -> Result<reqwest::blocking::Client, String> {
+/// The HTTP client every request here and in [`crate::enroll`] uses:
+/// 20-second timeout, no redirects (one could carry a POSTed token
+/// elsewhere), and mwctl's user agent.
+pub(crate) fn client() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(20))
         // A redirect could carry a POSTed code or refresh token elsewhere.

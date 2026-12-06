@@ -70,6 +70,9 @@ optional = true
 features = ["unstable"]
 
 [dev-dependencies]
+# The certificate requests `key csr` makes are parsed back in its tests (the
+# shipped mwctl writes them and never reads one).
+x509-parser = "0.18"
 # The fake device runs the real firmware updater on the in-memory RP2350
 # bootrom model. Tests only: the shipped mwctl uses no middleware feature.
 middleware = { path = "../..", features = ["fw-sim"] }
