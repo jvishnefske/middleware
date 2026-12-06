@@ -172,7 +172,7 @@ describe("csr: the request a page sends", () => {
     expect(pem.endsWith("-----END CERTIFICATE REQUEST-----\n")).toBe(true);
     const lines = pem.trim().split("\n").slice(1, -1);
     expect(lines.length).toBeGreaterThan(4);
-    for (const line of lines.slice(0, -1)) expect(line.length).toBe(64);
+    for (const line of lines.slice(0, -1)) expect(line).toHaveLength(64);
     expect(lines[lines.length - 1].length).toBeLessThanOrEqual(64);
 
     // (b) The DER, re-read by this file's own parser.
@@ -203,23 +203,23 @@ describe("csr: the request a page sends", () => {
     expect(spkiKey.tag).toBe(BIT_STRING);
     expect(spkiKey.body[0]).toBe(0);
     const point = spkiKey.body.subarray(1);
-    expect(point.length).toBe(POINT_LEN);
+    expect(point).toHaveLength(POINT_LEN);
     expect(point[0]).toBe(0x04);
     expect(toHex(point)).toBe(toHex(new Uint8Array(await crypto.subtle.exportKey("raw", publicKey))));
 
     // A request with no DNS names still carries the attributes, empty.
     expect(attributes.tag).toBe(ATTRIBUTES);
-    expect(attributes.body.length).toBe(0);
+    expect(attributes.body).toHaveLength(0);
     expect(toHex(attributes.raw)).toBe("a000");
 
     expect(toHex(parts(alg.body)[0].body)).toBe(OID.ecdsaSha256);
-    expect(parts(alg.body).length).toBe(1);
+    expect(parts(alg.body)).toHaveLength(1);
 
     // (c) The signature, over exactly the bytes a parser hashes.
     expect(sig.tag).toBe(BIT_STRING);
     expect(sig.body[0]).toBe(0);
     const raw = rawSignature(sig.body.subarray(1));
-    expect(raw.length).toBe(SIGNATURE_LEN);
+    expect(raw).toHaveLength(SIGNATURE_LEN);
     expect(
       await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, publicKey, ab(raw), ab(info.raw)),
       "the request is signed by the key in it",
@@ -305,14 +305,14 @@ describe("csr: the request a page sends", () => {
     expect(high[0x25]).toBe(INTEGER);
     expect(high[0x26]).toBe(0x20);
     expect(high[0x27]).toBe(0x01);
-    expect(high.length).toBe(0x47);
+    expect(high).toHaveLength(0x47);
 
     // The same signature one bit lower needs no pad, and every length drops.
     const low = derSignature(new Uint8Array([...scalar(0x7f), ...scalar(0x01)]));
     expect(low[1]).toBe(0x44);
     expect(low[3]).toBe(0x20);
     expect(low[4]).toBe(0x7f);
-    expect(low.length).toBe(0x46);
+    expect(low).toHaveLength(0x46);
 
     // Both halves high: two pads.
     const both = derSignature(new Uint8Array([...scalar(0xff), ...scalar(0x80)]));
@@ -459,8 +459,8 @@ describe("csr: the request a page sends", () => {
     expect(pemBlock("X", new Uint8Array([0xff, 0xef]))).toContain("\n/+8=\n");
     const long = pemBlock("X", new Uint8Array(100).fill(0x41));
     const lines = long.trim().split("\n").slice(1, -1);
-    expect(lines.length).toBe(3);
-    expect(lines[0].length).toBe(64);
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toHaveLength(64);
     expect(lines[2].length).toBeLessThanOrEqual(64);
     // And the browser's own decoder agrees with it.
     expect(atob(lines.join(""))).toBe("A".repeat(100));

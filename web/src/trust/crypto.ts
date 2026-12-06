@@ -104,7 +104,8 @@ export function keyAlgorithm(key: CryptoKey): KeyAlgorithm {
   const a = key.algorithm as { name: string; namedCurve?: string };
   if (a.name === ED25519.name) return "ed25519";
   if (a.name === P256.name && a.namedCurve === P256.namedCurve) return "p256";
-  throw new Error(`not a payload signing key: ${a.name}${a.namedCurve ? ` (${a.namedCurve})` : ""}`);
+  const curve = a.namedCurve ? ` (${a.namedCurve})` : "";
+  throw new Error(`not a payload signing key: ${a.name}${curve}`);
 }
 
 /**

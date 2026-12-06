@@ -120,7 +120,7 @@ describe("enroll: the admin server's /api/enroll", () => {
     const signer = countingSigner();
     const out = await enroll(aRequest(), signer, token, { store, fetch: f, uuid: () => ID });
 
-    expect(seen.length).toBe(1);
+    expect(seen).toHaveLength(1);
     expect(seen[0].url).toBe("https://admin.example.com/api/enroll");
     expect(PATH).toBe("/api/enroll");
     expect(seen[0].method).toBe("POST");
@@ -200,7 +200,7 @@ describe("enroll: the admin server's /api/enroll", () => {
     await expect(enroll(req, signer, token, { store, fetch: f, uuid })).rejects.toThrow("HTTP 502");
     const out = await enroll(req, signer, token, { store, fetch: f, uuid });
 
-    expect(seen.length).toBe(2);
+    expect(seen).toHaveLength(2);
     expect(seen[0].body.request_id).toBe(seen[1].body.request_id);
     expect(seen[0].body.request_id).toBe(out.requestId);
     expect(seen[0].body.csr, "the same bytes, not a second signature").toBe(seen[1].body.csr);
@@ -234,7 +234,7 @@ describe("enroll: the admin server's /api/enroll", () => {
     await expect(
       enroll(req, countingSigner(), token, { store: memoryStore(), fetch: f, uuid: () => "nope" }),
     ).rejects.toThrow("'nope' is not a lowercase hyphenated UUID");
-    expect(seen.length).toBe(0);
+    expect(seen).toHaveLength(0);
   });
 
   it("checks the name locally, so a refusal costs no round trip and no signature", async () => {
@@ -360,7 +360,7 @@ describe("enroll: the admin server's /api/enroll", () => {
     const body = (pad: string) => JSON.stringify({ filler: pad, certificate: LEAF, ca: ROOT });
     const over = body("x".repeat(MAX_ANSWER));
     const fits = body("x".repeat(MAX_ANSWER - (over.length - MAX_ANSWER)));
-    expect(fits.length).toBe(MAX_ANSWER);
+    expect(fits).toHaveLength(MAX_ANSWER);
     const under = fakeFetch([{ status: 200, text: fits }]);
     const out = await enroll(aRequest(), countingSigner(), token, {
       store: memoryStore(),
@@ -400,7 +400,7 @@ describe("enroll: the admin server's /api/enroll", () => {
     await expect(enroll(aRequest(), countingSigner(), token, { fetch: f, uuid: () => ID })).rejects.toThrow(
       "pass a store",
     );
-    expect(seen.length).toBe(0);
+    expect(seen).toHaveLength(0);
   });
 
   it("passes a token failure through without inventing one", async () => {
