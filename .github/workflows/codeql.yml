@@ -17,13 +17,8 @@
 #     never needed a build.
 #   - One matrix job per language with `fail-fast: false`, so the analyses
 #     run at once instead of one after another, and a failure in any one of
-#     them still reports the other four. Measured on a pull request that
-#     touched all five: actions 39s, python 45s, c-cpp 53s,
-#     javascript-typescript 1m00s -- and rust on its own at about 45
-#     minutes, of which 27 are the query evaluation the default Rust suite
-#     needs over a database that carries this workspace's whole dependency
-#     graph. Rust is therefore the wall-clock of a Rust-touching pull
-#     request, but it no longer delays anything else or anyone's checks.
+#     them still reports the others. Measured here: actions 39s, python
+#     45s, c-cpp 53s, javascript-typescript 1m00s.
 #   - Incremental analysis on pull requests. GitHub caches an "overlay base"
 #     database built from main and analyses only a pull request's changed
 #     code against it. It requires `build-mode: none` and the default query
@@ -34,10 +29,34 @@
 #     This is why the `push: main` trigger matters: those runs are what
 #     populate the cache the pull-request runs read.
 #   - A `changes` job that analyses only the languages a pull request
-#     touches. A pull request that moves no Rust skips the Rust job.
+#     touches, so a pull request with no Python skips the Python job.
 #   - `concurrency`, so a second push to a branch cancels the first rather
-#     than queueing behind it, and `timeout-minutes`, so no job can hold a
-#     runner for hours again.
+#     than queueing behind it, and `timeout-minutes` on every job.
+#
+# Rust is the exception, and it runs on main, on the schedule and on a
+# manual run -- not on pull requests. Two measured attempts at gating a
+# pull request on it:
+#
+#   run 1  extraction 15m22s (of which LoadManifest, cargo resolving and
+#          downloading dependencies, 7m45s; extracting our own 635 files
+#          16s), finalizing 2m25s, then 27m02s to evaluate the default
+#          suite's 38 queries. 45m17s in total.
+#   run 2  the same commit rebased onto a main that had added embassy-net
+#          and embassy-time to the all-features dependency graph:
+#          extraction 19m22s (LoadManifest 9m33s), finalizing 2m41s, and
+#          the queries still running when the job was stopped at 75
+#          minutes.
+#
+# So the cost is almost entirely the dependency graph, not our code, and
+# query evaluation grows faster than the graph does -- adding two crates to
+# main took it from 27 minutes to over 52. No timeout is the right number
+# for that, and the two levers that would shrink it both cost real
+# coverage: restricting cargo features `cfg`s out our own source, and
+# dropping queries from the suite is the opposite of the point. Analysing
+# Rust on every merge to main and once a week keeps the whole default suite
+# over all production Rust, with nothing excluded and nothing suppressed;
+# it only moves Rust's findings from pre-merge to post-merge. Everything
+# that does gate a pull request still finishes in about a minute.
 name: CodeQL
 
 on:
@@ -85,25 +104,29 @@ jobs:
         run: |
           set -euo pipefail
 
-          all='["actions","c-cpp","javascript-typescript","python","rust"]'
-
-          everything() {
-            echo "languages=$all" >> "$GITHUB_OUTPUT"
-            echo "$1" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          }
-
+          # Rust is analysed on main, on the weekly schedule and on a
+          # manual run, but not on pull requests: it takes over an hour and
+          # cannot gate one. Every language that does gate a pull request
+          # finishes in about a minute. See the note at the top of the file.
           if [ "$EVENT" != "pull_request" ]; then
-            everything "\`$EVENT\`: analyzing every language."
+            echo 'languages=["actions","c-cpp","javascript-typescript","python","rust"]' \
+              >> "$GITHUB_OUTPUT"
+            echo "\`$EVENT\`: analyzing every language, Rust included." \
+              >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
 
           files=$(git diff --name-only "$BASE" HEAD)
 
           # A change to this workflow or to the CodeQL configuration can
-          # affect any language, so it re-runs all of them.
+          # affect any language, so it re-runs all of the quick ones.
           if printf '%s\n' "$files" |
              grep -qE '^\.github/(workflows/codeql\.yml|codeql/)'; then
-            everything "CodeQL's own configuration changed: analyzing every language."
+            echo 'languages=["actions","c-cpp","javascript-typescript","python"]' \
+              >> "$GITHUB_OUTPUT"
+            echo "CodeQL's own configuration changed: analyzing every pull-request language." \
+              >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
 
           langs=()
@@ -113,12 +136,12 @@ jobs:
             fi
           }
           # Anything a CodeQL extractor for that language would read, plus
-          # the manifests that change what it resolves.
+          # the manifests that change what it resolves. No `rust` here, on
+          # purpose -- main and the schedule cover it.
           pick actions               '^\.github/(workflows|actions)/'
           pick c-cpp                 '\.(c|cc|cpp|cxx|h|hh|hpp|ino)$'
           pick javascript-typescript '\.([mc]?[jt]s|[jt]sx)$|(^|/)package(-lock)?\.json$|(^|/)tsconfig\.json$'
           pick python                '\.py$|(^|/)(pyproject\.toml|requirements[^/]*\.txt)$'
-          pick rust                  '\.rs$|(^|/)(Cargo\.(toml|lock)|rust-toolchain\.toml)$'
 
           if [ ${#langs[@]} -eq 0 ]; then
             languages='[]'
@@ -134,13 +157,14 @@ jobs:
     needs: changes
     if: needs.changes.outputs.languages != '[]'
     runs-on: ubuntu-latest
-    # Measured on this repository: actions, c-cpp, python and
-    # javascript-typescript each finish in under a minute, so 45 minutes is
-    # already absurdly generous for them. Rust is the outlier and gets its
-    # own budget -- see the cargo cache step below for why. Either way the
-    # point stands: a job is capped, instead of sitting on a runner for the
-    # six hours Actions would otherwise allow.
-    timeout-minutes: ${{ matrix.language == 'rust' && 75 || 45 }}
+    # actions, c-cpp, python and javascript-typescript each finish in under
+    # a minute, so 45 minutes is already absurdly generous for them and a
+    # job that reaches it is wedged, not slow. Rust needs its own budget:
+    # 75 minutes was not enough for run 2 above, and it only runs on main
+    # and the schedule, where nothing waits on it. Both numbers exist so
+    # that a job is capped rather than sitting on a runner for the six
+    # hours Actions would otherwise allow.
+    timeout-minutes: ${{ matrix.language == 'rust' && 120 || 45 }}
     permissions:
       security-events: write
       contents: read
