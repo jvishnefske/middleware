@@ -2,8 +2,10 @@
 // scripts/zenoh-pki.sh). The rules follow the homelab mesh router
 // (homelab-flux-mesh apps/vishnefske/mesh/zenohd.json5, MESH.md): default
 // deny, a client's certificate CN maps to a role, and each role allows only
-// what it needs. The CNs are test identities (kd240-ci, tool-ci); the homelab
-// lists its own. Certificates are mounted at /etc/mesh/tls (ca, cert, key).
+// what it needs. The CNs are test identities: the device's is its node id, as
+// mw-pki issues kd240-<16 lowercase hex digits> and nothing else
+// (scripts/zenoh-e2e.sh NODE_ID, scripts/mesh-pki-rehearsal.sh), and tool-ci
+// is the operator. The homelab lists its own. Certificates are mounted at /etc/mesh/tls (ca, cert, key).
 {
   mode: "router",
   listen: { endpoints: ["tls/0.0.0.0:7447"] },
@@ -62,7 +64,7 @@
         key_exprs: ["app/proc/*/state", "app/telemetry/**", "app/log/**"] },
     ],
     subjects: [
-      { id: "kd240", link_protocols: ["tls"], cert_common_names: ["kd240-ci"] },
+      { id: "kd240", link_protocols: ["tls"], cert_common_names: ["kd240-0a1b2c3d4e5f6071"] },
       { id: "tool", link_protocols: ["tls"], cert_common_names: ["tool-ci"] },
     ],
     policies: [
