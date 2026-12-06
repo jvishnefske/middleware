@@ -60,7 +60,7 @@ USAGE:
     mwctl key new --pkcs11 <LABEL> | key pub --pkcs11 <LABEL> | key init-token <TOKEN>
     mwctl key new --p256 <KEYFILE> | key pub --p256 <KEYFILE>   (a mesh identity key)
     mwctl key csr <KEYFILE> | --pkcs11 <LABEL> --cn <CN> [--dns <NAME>]... [--out <FILE>]
-    mwctl auth login | auth token | auth logout | auth status   (sign-in, see below)
+    mwctl auth login [--offline] | auth token | auth logout | auth status   (sign-in, below)
     mwctl enroll --profile node|tool|router --cn <CN> <KEY> [--dns <NAME>]... --out-dir <DIR>
                                                     (a mesh certificate, see below)
 
@@ -230,6 +230,13 @@ COMMANDS:
                                [default mwctl]: prints a URL and a code to approve in any
                                browser. Tokens are kept in MW_AUTH_STORE [default
                                ~/.config/mwctl/auth.json, mode 0600]. Needs no --port
+    auth login --offline       Ask for an OFFLINE session instead: the sign-in keeps
+                               working after the browser session that approved it has
+                               gone, so a machine driven over SSH does not need the
+                               operator again every half hour. The provider sets the
+                               limit (30 days, idle or not, on this realm) and
+                               auth status prints the date. Without the flag the
+                               sign-in is the short one, as before
     auth token                 Print a valid access token (renewed first when it is about
                                to expire), for a service that takes a bearer token
     auth logout | auth status  Forget (and revoke) the sign-in | say whether one is held
@@ -875,7 +882,12 @@ fn parse_wire_or_probe(word: &str, args: Vec<String>) -> Result<Parsed, String> 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthCmd {
     /// Sign in with the device login.
-    Login,
+    Login {
+        /// `--offline`: ask for an offline session, whose refresh token keeps
+        /// working after the browser session that approved it has gone. How
+        /// long it lasts is the provider's to say (30 days on this realm).
+        offline: bool,
+    },
     /// Print a valid access token.
     Token,
     /// Forget the sign-in and revoke it.
@@ -1049,23 +1061,37 @@ fn parse_enroll(rest: &[String]) -> Result<Parsed, String> {
     }))
 }
 
-/// `auth <SUB>`: exactly one subcommand and nothing else. The provider comes
-/// from the environment, so no flag applies.
+/// `auth <SUB>`: one subcommand, and `--offline` on `login` alone. The
+/// provider comes from the environment, so no flag names it.
 fn parse_auth(rest: &[String]) -> Result<Parsed, String> {
-    let sub = match rest {
-        [s] => s.as_str(),
+    let (sub, flags) = match rest {
+        [s, flags @ ..] => (s.as_str(), flags),
         [] => return Err("auth needs a subcommand: login, token, logout or status".into()),
-        [_, extra, ..] => {
-            return Err(format!(
-                "unexpected argument '{extra}' (auth takes no flags)"
-            ));
-        }
+    };
+    let no_flags = |cmd: AuthCmd| match flags.first() {
+        Some(extra) => Err(format!(
+            "unexpected argument '{extra}' (auth {sub} takes no flags)"
+        )),
+        None => Ok(cmd),
     };
     Ok(Parsed::Auth(match sub {
-        "login" => AuthCmd::Login,
-        "token" => AuthCmd::Token,
-        "logout" => AuthCmd::Logout,
-        "status" => AuthCmd::Status,
+        "login" => {
+            let mut offline = false;
+            for f in flags {
+                match f.as_str() {
+                    "--offline" => offline = true,
+                    other => {
+                        return Err(format!(
+                            "unexpected argument '{other}' (auth login takes only --offline)"
+                        ));
+                    }
+                }
+            }
+            AuthCmd::Login { offline }
+        }
+        "token" => no_flags(AuthCmd::Token)?,
+        "logout" => no_flags(AuthCmd::Logout)?,
+        "status" => no_flags(AuthCmd::Status)?,
         other => {
             return Err(format!(
                 "unknown auth subcommand '{other}': login, token, logout or status"
@@ -1888,8 +1914,15 @@ mod tests {
     }
 
     #[test]
-    fn auth_takes_one_subcommand_and_no_flags() {
-        assert_eq!(p("auth login"), Ok(Parsed::Auth(AuthCmd::Login)));
+    fn auth_takes_one_subcommand_and_offline_on_login_alone() {
+        assert_eq!(
+            p("auth login"),
+            Ok(Parsed::Auth(AuthCmd::Login { offline: false }))
+        );
+        assert_eq!(
+            p("auth login --offline"),
+            Ok(Parsed::Auth(AuthCmd::Login { offline: true }))
+        );
         assert_eq!(p("auth token"), Ok(Parsed::Auth(AuthCmd::Token)));
         assert_eq!(p("auth logout"), Ok(Parsed::Auth(AuthCmd::Logout)));
         assert_eq!(p("auth status"), Ok(Parsed::Auth(AuthCmd::Status)));
@@ -1902,9 +1935,14 @@ mod tests {
         assert!(
             p("auth login --port /dev/x")
                 .unwrap_err()
-                .contains("no flags")
+                .contains("only --offline")
         );
-        assert!(HELP.contains("auth login"));
+        // --offline is a sign-in's choice, so it belongs to nothing else.
+        for c in ["auth token --offline", "auth status --offline"] {
+            assert!(p(c).unwrap_err().contains("takes no flags"), "{c}");
+        }
+        assert!(HELP.contains("auth login [--offline]"));
+        assert!(HELP.contains("auth login --offline"));
     }
 
     #[test]
