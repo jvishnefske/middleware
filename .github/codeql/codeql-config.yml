@@ -1,0 +1,53 @@
+# Shared CodeQL configuration for .github/workflows/codeql.yml.
+#
+# One file for every language in the matrix. `paths-ignore` applies to
+# interpreted languages (JavaScript/TypeScript, Python) and to compiled
+# languages analysed without a build, which is every language here: all
+# five run with `build-mode: none`.
+#
+# Deliberately absent: `queries`, `packs`, `query-filters` and
+# `disable-default-queries`. Incremental pull-request analysis is only
+# granted to a configuration that runs the default code-scanning suite and
+# nothing else, so adding a query pack here would silently turn every pull
+# request back into a full scan. Add one only with that trade in mind.
+name: "middleware"
+
+paths-ignore:
+  # Third-party crates vendored verbatim, with their own upstreams and
+  # licences. firmware-imxrt/vendor/embassy-nxp is embassy-rs's crate at a
+  # pinned revision (VENDORED.md); firmware-esp8266/vendor/xtensa-lx-rt is
+  # the crates.io package as `cargo vendor` wrote it. Neither is ours to
+  # fix, and .sonarcloud.properties already excludes the first.
+  - firmware-imxrt/vendor
+  - firmware-esp8266/vendor
+
+  # Test-only trees. Excluding tests from SAST is the usual trade: a finding
+  # in a test is not a finding in the product, and these are 85 Rust
+  # integration-test files, 67 web test files and 40 Python test files
+  # against 635 Rust and 87 web source files that stay in scope.
+  #
+  # `tests` is Cargo's integration-test directory in each crate; unit tests
+  # live in `#[cfg(test)]` modules inside src/ and are still analysed.
+  - tests
+  - "**/tests"
+  - web/test
+  - gateware-5a75b/tests
+  # tools/espnow-bridge/esp8266/test_bridge_frame.cpp is NOT excluded: it is
+  # the only .cpp in the repo, and the c-cpp database would have no
+  # translation unit left without it.
+
+  # Fixture and golden data, not program text.
+  - fixtures
+  - "**/testdata"
+  - "**/fixtures"
+
+  # Prose.
+  - docs
+
+  # Build outputs. Gitignored, so normally absent from a checkout; listed so
+  # a dirty or cached workspace cannot pull generated code into a database.
+  - "**/target"
+  - "**/node_modules"
+  - "**/dist"
+  - result
+  - "result-*"
