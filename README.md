@@ -461,7 +461,7 @@ each prints its usage for an argument it does not know.
 | `just discover [lan\|usb] [seconds]` | Lists the boards, numbered: USB boards (sysfs, then each board's `sys/info`), and LAN nodes found by Zenoh scouting, DNS-SD (`_mw-node._tcp`) and `MW_HIL_LAN`. No argument scans both. `seconds` is the LAN scan window, a whole number, 1 by default; it may be given alone (`just discover 4`). |
 | `just provision [index]` | Installs the current base firmware on every board that needs it. With an index it installs on that board, also when it is already current. Arguments that start with `--` go to `tests/hil/provision.py` (`--build`, `--all`, `--no-lan`, `--no-mdns`, `--env-only`, `--enroll-lan`, `--mwctl`, `--scout-seconds`). Sub-commands: `udev` (udev rules for picotool and espflash, uses sudo), `wasm [--no-xtensa]` (both interpreter backends for every platform), `build <chip> [variant]` (build one chip's firmware; no chip lists them), `erase <index>` (remove a board's pinned key; an index or a name, and none lists the boards), `os <image> <cert> <version>` (a Linux root onto the KD240 over the LAN), `check [pytest args]` (the hardware-in-the-loop tests), `image` (the Raspberry Pi SD image), `x86 <target> [--reboot]` (the generic x86_64 system onto a machine's USB stick). |
 | `just remote [auth <issuer-url>] [admin <url>] [router <tls/host:port>] [tls <dir>] [clear]` | Stores the remote servers in `~/.config/mwctl/remote.env`. No argument prints what is in effect and where each value came from. |
-| `just auth [login [--offline]\|status\|token\|logout]` | `mwctl auth ...` against `MW_AUTH_ISSUER`. The default is `login`. `--offline` asks for an offline session, a sign-in that outlives the browser session that approved it (30 days on this realm); see below. |
+| `just auth [login [--short]\|status\|token\|logout]` | `mwctl auth ...` against `MW_AUTH_ISSUER`. The default is `login`, which asks for an offline session: a sign-in that outlives the browser session that approved it (30 days on the vishnefske realm). `--short` asks for the browser-length one instead; see below. |
 | `just push lan <file> [index]` and `just push remote <file> <node>` | Sends a file to a board. A `.wasm` file is a payload (`mwctl upload --start`); a `.uf2`, `.bin` or `.slot` file is a firmware image (`mwctl fw update`). Both are signed with `MW_HIL_PKCS11` or, when that is unset, `MW_HIL_KEY`. `remote` reaches node `<node>` through `MW_ZENOH_ROUTER` over mutual TLS. |
 | `just demo [all\|up\|provision\|verify\|down\|updates]` | The end-to-end demo (`docs/demo.md`); no argument runs all of it. `updates` is the updates channel demo (`scripts/updates-demo.sh`). |
 
@@ -526,33 +526,44 @@ just push remote blink.wasm 310441d265f82484
 `push remote` needs a router of the form `tls/host:port`, a signing key
 (`MW_HIL_PKCS11` or `MW_HIL_KEY`) and a node id of 16 hex digits.
 
-### A sign-in that lasts: `auth login --offline`
+### A sign-in that lasts: `auth login`
 
-`mwctl auth login` gets a short session: the refresh token dies with the
-browser session that approved the device login, which on the vishnefske realm
-is 30 minutes idle, so a machine that keeps enrolling boards wants the
-operator and their passkey again before long.
+`mwctl auth login` asks for an **offline session**: the refresh token keeps
+working after the browser session that approved the device login has gone, so
+`mwctl auth token` renews unattended for as long as the provider allows.
 
 ```sh
-mwctl auth login --offline      # or: just auth login --offline
+mwctl auth login                # or: just auth login
 mwctl auth status
 # signed in to https://auth.example.org/realms/site as client mwctl:
 # the access token expires in 284 s, offline session, refresh valid until 2027-01-04
 ```
 
-`--offline` asks for one scope more, `offline_access`, which on Keycloak
-means an **offline session**: the refresh token keeps working after that
-browser session has gone, so `mwctl auth token` renews unattended for as long
-as the provider allows. The provider sets that limit and mwctl only reports
-it — on the vishnefske realm it is **30 days, idle or not**, a hard maximum
-lifespan rather than a lease that renewing extends, and `auth status` prints
-the date. After it, sign in again.
+It gets there by asking for one scope beyond the ones the services need,
+`offline_access`, which is what an offline session is on Keycloak. The
+provider sets the limit and mwctl only reports it — on the vishnefske realm it
+is **30 days, idle or not**, a hard maximum lifespan rather than a lease that
+renewing extends, and `auth status` prints the date. After it, sign in again.
 
-`auth login` without the flag is unchanged, and that is deliberate: an
-offline token is a bearer credential sitting in `auth.json` for weeks, so it
-is something to ask for rather than get by default. The store file is the
-same one, mode 0600, with the session's kind and that expiry date recorded
-beside the tokens.
+That is the default because this sign-in exists to be used unattended: a
+machine that keeps enrolling boards, driven over SSH, should not stop to ask
+the operator for their passkey in the middle of the work the sign-in was
+meant to authorise.
+
+```sh
+mwctl auth login --short        # or: just auth login --short
+```
+
+`--short` asks for the session this command used to get by default: one that
+dies with the browser session that approved it, 30 minutes idle on the
+vishnefske realm. It is the choice for a machine that should not hold a
+weeks-long bearer credential in `auth.json`. `--offline`, which used to be
+how the long session was asked for, is still accepted and now does nothing,
+because it names today's default — a script that passes it keeps working and
+keeps meaning what it meant.
+
+The store file is the same one either way, mode 0600, with the session's kind
+and that expiry date recorded beside the tokens.
 
 `mwctl auth logout` revokes the token at the provider **before** it forgets
 it locally, because an offline session outlives the file it was forgotten
@@ -570,6 +581,9 @@ The provider has to offer the scope to the client. On the vishnefske realm
 `offline_access` is an *optional* client scope of `mwctl` and of no other
 client, so a provider that has not been set up for it refuses the whole
 request with `invalid_scope` instead of quietly handing back a short session.
+Since the long session is what a plain `login` asks for, that refusal is now
+what every sign-in against such a provider gets, and it says so plainly:
+grant the scope to the client, or sign in with `--short`.
 
 ### Remote servers
 

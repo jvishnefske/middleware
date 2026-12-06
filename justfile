@@ -18,7 +18,7 @@ set positional-arguments
 #   just remote [auth <issuer-url>] [admin <url>] [router <tls/host:port>] [tls <dir>] [clear]
 #   just push lan <file> [index]          a payload or firmware to a discovered board
 #   just push remote <file> <node>        the same through the mesh router, over mTLS
-#   just auth [login [--offline]|status|token|logout]  the operator's sign-in
+#   just auth [login [--short]|status|token|logout]    the operator's sign-in
 #   just demo [all|up|provision|verify|down|updates]
 #   just key [--help]                     keys in an HSM or PKCS#11 token (mw-key)
 #
@@ -110,16 +110,18 @@ key *args:
 auth action="login" flag="":
     #!/usr/bin/env bash
     set -euo pipefail
-    usage="usage: just auth [login [--offline]|status|token|logout]"
+    usage="usage: just auth [login [--short]|status|token|logout]"
     case "$1" in
       login|status|token|logout) ;;
       *) echo "$usage" >&2; exit 2 ;;
     esac
-    # --offline asks for an offline session (README: a sign-in that lasts),
-    # and belongs to login alone, since that is where the session is chosen.
+    # A plain login asks for an offline session (README: a sign-in that
+    # lasts); --short asks for the browser-length one instead. --offline is
+    # the old name for today's default and still taken. Both belong to login
+    # alone, since that is where the session is chosen.
     case "${2:-}" in
       "") ;;
-      --offline) [ "$1" = login ] || { echo "just auth: --offline applies to login only" >&2; exit 2; } ;;
+      --short|--offline) [ "$1" = login ] || { echo "just auth: $2 applies to login only" >&2; exit 2; } ;;
       *) echo "$usage" >&2; exit 2 ;;
     esac
     remote="$(just _remote-env MW_AUTH_ISSUER)"
