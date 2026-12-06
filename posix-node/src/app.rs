@@ -236,27 +236,12 @@ async fn run(
     let (mut pi, sys) = start(device, parts, session)
         .await
         .map_err(|e| e.to_string())?;
-    // The node's own sys keys (`sys/info`...) per node id, for `mwctl --zenoh
-    // --node` and the HIL discovery: the gateway's allowlist, forwarded to
-    // the device.
-    let mut sys_keys = Vec::new();
-    for k in gateway.sys_allow.keys() {
-        sys_keys.push(k.as_str().to_owned());
-    }
-    // With a Linux A/B root, its keys too (`mwctl os update` over Zenoh,
-    // design.md OS7): straight to the controller, not through the
-    // gateway's allowlist (at most eight keys, forwarded in serial frames).
-    if os_served {
-        for k in crate::sysnode::OS_KEYS {
-            sys_keys.push(k.as_str().to_owned());
-        }
-    }
-    // A key proposed for the SSH claim (crate::provision): pinned only once
-    // root on the machine accepts it. Then the node's own record,
-    // read-only: what it is, what it has pinned and how long it has been
-    // up.
-    sys_keys.push(crate::provision::PROPOSE.to_owned());
-    sys_keys.push(crate::provision::STATUS.to_owned());
+    // The node's own sys keys (`sys/info`...) per node id, for `mwctl
+    // --zenoh --node` and the HIL discovery.
+    let sys_keys = crate::sysnode::keys_served(
+        gateway.sys_allow.keys().map(|k| k.as_str().to_owned()),
+        os_served,
+    );
     let sys_tasks = crate::sysnode::serve(
         &ZenohTransport::new(raw_session).with_sender(id),
         &sys,

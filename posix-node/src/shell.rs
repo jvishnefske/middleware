@@ -53,7 +53,7 @@ use mw_gateway::{Gateway, SysForward};
 use tokio::sync::{mpsc, oneshot, watch};
 use wasm_host::Limits;
 
-use crate::controller::Controller;
+use crate::controller::{Controller, Via};
 use crate::device::{Clock, Out, SystemClock};
 use crate::flash::Durable;
 use crate::service::Facts;
@@ -267,7 +267,9 @@ async fn run<F: NorFlash + Durable, C: Clock + Clone + 'static>(
             }
             Woke::Direct(Some(d)) => {
                 let result = match Key::new(&d.key) {
-                    Ok(k) => ctl.request_on(k, &d.body, &RequestMeta::NONE, true),
+                    // Straight off the mesh (crate::sysnode): nothing
+                    // authenticated it, so the node's own gates decide.
+                    Ok(k) => ctl.request_via(k, &d.body, &RequestMeta::NONE, Via::Mesh),
                     Err(_) => Err(HandlerError::InvalidRequest),
                 };
                 let _ = d.reply.send(result);
@@ -283,11 +285,14 @@ async fn run<F: NorFlash + Durable, C: Clock + Clone + 'static>(
         match inbound {
             Inbound::Request { id, key, body } => {
                 let result = match Key::new(&key) {
-                    Ok(k) => ctl.request_on(
+                    Ok(k) => ctl.request_via(
                         k,
                         &body,
                         &RequestMeta::NONE,
-                        matches!(origin, Origin::Gateway),
+                        match origin {
+                            Origin::Gateway => Via::Gateway,
+                            Origin::Local => Via::Serial,
+                        },
                     ),
                     Err(_) => Err(middleware::transport::HandlerError::InvalidRequest),
                 };

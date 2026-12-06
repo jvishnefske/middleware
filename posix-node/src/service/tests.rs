@@ -365,3 +365,63 @@ fn pn14_the_manifest_names_the_board() {
             .all(|r| r.unwrap().0 != tag::BOARD)
     );
 }
+
+/// PN23 A control counter the controller's gate accepted is saved with the
+/// trust record and never lowered, so a captured `start`/`stop` is refused
+/// after a restart too (`Service::accept_control`).
+#[test]
+fn pn23_an_accepted_control_counter_is_persisted_and_never_lowered() {
+    let mut disk = Disk::default();
+    {
+        let (mut s, _) = open(&mut disk, None);
+        assert_eq!(s.state().control(), ControlCounter(0));
+        call(
+            &mut s,
+            keys::TRUST_CLAIM,
+            test_seed().public_key().as_bytes(),
+        )
+        .expect("claim");
+        s.accept_control(ControlCounter(7)).expect("saved");
+        assert_eq!(s.state().control(), ControlCounter(7));
+        // At or below the last accepted: refused, and nothing written.
+        for n in [0, 6, 7] {
+            assert_eq!(
+                s.accept_control(ControlCounter(n)),
+                Err(StoreError::Rollback),
+                "counter {n}"
+            );
+        }
+        assert_eq!(s.state().control(), ControlCounter(7));
+        s.sync().expect("sync");
+    }
+    // A restart reads it back from flash.
+    let (mut s, boot) = open(&mut disk, None);
+    assert_eq!(boot.trust.map(|p| p.control), Some(ControlCounter(7)));
+    assert_eq!(s.state().control(), ControlCounter(7));
+    assert_eq!(
+        s.accept_control(ControlCounter(7)),
+        Err(StoreError::Rollback),
+        "replayed across a restart"
+    );
+    s.accept_control(ControlCounter(8))
+        .expect("above the last accepted");
+}
+
+/// PN23 Without a readable trust record there is nothing to save a counter
+/// beside: `Flash`, so the gate refuses the request rather than acting on
+/// a counter a restart would forget.
+#[test]
+fn pn23_a_control_counter_is_not_saved_without_a_trust_record() {
+    let mut disk = Disk::default();
+    let sectors = MemSectors::new(&mut disk).cut_after(0);
+    let mut f = SectorFlash::open(sectors, SECTORS).expect("flash");
+    embedded_storage::nor_flash::NorFlash::write(&mut f, 0, &[0; 4]).expect("buffered");
+    assert!(f.sync().is_err());
+    let (mut s, boot) = Service::open(f, facts());
+    assert_eq!(boot.trust, None);
+    assert_eq!(
+        s.accept_control(ControlCounter(1)),
+        Err(StoreError::Flash),
+        "no record to save it in"
+    );
+}

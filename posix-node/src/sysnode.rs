@@ -6,22 +6,37 @@
 //! this module declares one responder per allowed key under the node's own
 //! id and forwards each request to the device the way `gw/sys` does, under
 //! the gateway's rules (`SysAllow`: only the allowlisted keys, by default
-//! `sys/info`, `sys/log` and `sys/manifest`). A Zenoh request carries no authenticated
-//! principal, so it is anonymous: signed uploads and control still need an
-//! updater (`gw/sys`, MW_GATEWAY_UPDATERS) and are `Denied` here.
+//! `sys/info`, `sys/log` and `sys/manifest`).
 //!
-//! Two groups go straight to the controller instead, as network requests,
-//! because their bodies do not fit a serial frame (1 KiB): the enrolment
-//! keys (`sys/cert/...`, a certificate chain) and, on a node with a Linux
-//! A/B root, the root's keys (`sys/os/...`, [`OS_KEYS`]: 64 KiB chunks). The
-//! controller applies their own rules: a signed control (`reboot`,
-//! `confirm`, `abort`) and the root-signed cert at `commit` on a claimed
-//! node (posix-node `os.rs`).
+//! Three groups go straight to the controller instead, as requests off the
+//! mesh (`crate::controller::Via::Mesh`), each with its own gate there:
+//!
+//! * the enrolment keys (`sys/cert/...`, a certificate chain) and, on a
+//!   node with a Linux A/B root, the root's keys (`sys/os/...`,
+//!   [`OS_KEYS`]: 64 KiB chunks), because their bodies do not fit a serial
+//!   frame (1 KiB). The controller wants a signed control (`reboot`,
+//!   `confirm`, `abort`) and the root-signed cert at `commit` on a claimed
+//!   node (posix-node `os.rs`);
+//! * the deploy keys ([`DEPLOY_KEYS`]: the payload transfer and the
+//!   payload's lifecycle), because the gateway's updater gate cannot admit
+//!   them at all. A Zenoh query carries no authenticated principal
+//!   (`src/zenoh.rs`), and `gateway::update::UpdateGate::admit` refuses
+//!   any `sys/loader/*` or `sys/payload/start|stop` whose caller is not a
+//!   known updater — so forwarding them through `gw/sys` is `Denied`
+//!   whatever the allowlist and the updaters say. The node gates them on
+//!   its own pinned key instead: a signed `start`/`stop` and a signed
+//!   bind, verified against the key the node itself pinned, which is the
+//!   stronger check anyway (`crate::controller::Controller::gate_control`).
+//!
+//! `sys/trust/claim` is deliberately not among them: claiming is for the
+//! local serial port or the machine's own accept ([`crate::provision`]),
+//! never for the mesh.
 
 use std::time::Duration;
 
 use crate::shell::{DIRECT_WAIT, DirectHandle};
 use middleware::Key;
+use middleware::loader::keys as loader_keys;
 use middleware::os_ab::wire::{CHUNK_LEN, keys as os_keys};
 use middleware::transport::{Handler, HandlerError, Request, Responder};
 use middleware::zenoh::{ZenohError, ZenohTransport};
@@ -43,20 +58,38 @@ const DIRECT_WAIT_MAX: Duration = Duration::from_secs(15 * 60);
 /// (`MW_POSIX_NODE_OS_*`), beside the gateway's allowlist.
 pub const OS_KEYS: [Key<'static>; 7] = os_keys::ALL;
 
+/// The deploy keys: the payload transfer and the payload's lifecycle,
+/// served per node whatever the gateway's allowlist holds (the module
+/// docs say why; [`crate::app`] serves them).
+pub const DEPLOY_KEYS: [Key<'static>; 6] = [
+    loader_keys::BEGIN,
+    loader_keys::CHUNK,
+    loader_keys::COMMIT,
+    loader_keys::BIND,
+    loader_keys::START,
+    loader_keys::STOP,
+];
+
 /// Whether `key` goes straight to the controller rather than through the
 /// gateway's serial frame: the enrolment and root keys (bodies larger than
-/// a frame) and the provisioning keys ([`crate::provision`]), because
-/// `gw/sys` classifies everything under `sys/trust/` as `Never` and would
-/// refuse to forward a propose, and because the node's own record
-/// (`sys/node/status`, outside `sys/trust/`) is the node's to answer.
+/// a frame), the deploy keys ([`DEPLOY_KEYS`], which the gateway's updater
+/// gate can never admit over Zenoh) and the provisioning keys
+/// ([`crate::provision`]), because `gw/sys` classifies everything under
+/// `sys/trust/` as `Never` and would refuse to forward a propose, and
+/// because the node's own record (`sys/node/status`, outside
+/// `sys/trust/`) is the node's to answer.
 fn is_direct(key: &str) -> bool {
     key.starts_with("sys/cert/")
         || key.starts_with("sys/os/")
+        || DEPLOY_KEYS.iter().any(|k| k.as_str() == key)
         || key == crate::provision::PROPOSE
         || key == crate::provision::STATUS
 }
 
 /// The scratch a responder for `key` needs: the request and the answer.
+/// Only the root's chunks need more than [`REQUEST_MAX`]; a payload chunk
+/// is `[offset u32][≤CHUNK_MAX]` with `CHUNK_MAX` 512 bytes, which fits
+/// the small scratch many times over (the test below pins that).
 fn scratch_len(key: &str) -> usize {
     let request = if key.starts_with("sys/os/") {
         OS_REQUEST_MAX
@@ -119,10 +152,45 @@ impl Handler for Straight {
     }
 }
 
+/// The keys a node serves under its own node id ([`serve`]), given the
+/// gateway's allowlist `allow` (`MW_GATEWAY_SYS_ALLOW`, forwarded to the
+/// device in serial frames) and whether the node has a Linux A/B root:
+///
+/// * the allowlist, as `gw/sys` would forward it;
+/// * with a root, its keys too ([`OS_KEYS`], `mwctl os update` over Zenoh,
+///   design.md OS7);
+/// * the deploy keys ([`DEPLOY_KEYS`]) always, whatever the allowlist
+///   holds, because the gateway's updater gate can never admit them over
+///   Zenoh (a query names no principal, so
+///   `gateway::update::UpdateGate::admit` refuses every `sys/loader/*` and
+///   `sys/payload/start|stop`), and because `MAX_SYS_ALLOW` is eight keys,
+///   so an operator could not list these six beside `sys/info`, `sys/log`
+///   and `sys/manifest` even if the forward would have worked. They carry
+///   their own gate instead: the node checks the operator's signature
+///   against the key it pinned (`crate::controller`);
+/// * the key proposed for the SSH claim ([`crate::provision`]), pinned
+///   only once root on the machine accepts it, and the node's own record,
+///   read-only: what it is, what it has pinned and how long it has been
+///   up.
+///
+/// A key listed twice is served once ([`serve`]), so an operator who also
+/// names a deploy key in the allowlist loses nothing.
+pub fn keys_served(allow: impl IntoIterator<Item = String>, os: bool) -> Vec<String> {
+    let mut keys: Vec<String> = allow.into_iter().collect();
+    if os {
+        keys.extend(OS_KEYS.iter().map(|k| k.as_str().to_owned()));
+    }
+    keys.extend(DEPLOY_KEYS.iter().map(|k| k.as_str().to_owned()));
+    keys.push(crate::provision::PROPOSE.to_owned());
+    keys.push(crate::provision::STATUS.to_owned());
+    keys
+}
+
 /// Serves each of `keys` per node on `session` (opened with the node's own
-/// sender id). The enrolment keys (`sys/cert/...`) and the root's
-/// (`sys/os/...`) go straight to the controller through `direct`; the rest
-/// are forwarded to the device through `sys`, under the gateway's rules. A
+/// sender id). The enrolment keys (`sys/cert/...`), the root's
+/// (`sys/os/...`) and the deploy keys ([`DEPLOY_KEYS`]) go straight to the
+/// controller through `direct` ([`is_direct`]); the rest are forwarded to
+/// the device through `sys`, under the gateway's rules. A
 /// key listed twice is served once. The tasks end with the session; abort
 /// them to stop sooner. Needs the multi-thread runtime.
 pub async fn serve(
@@ -180,15 +248,71 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_root_and_enrolment_keys_go_straight_to_the_controller() {
+    fn the_root_enrolment_and_deploy_keys_go_straight_to_the_controller() {
         for k in OS_KEYS {
+            assert!(is_direct(k.as_str()), "{}", k.as_str());
+        }
+        for k in DEPLOY_KEYS {
             assert!(is_direct(k.as_str()), "{}", k.as_str());
         }
         assert!(is_direct("sys/cert/install"));
         assert!(is_direct(crate::provision::PROPOSE));
         assert!(is_direct(crate::provision::STATUS));
-        for k in ["sys/info", "sys/log", "sys/manifest", "sys/trust/claim"] {
+        // Claiming is never served over the mesh, and neither is the
+        // record that says what is pinned: both belong to the serial port
+        // and the machine's own accept.
+        for k in [
+            "sys/info",
+            "sys/log",
+            "sys/manifest",
+            "sys/trust/claim",
+            "sys/trust/info",
+        ] {
             assert!(!is_direct(k), "{k}");
+        }
+    }
+
+    /// The deploy keys are the loader's own constants, not spellings of
+    /// them: a key renamed in `middleware::loader` renames these too.
+    #[test]
+    fn the_deploy_keys_are_the_loader_keys() {
+        assert_eq!(
+            DEPLOY_KEYS.map(|k| k.as_str()),
+            [
+                "sys/loader/begin",
+                "sys/loader/chunk",
+                "sys/loader/commit",
+                "sys/payload/bind",
+                "sys/payload/start",
+                "sys/payload/stop",
+            ]
+        );
+    }
+
+    /// The deploy keys are served whatever the allowlist holds, and they
+    /// do not spend it: a default node still serves its three allowlisted
+    /// keys, and all six deploy keys, without exceeding `MAX_SYS_ALLOW`
+    /// (eight) — which the six could not have fitted into.
+    #[test]
+    fn the_deploy_keys_are_served_without_spending_the_allowlist() {
+        let allow = ["sys/info", "sys/log", "sys/manifest"];
+        let served = keys_served(allow.iter().map(|k| (*k).to_string()), false);
+        for k in allow {
+            assert!(served.iter().any(|s| s == k), "{k}");
+        }
+        for k in DEPLOY_KEYS {
+            assert!(served.iter().any(|s| s == k.as_str()), "{}", k.as_str());
+        }
+        for k in OS_KEYS {
+            assert!(!served.iter().any(|s| s == k.as_str()), "{}", k.as_str());
+        }
+        assert!(allow.len() + DEPLOY_KEYS.len() > mw_gateway::bridge::MAX_SYS_ALLOW);
+        assert!(served.iter().any(|s| s == crate::provision::PROPOSE));
+        assert!(served.iter().any(|s| s == crate::provision::STATUS));
+        // With a root, its keys as well.
+        let with_os = keys_served(allow.iter().map(|k| (*k).to_string()), true);
+        for k in OS_KEYS {
+            assert!(with_os.iter().any(|s| s == k.as_str()), "{}", k.as_str());
         }
     }
 
@@ -198,6 +322,26 @@ mod tests {
         assert!(scratch_len(os_keys::CHUNK.as_str()) >= chunk + SYS_ANSWER_MAX);
         // The other keys keep the small scratch.
         assert_eq!(scratch_len("sys/info"), REQUEST_MAX + SYS_ANSWER_MAX);
+    }
+
+    /// A payload chunk is `[offset u32][≤CHUNK_MAX]`: 516 bytes of body
+    /// against a 4096-byte request scratch, so the loader keys keep the
+    /// small one. CHUNK_MAX is pinned here, because widening it there
+    /// would have to be looked at here.
+    #[test]
+    fn a_full_payload_chunk_and_its_answer_fit_the_small_scratch() {
+        assert_eq!(middleware::loader::CHUNK_MAX, 512);
+        let body = 4 + middleware::loader::CHUNK_MAX;
+        let framed = loader_keys::CHUNK.as_str().len() + body;
+        assert!(framed <= REQUEST_MAX, "{framed} bytes of request");
+        for k in DEPLOY_KEYS {
+            assert_eq!(
+                scratch_len(k.as_str()),
+                REQUEST_MAX + SYS_ANSWER_MAX,
+                "{}",
+                k.as_str()
+            );
+        }
     }
 
     #[test]
