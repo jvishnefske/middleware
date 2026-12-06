@@ -298,6 +298,14 @@ pub fn job(
                 Ok(Box::new(Seed::from_file_bytes(&bytes)?))
             }
             KeySpec::Pkcs11(label) => open_token(label),
+            // A mesh identity key (`mwctl key new --p256`) signs certificate
+            // requests; the gateway signs payload commits and control
+            // requests, which are Ed25519 or a token's P-256.
+            KeySpec::P256File(p) => Err(Error::Payload(format!(
+                "{} is a mesh identity key (--p256), which signs certificate requests, not \
+                 payloads or control requests: pass --key <KEYFILE>",
+                p.display()
+            ))),
         }
     };
     let counter = |c: Option<u64>| -> Result<ControlCounter, Error> {

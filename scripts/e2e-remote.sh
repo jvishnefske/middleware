@@ -226,6 +226,12 @@ PY
 # POST /api/enroll for CN=$2 with the CSR file $3; writes $1/cert and $1/ca
 # and prints the serial. The bearer token goes in a curl config file, mode
 # 0600, so it is in no command line and no log.
+#
+# `mwctl enroll --profile node|tool|router` (built with --features auth) is
+# the supported way to do all of this -- the request, the token, the POST and
+# the files, with a request_id that makes a retry idempotent. This script
+# keeps its own openssl and curl so that what it exercises is the server's
+# wire contract rather than mwctl's view of it.
 enroll() {
   local dir=$1 cn=$2 csr=$3
   python3 - "$cn" "$csr" "$dir/body.json" <<'PY' || return 1

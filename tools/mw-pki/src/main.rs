@@ -628,6 +628,35 @@ mod tests {
         assert!(csr_key_is_p256(&pem).is_ok(), "a P-256 request");
     }
 
+    /// The offline root (P-384, `pathlen:1`, as the ceremony makes it) and
+    /// the issuing-CA certificate it makes from `csr_pem`: `CA:TRUE
+    /// pathlen:0`, so the hierarchy is exactly three deep. Returns
+    /// `(issuing CA, root)` as PEM. A software root stands in for the
+    /// air-gapped ceremony.
+    fn certified_by_a_root(csr_pem: &str) -> (String, String) {
+        let root_kp = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+        let mut root_params = CertificateParams::new(Vec::new()).unwrap();
+        root_params.distinguished_name = dn("vishnefske-edge mesh root CA");
+        root_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
+        root_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let root = root_params.self_signed(&root_kp).unwrap();
+
+        let mut req = CertificateSigningRequestParams::from_pem(csr_pem).unwrap();
+        let mut ca_params = CertificateParams::new(Vec::new()).unwrap();
+        ca_params.distinguished_name =
+            subject_dn("vishnefske-edge zenoh CA", Some("vishnefske-edge"));
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        validity(&mut ca_params, 3650);
+        ca_params.serial_number = Some(random_serial());
+        req.params = ca_params;
+        let issuing = req
+            .signed_by(&Issuer::from_params(&root_params, &root_kp))
+            .unwrap()
+            .pem();
+        (issuing, root.pem())
+    }
+
     /// The three-layer model's load-bearing property for this tool: once the
     /// root has certified the issuing CA, `client`/`server` still issue under
     /// it, because the issuing-CA certificate is still a certificate of the
@@ -643,28 +672,7 @@ mod tests {
         )
         .expect("the request for the token key");
 
-        // The offline root: P-384, pathlen 1, exactly as the ceremony makes it.
-        let root_kp = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
-        let mut root_params = CertificateParams::new(Vec::new()).unwrap();
-        root_params.distinguished_name = dn("vishnefske-edge mesh root CA");
-        root_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
-        root_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-        let root = root_params.self_signed(&root_kp).unwrap();
-
-        // The root certifies the request as a CA:TRUE pathlen:0 issuing CA.
-        let mut req = CertificateSigningRequestParams::from_pem(&csr_pem).unwrap();
-        let mut ca_params = CertificateParams::new(Vec::new()).unwrap();
-        ca_params.distinguished_name =
-            subject_dn("vishnefske-edge zenoh CA", Some("vishnefske-edge"));
-        ca_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
-        ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-        validity(&mut ca_params, 3650);
-        ca_params.serial_number = Some(random_serial());
-        req.params = ca_params;
-        let issuing_pem = req
-            .signed_by(&Issuer::from_params(&root_params, &root_kp))
-            .unwrap()
-            .pem();
+        let (issuing_pem, root_pem) = certified_by_a_root(&csr_pem);
 
         // The point of the test: the same `issue` call works against it.
         let device = KeyPair::generate().unwrap();
@@ -677,7 +685,7 @@ mod tests {
         )
         .expect("a root-signed issuing CA is still a certificate of the token's key");
 
-        let (leaf_der, ca_der, root_der) = (der(&leaf_pem), der(&issuing_pem), der(&root.pem()));
+        let (leaf_der, ca_der, root_der) = (der(&leaf_pem), der(&issuing_pem), der(&root_pem));
         let (_, leaf) = X509Certificate::from_der(&leaf_der).unwrap();
         let (_, ca) = X509Certificate::from_der(&ca_der).unwrap();
         let (_, root_cert) = X509Certificate::from_der(&root_der).unwrap();
@@ -776,6 +784,111 @@ mod tests {
             .1
             .raw_serial()
             .to_vec()
+    }
+
+    /// The requests `mwctl key csr` makes are the ones this tool signs. They
+    /// are for an *enrolling key* -- a board's, an operator's, the router's --
+    /// which is what makes them different from `mw-pki csr`, the request for
+    /// the token's own key that the root certifies. The board's own
+    /// (`middleware::mtls_lite::csr`) and the host's are the same encoding,
+    /// and nothing but `mw-pki` ever parses them.
+    ///
+    /// A leaf issued from one must verify up the **three-layer chain**: leaf
+    /// signed by the issuing CA, issuing CA signed by the offline root
+    /// (`docs/pki-three-layer.md`), with the profile's own EKU and the SANs
+    /// mw-pki was told to give.
+    #[test]
+    fn a_request_from_mwctl_key_csr_is_signed_into_a_usable_certificate() {
+        let dir = std::env::temp_dir().join(format!("mw-pki-mwctl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut device = mwctl::csr::FileKey::create(&dir.join("id.key")).unwrap().0;
+        // The issuing CA is the token's key, certified by the offline root.
+        let key = ca_key();
+        let (ca_pem, root_pem) =
+            certified_by_a_root(&csr_for_key(&key, "vishnefske-edge zenoh CA", None).unwrap());
+        let ca_der = der(&ca_pem);
+        let (_, ca) = X509Certificate::from_der(&ca_der).unwrap();
+        let root_der = der(&root_pem);
+        let (_, root) = X509Certificate::from_der(&root_der).unwrap();
+
+        // A board's request: one name, no SANs asked for, clientAuth given.
+        let csr = mwctl::csr::pem(&mut device, "kd240-0a1b2c3d4e5f6071", &[]).unwrap();
+        let pem = issue(&key, &ca_pem, &csr, "kd240-0a1b2c3d4e5f6071", &Role::Client).unwrap();
+        let leaf_der = der(&pem);
+        let (_, leaf) = X509Certificate::from_der(&leaf_der).unwrap();
+        leaf.verify_signature(Some(ca.public_key()))
+            .expect("the leaf is signed by the issuing CA");
+        ca.verify_signature(Some(root.public_key()))
+            .expect("the issuing CA is signed by the root");
+        assert!(
+            leaf.get_extension_unique(
+                &x509_parser::oid_registry::OID_X509_EXT_AUTHORITY_KEY_IDENTIFIER
+            )
+            .unwrap()
+            .is_some(),
+            "the leaf names the key that signed it: with two CAs above it, that is what \
+             tells a verifier which one did"
+        );
+        assert_eq!(
+            leaf.subject()
+                .iter_common_name()
+                .next()
+                .unwrap()
+                .as_str()
+                .unwrap(),
+            "kd240-0a1b2c3d4e5f6071"
+        );
+        let eku = leaf.extended_key_usage().unwrap().unwrap().value;
+        assert!(eku.client_auth && !eku.server_auth);
+
+        // The router's request: the names it asks for are in the request,
+        // and the certificate carries the ones mw-pki was told to give.
+        let names = ["mesh.updates.example.com".to_owned()];
+        let csr = mwctl::csr::pem(&mut device, &names[0], &names).unwrap();
+        let role = Role::Server(names.to_vec());
+        let pem = issue(&key, &ca_pem, &csr, &names[0], &role).unwrap();
+        let leaf_der = der(&pem);
+        let (_, leaf) = X509Certificate::from_der(&leaf_der).unwrap();
+        leaf.verify_signature(Some(ca.public_key()))
+            .expect("the router's leaf is signed by the issuing CA");
+        let eku = leaf.extended_key_usage().unwrap().unwrap().value;
+        assert!(eku.server_auth && !eku.client_auth);
+        let san = leaf.subject_alternative_name().unwrap().unwrap();
+        let dns: Vec<_> = san
+            .value
+            .general_names
+            .iter()
+            .filter_map(|n| match n {
+                x509_parser::extensions::GeneralName::DNSName(d) => Some(*d),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dns, ["mesh.updates.example.com"]);
+        assert_eq!(
+            leaf.public_key().raw,
+            {
+                use middleware::secure_chip::{SecureChip, Slot};
+                use p256::elliptic_curve::sec1::ToEncodedPoint;
+                let compressed = device.public_key(Slot::DEVICE).unwrap();
+                let point = p256::PublicKey::from_sec1_bytes(&compressed).unwrap();
+                csr_spki(point.to_encoded_point(false).as_bytes())
+            },
+            "the key in the certificate is the key in the request"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `SubjectPublicKeyInfo` for an uncompressed P-256 point, as x509-parser
+    /// hands back a certificate's raw key: the fixed 26-byte ecPublicKey /
+    /// prime256v1 header and the 65-byte point.
+    fn csr_spki(point: &[u8]) -> Vec<u8> {
+        let mut spki = vec![
+            0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06,
+            0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+        ];
+        spki.extend_from_slice(point);
+        spki
     }
 
     #[test]

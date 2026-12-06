@@ -62,6 +62,15 @@ pub enum Error {
     Image(crate::fw::ImageError),
     /// A firmware update cannot proceed (checked before sending).
     Fw(String),
+    /// Enrolment through the admin server failed (`mwctl enroll`): the
+    /// message never carries the bearer token or a key.
+    Enroll {
+        /// What went wrong, in one sentence.
+        message: String,
+        /// The server understood the request and refused it (401, 403): a
+        /// sign-in that may not enrol, or a name it does not issue.
+        denied: bool,
+    },
     /// One step of an upload failed.
     Upload {
         /// Zero-based step index.
@@ -143,6 +152,7 @@ impl Error {
             Error::Payload(_) => "payload",
             Error::Image(_) => "image",
             Error::Fw(_) => "fw_update",
+            Error::Enroll { .. } => "enroll",
             Error::Upload { .. } => "upload_step",
         }
     }
@@ -157,6 +167,9 @@ impl Error {
     ///   returns a message and `main` exits with 2 on its own.
     /// * `3` — [`Error::Timeout`]: nothing answered at all (wrong port,
     ///   no device, still booting).
+    /// * `4` — the request was understood and refused by policy: the device
+    ///   ([`HandlerError::Denied`]), or the admin server refusing an
+    ///   enrolment ([`Error::Enroll`] with `denied`).
     /// * `4` — the device understood the request and refused it by policy
     ///   ([`HandlerError::Denied`]): an unsigned or wrongly signed commit
     ///   on a claimed device, a stale control counter, an unclaimed
@@ -172,6 +185,13 @@ impl Error {
             Error::Timeout { .. } => 3,
             Error::Device { status, .. } if matches!(*status, HandlerError::Denied) => 4,
             Error::File(_) => 5,
+            Error::Enroll { denied, .. } => {
+                if *denied {
+                    4
+                } else {
+                    1
+                }
+            }
             Error::Key(_) | Error::Sign(_) => 6,
             Error::Upload { cause, .. } => cause.exit_status(),
             _ => 1,
@@ -327,6 +347,7 @@ impl fmt::Display for Error {
             Error::Payload(e) => f.write_str(e),
             Error::Image(e) => write!(f, "{e}"),
             Error::Fw(e) => write!(f, "firmware update: {e}"),
+            Error::Enroll { message, .. } => write!(f, "enrolment: {message}"),
             Error::Key(e) => write!(f, "{e}"),
             Error::Sign(e) => write!(f, "{e}"),
             Error::Upload {
@@ -437,6 +458,14 @@ mod tests {
             (Error::Image(crate::fw::ImageError::Elf), "image", 1),
             (Error::Fw("nothing committed".into()), "fw_update", 1),
             (
+                Error::Enroll {
+                    message: "the admin server answered HTTP 502".into(),
+                    denied: false,
+                },
+                "enroll",
+                1,
+            ),
+            (
                 Error::Upload {
                     step: 0,
                     steps: 1,
@@ -463,6 +492,7 @@ mod tests {
                 | Error::Payload(_)
                 | Error::Image(_)
                 | Error::Fw(_)
+                | Error::Enroll { .. }
                 | Error::Upload { .. } => {}
             }
         }

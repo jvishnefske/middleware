@@ -547,6 +547,51 @@ the router is `tls/host:port`, and the TLS directory exists and is stored as
 an absolute path. An empty value is refused. `just remote clear` removes the
 stored values; `clear` together with new values keeps only those.
 
+### A mesh certificate (`mwctl enroll`)
+
+Mutual TLS to the mesh router needs a certificate from the mesh CA for a key
+that never leaves the machine it is used on. `mwctl` does the whole exchange,
+with the sign-in as the only gate on who may enrol:
+
+```sh
+mkdir -m 700 -p ~/.config/mwctl/tls/laptop
+mwctl key new --p256 ~/.config/mwctl/tls/laptop/key   # a P-256 key, mode 0600
+mwctl auth login                                      # the device login, once
+mwctl enroll --profile tool --cn tool-laptop \
+      --key ~/.config/mwctl/tls/laptop/key \
+      --out-dir ~/.config/mwctl/tls/laptop
+# enrolled tool-laptop as tool (serial 4f...): .../cert, .../ca, .../serial
+mwctl --zenoh "$MW_ZENOH_ROUTER" --zenoh-tls-dir ~/.config/mwctl/tls/laptop scout
+```
+
+`enroll` makes the request (`mwctl key csr`), takes a bearer token (`mwctl
+auth token`'s own code path), POSTs both to `$MW_ADMIN_URL/api/enroll` and
+writes `cert`, `ca` and `serial` into `--out-dir`, mode 0600. `cert` is the
+chain the holder presents -- its own certificate, then every CA certificate
+the server sent -- and `ca` is what the server says to trust. Under the
+mesh's three layers (`docs/pki-three-layer.md`) that makes `cert` three deep,
+leaf then issuing CA then root, which is what a verifier trusting the root
+alone needs in order to build the path. It prints neither the token nor the key. The request and its id
+stay in `--out-dir`, so running the same command again after a lost answer
+returns the certificate that was already issued instead of signing a second
+one.
+
+The profiles are the admin server's: `--profile node` for a board
+(`kd240-<16 hex digits>`), `tool` for an operator (`tool-<id>`) and `router`
+for the router's own TLS identity, which also takes the names it is reached
+by and which the server issues only for the names in its own allowlist:
+
+```sh
+mwctl key new --p256 router.key
+mwctl enroll --profile router --cn mesh.updates.example.org \
+      --dns mesh.updates.example.org --key router.key --out-dir .
+```
+
+The key is a file here; `--pkcs11 <LABEL>` uses a key in a TPM or an HSM
+instead, and then nothing but the signature ever leaves the token. `mwctl
+key csr` alone writes just the request, for a CA that is reached some other
+way (`mw-pki client`/`mw-pki server` sign one directly; docs/pki-ceremony.md).
+
 ### Timeouts
 
 The commands wait as long as a board on a desk or a LAN needs and no longer.

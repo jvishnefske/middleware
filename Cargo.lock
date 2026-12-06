@@ -2666,6 +2666,7 @@ dependencies = [
  "wasm-hdl-ref",
  "wat",
  "wire-core",
+ "x509-parser 0.18.1",
  "zenoh",
 ]
 
