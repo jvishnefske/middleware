@@ -484,7 +484,8 @@ mod tests {
         let img = image(700);
         // Request #1 (begin) never reaches the device, so begin is resent as
         // #2; the reply to #3 (first chunk) arrives late, just before the
-        // reply to its resend, and is discarded as stale.
+        // reply to its resend, and settles the request -- the resend's own
+        // reply is then the stale one (`Link::request`'s module docs).
         let fake = FakeDevice::new("esp32", "0.1.0", 4096, true).with_script(Script {
             drop_request: vec![1],
             late_reply: vec![3],
@@ -495,6 +496,86 @@ mod tests {
         let fake = d.link().transport();
         assert_eq!(fake.installed(), Some(img.as_slice()));
         assert_eq!(fake.status(), PayloadStatus::Stopped);
+    }
+
+    /// Every attempt at one request carries one correlation id, so a reply
+    /// that arrives after its attempt's timeout is still recognised as the
+    /// answer to that request (`crate::link`'s module docs).
+    #[test]
+    fn every_attempt_at_a_request_carries_the_same_id() {
+        let fake = FakeDevice::new("esp32", "0.1.0", 4096, true).with_script(Script {
+            drop_reply: vec![1],
+            ..Script::default()
+        });
+        let mut d = device(fake);
+        d.info().unwrap();
+        // Both request frames are on the wire; `[kind][id]` after COBS'
+        // leading overhead byte, with the resync 0x00 in front of the first.
+        let rx = d.link().transport().raw_rx().to_vec();
+        let ids: Vec<u8> = rx
+            .split(|&b| b == 0)
+            .filter(|run| !run.is_empty())
+            .map(|run| run.get(2).copied().unwrap_or(0))
+            .collect();
+        assert_eq!(
+            ids.len(),
+            2,
+            "one dropped reply means one resend: {rx:02x?}"
+        );
+        assert_eq!(ids[0], ids[1], "the resend reuses the request's id");
+    }
+
+    /// The flake this fixes, at the layer it lives on.
+    ///
+    /// The commit is delivered and acted on -- the image is installed --
+    /// and only its *answer* is late. Before one id per request, the host
+    /// resent the commit with a fresh id, discarded the real answer as
+    /// stale, and reported the resend's refusal: the loader was `Idle` by
+    /// then, so `InvalidRequest`, which `error::device_hint` renders as
+    /// "CRC-32 mismatch or incomplete transfer" -- data corruption that
+    /// never happened, for an upload that had in fact succeeded.
+    ///
+    /// The `sys/payload/bind` variant of the same race is refused by
+    /// `middleware::loader::trust::TrustState::accept_binding` (a binding
+    /// version is not above the last) and surfaces as `Denied`. The fake
+    /// stores a binding record without that check, so it cannot model that
+    /// arm; it was reproduced against a real `mw-posix-node` instead
+    /// (CHANGELOG).
+    #[test]
+    fn a_late_commit_reply_is_the_answer_and_not_a_crc_failure() {
+        let img = image(700);
+        // begin #1, chunks #2 and #3, commit #4.
+        let fake = FakeDevice::new("esp32", "0.1.0", 4096, true).with_script(Script {
+            late_reply: vec![4],
+            ..Script::default()
+        });
+        let mut d = device(fake);
+        d.upload(&img, UploadOptions::default(), |_| {}).unwrap();
+        let fake = d.link().transport();
+        assert_eq!(fake.installed(), Some(img.as_slice()));
+        assert_eq!(fake.requests(), 5, "the commit was resent once");
+    }
+
+    /// The same race on a claimed device, where the resent commit is
+    /// `Denied` by `min_version` rather than `InvalidRequest`: the pinned
+    /// key's replay protection is doing its job, and the host must not read
+    /// it as a refusal of the deploy.
+    #[test]
+    fn a_late_commit_reply_on_a_claimed_device_is_not_a_denial() {
+        let img = vector_image();
+        // claim #1, begin #2, chunks #3 and #4, commit #5.
+        let fake = FakeDevice::new("esp32s3", "0.1.0", 4096, true).with_script(Script {
+            late_reply: vec![5],
+            ..Script::default()
+        });
+        let mut d = device(fake);
+        d.trust_claim(vector_seed().public_key()).unwrap();
+        d.upload(&img, signed(&img, 7), |_| {}).unwrap();
+        assert_eq!(d.link().transport().installed(), Some(img.as_slice()));
+        match d.trust_info().unwrap().state {
+            TrustState::Claimed { min_version, .. } => assert_eq!(min_version, Version(7)),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
