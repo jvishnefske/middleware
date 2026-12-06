@@ -302,6 +302,8 @@
       nixosModules.posix-node = ./nix/posix-node.nix;
       # The updates channel client (design.md UP6/UP7).
       nixosModules.updater = ./nix/updater.nix;
+      # The browser's WebSocket endpoint onto the mesh (design.md M9).
+      nixosModules.wsgw = ./nix/wsgw.nix;
       # Two older names for posix-node, kept because downstream flakes pin
       # them (CHANGELOG, the posix-node rename): `robot-posix-node` from
       # before the module left the robot, `robot-pi-node` from before it

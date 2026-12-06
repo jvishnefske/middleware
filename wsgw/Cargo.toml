@@ -1,0 +1,58 @@
+[package]
+name = "mw-wsgw"
+version = "26.11.21"
+edition = "2024"
+rust-version = "1.88"
+description = "The browser's way onto the mesh (design.md M9): a WebSocket endpoint that authenticates a page by an OIDC bearer, maps it onto operator rights under the router's own ACL, and carries the serial frame protocol to a remote node. It never signs anything"
+license = "MIT OR Apache-2.0"
+
+# Beside its zenohd in the cluster, reached from a browser through an
+# ingress that terminates TLS (nix/wsgw.nix, docs/wsgw.md).
+[[bin]]
+name = "mw-wsgw"
+path = "src/main.rs"
+
+[dependencies]
+# `zenoh`: the mesh session, as a client. `serial`: the frame protocol this
+# endpoint carries verbatim. `trust`: the key classification needs the
+# loader's own key constants, and nothing here holds a signing key.
+middleware = { path = "..", features = ["zenoh", "serial", "trust"] }
+# `zlink`'s pure helpers only -- `tls_from_dir`, `query_timeout`,
+# `parse_node` -- never `ZenohLink`, which owns a blocking runtime.
+mwctl = { path = "../tools/mwctl", features = ["zenoh"] }
+zenoh = "1.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }
+# Already in Cargo.lock at this version through `tonic 0.14`, so no new
+# major version enters the lock. `ws` for the upgrade, and the router for
+# /healthz and /metrics: hand-rolling HTTP in an authorisation boundary
+# would be the wrong trade.
+axum = { version = "0.8", features = ["ws", "tokio", "http1"] }
+# Introspection. `mwctl` takes the same crate with `blocking`; a server
+# needs the async surface, and both are already in the lock. `form`
+# because RFC 7662 §2.1 is `application/x-www-form-urlencoded` and not
+# negotiable -- Keycloak's introspection endpoint refuses a JSON body --
+# and in reqwest 0.13 that encoder is behind a feature. The alternative
+# was a hand-rolled percent-encoder applied to a bearer token, which is
+# the last place to hand-roll an encoder; `serde_urlencoded` 0.7 is
+# already in Cargo.lock either way.
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "form"] }
+# The OS CSPRNG for the one-time tickets. Already a direct dependency of
+# `robot/` at this version, and in the lock through the zenoh crates.
+getrandom = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "process"] }
+# The integration test deploys a signed payload through the endpoint onto
+# a real posix-node behind a real zenohd.
+mw-posix-node = { path = "../posix-node" }
+ed25519-dalek = "2.2"
+rcgen = "0.14"
+tokio-tungstenite = "0.24"
+futures-util = "0.3"
+wat = "1"
+# No `reqwest` entry here: the rig's identity-provider helper
+# (`tests/support/idp.rs`) posts RFC 8628 and RFC 7662 form bodies, and the
+# `form` feature it needs is already on the dependency above, which an
+# integration test shares.

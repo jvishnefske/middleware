@@ -16,6 +16,13 @@ uses, nothing more, and it is not for production.
 Access and refresh tokens are opaque random strings, checked by introspection.
 Tokens never appear in the log. Users and clients are fixed below.
 
+The introspection answer carries the five claims a resource server here
+actually checks -- `active`, `azp`/`client_id`, `aud`, `email`,
+`email_verified` -- because the deployed realm does and a stand-in that
+omitted them would let a check pass in the demo that fails in production.
+`intruder@demo.local` is deliberately an account whose address was never
+verified, so the refusal has something real to refuse.
+
     idp.py --port 18080
 """
 
@@ -41,6 +48,17 @@ USERS = {  # email -> password
 PUBLIC_CLIENTS = {"mwctl"}  # device login, no secret
 RESOURCE_SERVERS = {"admin-api": "admin-secret"}  # may introspect
 SCOPE = "openid email"
+# The audiences an access token carries. Keycloak puts these there with an
+# `oidc-audience-mapper` per client; the deployed realm has one naming
+# `admin` (the enrolment server) and M9 adds one naming the WebSocket
+# gateway, so a resource server can check `aud` for itself rather than
+# accepting any token the realm ever minted.
+AUDIENCES = ["admin", "mw-wsgw"]
+# Accounts whose address the provider has verified. An unverified one is
+# refused by `/api/enroll` and by `mw-wsgw`, so the stand-in has to be able
+# to present one: `intruder@demo.local` is a real account with a real
+# password whose address was never verified.
+VERIFIED = {"operator@demo.local"}
 # `mwctl auth login` asks for this as well unless --short, and Keycloak answers
 # with a refresh token that outlives the browser session. The stand-in honours
 # it so the demo exercises the sign-in mwctl actually makes: granted when
@@ -299,7 +317,17 @@ class Handler(BaseHTTPRequestHandler):
                 "active": True,
                 "iss": ISSUER,
                 "client_id": rec["client_id"],
+                # Keycloak sends both; a resource server may read either,
+                # and `azp` is the one that names the client that actually
+                # asked. The admin server reads `azp or client_id`.
+                "azp": rec["client_id"],
+                # A list, which is the shape Keycloak sends for more than
+                # one audience. A resource server must cope with a bare
+                # string too, because that is what it sends for exactly
+                # one -- see `mw_wsgw::auth`.
+                "aud": AUDIENCES,
                 "email": rec["email"],
+                "email_verified": rec["email"] in VERIFIED,
                 "scope": SCOPE,
                 "exp": int(rec["exp"]),
                 "token_type": "Bearer",
