@@ -36,7 +36,7 @@ use middleware::secure_chip::SecureChip;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-/// The admin server to enrol with, e.g. `https://admin.vishnefske.com`.
+/// The admin server to enrol with, e.g. `https://admin.example.com`.
 pub const ENV_ADMIN_URL: &str = "MW_ADMIN_URL";
 /// The endpoint on that server.
 pub const PATH: &str = "/api/enroll";
@@ -684,7 +684,7 @@ mod tests {
             cn: "mesh.updates.example.com".into(),
             dns: vec![
                 "mesh.updates.example.com".into(),
-                "updates-zenohd.vishnefske.svc.cluster.local".into(),
+                "updates-zenohd.mesh.svc.cluster.local".into(),
             ],
             ..a_request(&dir, &admin.url)
         };
@@ -743,7 +743,7 @@ mod tests {
             (Profile::Tool, "tool-laptop"),
             (Profile::Tool, "tool-7"),
             (Profile::Tool, "tool-a-1"),
-            (Profile::Router, "mesh.updates.vishnefske.com"),
+            (Profile::Router, "mesh.updates.example.com"),
         ] {
             assert!(profile.cn_ok(cn), "{cn}");
         }

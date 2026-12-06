@@ -6878,12 +6878,13 @@ router-config` renders.
 - [x] UP9 Host only: no embedded set depends on `mw-updates`; it enables
   `trust` and no other embedded feature; `zenoh` never implies `zenoh-ws`
   — `scripts/check-features.sh` (UP9).
-- [ ] UP10 Homelab: `homelab-flux/apps/vishnefske/updates.yaml` (zenohd
-  with the rendered config from a Secret, `mw-updates` with a 2 Gi PVC,
-  a Traefik Ingress for `updates.${SITE_HOST}` path `/zenoh` to the ws
-  port with a `letsencrypt` certificate, a NetworkPolicy admitting only
-  Traefik to it); images `localhost/mw/zenohd` and `localhost/mw/mw-updates`
-  preloaded by the `vishnefske.com` NixOS config. Evidence pending: the
+- [ ] UP10 Homelab: the deployment repository's own `updates.yaml` for the
+  site (zenohd with the rendered config from a Secret, `mw-updates` with a
+  2 Gi PVC, a Traefik Ingress for `updates.${SITE_HOST}` path `/zenoh` to
+  the ws port with a `letsencrypt` certificate, a NetworkPolicy admitting
+  only Traefik to it); images `localhost/mw/zenohd` and
+  `localhost/mw/mw-updates` preloaded by that host's NixOS
+  configuration. Evidence pending: the
   WS upgrade answering on `https://updates.<site>/zenoh`, a payload
   published from the workstation with the TPM root and installed by
   `mw-updater` on a Linux host, then a firmware release confirmed on a

@@ -1,6 +1,6 @@
 // Test router for the mutual-TLS mesh (scripts/zenoh-e2e.sh and
 // scripts/zenoh-pki.sh). The rules follow the homelab mesh router
-// (homelab-flux-mesh apps/vishnefske/mesh/zenohd.json5, MESH.md): default
+// (the deployment repository's own mesh zenohd config, MESH.md): default
 // deny, a client's certificate CN maps to a role, and each role allows only
 // what it needs. The CNs are test identities: the device's is its node id, as
 // mw-pki issues kd240-<16 lowercase hex digits> and nothing else

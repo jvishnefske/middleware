@@ -587,7 +587,7 @@ mod tests {
     #[test]
     fn a_request_for_the_tokens_key_carries_the_key_the_subject_and_nothing_else() {
         let key = ca_key();
-        let pem = csr_for_key(&key, "vishnefske-edge zenoh CA", Some("vishnefske-edge")).unwrap();
+        let pem = csr_for_key(&key, "example-edge zenoh CA", Some("example-edge")).unwrap();
 
         let der = pem_der(&pem, "the request").unwrap();
         let (_, req) = X509CertificationRequest::from_der(&der).unwrap();
@@ -601,7 +601,7 @@ mod tests {
         );
         assert_eq!(
             info.subject.to_string(),
-            "O=vishnefske-edge, CN=vishnefske-edge zenoh CA",
+            "O=example-edge, CN=example-edge zenoh CA",
             "the existing CA's name, in the order a verifier prints"
         );
         // Nothing requested: the root applies its own profile either way, but
@@ -636,15 +636,14 @@ mod tests {
     fn certified_by_a_root(csr_pem: &str) -> (String, String) {
         let root_kp = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
         let mut root_params = CertificateParams::new(Vec::new()).unwrap();
-        root_params.distinguished_name = dn("vishnefske-edge mesh root CA");
+        root_params.distinguished_name = dn("example-edge mesh root CA");
         root_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
         root_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         let root = root_params.self_signed(&root_kp).unwrap();
 
         let mut req = CertificateSigningRequestParams::from_pem(csr_pem).unwrap();
         let mut ca_params = CertificateParams::new(Vec::new()).unwrap();
-        ca_params.distinguished_name =
-            subject_dn("vishnefske-edge zenoh CA", Some("vishnefske-edge"));
+        ca_params.distinguished_name = subject_dn("example-edge zenoh CA", Some("example-edge"));
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
         ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         validity(&mut ca_params, 3650);
@@ -665,12 +664,8 @@ mod tests {
     #[test]
     fn leaves_are_issued_under_a_root_signed_issuing_ca() {
         let issuing = ca_key();
-        let csr_pem = csr_for_key(
-            &issuing,
-            "vishnefske-edge zenoh CA",
-            Some("vishnefske-edge"),
-        )
-        .expect("the request for the token key");
+        let csr_pem = csr_for_key(&issuing, "example-edge zenoh CA", Some("example-edge"))
+            .expect("the request for the token key");
 
         let (issuing_pem, root_pem) = certified_by_a_root(&csr_pem);
 
@@ -806,7 +801,7 @@ mod tests {
         // The issuing CA is the token's key, certified by the offline root.
         let key = ca_key();
         let (ca_pem, root_pem) =
-            certified_by_a_root(&csr_for_key(&key, "vishnefske-edge zenoh CA", None).unwrap());
+            certified_by_a_root(&csr_for_key(&key, "example-edge zenoh CA", None).unwrap());
         let ca_der = der(&ca_pem);
         let (_, ca) = X509Certificate::from_der(&ca_der).unwrap();
         let root_der = der(&root_pem);
