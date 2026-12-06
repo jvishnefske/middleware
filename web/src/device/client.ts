@@ -85,6 +85,14 @@ interface Pending {
   key: string;
 }
 
+/** How a request was answered: a body, or the device's refusal. Kept as a
+ * value rather than a settled promise so one pending entry can outlive
+ * several attempts at the same request (see `DeviceClient.request`). */
+interface Answer {
+  payload?: Uint8Array;
+  error?: Error;
+}
+
 export const DEFAULT_TIMEOUT_MS = 1000;
 
 export class DeviceClient {
@@ -144,7 +152,7 @@ export class DeviceClient {
           break;
         case "response": {
           const p = this.pending.get(e.id);
-          if (!p) break; // stale (answer to a timed-out attempt)
+          if (!p) break; // stale: an answer to a request already settled
           this.pending.delete(e.id);
           if (e.statusCode === DENIED_CODE) p.reject(new DeniedError(p.key));
           else if (e.statusCode) p.reject(new RequestError(p.key, e.status ?? "error", e.statusCode));
@@ -180,42 +188,55 @@ export class DeviceClient {
     throw new Error("too many requests in flight");
   }
 
-  private attempt(key: string, body: Uint8Array, timeoutMs: number): Promise<Uint8Array | null> {
-    const id = this.allocId();
-    const frame = this.proto.encodeRequest(id, key, body);
-    return new Promise<Uint8Array | null>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        resolve(null);
-      }, timeoutMs);
-      this.pending.set(id, {
-        key,
-        resolve: (p) => {
-          clearTimeout(timer);
-          resolve(p);
-        },
-        reject: (e) => {
-          clearTimeout(timer);
-          reject(e);
-        },
-      });
-      this.write(frame).catch((e) => {
-        clearTimeout(timer);
-        this.pending.delete(id);
-        reject(e);
-      });
+  /** Resolves with `answered` or with `null` at `timeoutMs`, clearing the
+   * timer either way so a settled request leaves nothing pending. */
+  private static race(answered: Promise<Answer>, timeoutMs: number): Promise<Answer | null> {
+    let timer: ReturnType<typeof setTimeout>;
+    const expired = new Promise<null>((r) => {
+      timer = setTimeout(() => r(null), timeoutMs);
     });
+    return Promise.race([answered, expired]).finally(() => clearTimeout(timer));
   }
 
-  /** Sends a request and resolves with the response body. Each timed-out
-   * attempt is resent with a fresh correlation id, so a late answer to an
-   * earlier attempt is discarded rather than mistaken for the retry's. */
+  /** Sends a request and resolves with the response body.
+   *
+   * The *request* holds one correlation id and every attempt at it carries
+   * that id, as the Rust host does (`tools/mwctl/src/link.rs`). A resend is
+   * for a request that may never have arrived -- but it may equally have
+   * arrived, been acted on, and had only its answer delayed past the
+   * attempt's timeout. The device then refuses the second copy, and
+   * refusing it is right: a signed `sys/loader/commit` is replay-protected
+   * by `min_version` and a `sys/payload/bind` by the binding version. With
+   * one id per attempt the delayed answer matched nothing and the refusal
+   * of the duplicate was reported instead -- a trust refusal, or a
+   * "CRC-32 mismatch", for an operation that had succeeded. So the pending
+   * entry outlives each attempt: whichever attempt is answered first
+   * settles the request. */
   async request(key: string, body: Uint8Array = new Uint8Array(), opts: RequestOptions = {}): Promise<Uint8Array> {
     const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const attempts = 1 + Math.max(0, opts.retries ?? 1);
-    for (let i = 0; i < attempts; i++) {
-      const r = await this.attempt(key, body, timeoutMs);
-      if (r) return r;
+    const id = this.allocId();
+    const frame = this.proto.encodeRequest(id, key, body);
+    let settle: (a: Answer) => void = () => {};
+    const answered = new Promise<Answer>((r) => {
+      settle = r;
+    });
+    this.pending.set(id, {
+      key,
+      resolve: (payload) => settle({ payload }),
+      reject: (error) => settle({ error }),
+    });
+    try {
+      for (let i = 0; i < attempts; i++) {
+        await this.write(frame);
+        const a = await DeviceClient.race(answered, timeoutMs);
+        if (a) {
+          if (a.error) throw a.error;
+          return a.payload as Uint8Array;
+        }
+      }
+    } finally {
+      this.pending.delete(id);
     }
     throw new RequestTimeout(key, attempts);
   }

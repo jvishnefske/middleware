@@ -72,7 +72,39 @@ describe("device client", () => {
       RequestTimeout,
     );
     expect(device.received).toHaveLength(2);
-    expect(device.received[0].id).not.toBe(device.received[1].id);
+    // One id per request, carried by every attempt -- see `request`. This
+    // assertion was `not.toBe` while the id advanced per attempt, which is
+    // exactly what made a late answer unrecognisable.
+    expect(device.received[0].id).toBe(device.received[1].id);
+  });
+
+  it("takes a late reply as the answer rather than timing out", async () => {
+    // A reply that is merely late, not lost: the device holds the first
+    // copy's answer back until the resend is answered, so it arrives
+    // after that attempt's deadline but while a later one waits. With an
+    // id per attempt it matched nothing pending and was dropped, so the
+    // request failed although the device had answered it.
+    const { client, device } = rig({ lateReply: (_r, i) => i === 0 });
+    const body = await client.request("sys/info", new Uint8Array(), { timeoutMs: 30, retries: 2 });
+    expect(proto.decodeDeviceInfo(body)?.abiVersion).toBe(proto.abi.version);
+    expect(device.received).toHaveLength(2);
+    expect(device.received[1].id).toBe(device.received[0].id);
+  });
+
+  it("does not take an answer meant for an earlier request", async () => {
+    // The guard against the wrong fix. The first request's answer is held
+    // until the second request is answered, so it arrives while the
+    // second is waiting -- and must not settle it, because that request
+    // holds an id of its own.
+    const { client } = rig({ lateReply: (_r, i) => i === 0 });
+    await expect(client.request("sys/info", new Uint8Array(), { timeoutMs: 30, retries: 0 })).rejects.toBeInstanceOf(
+      RequestTimeout,
+    );
+    const err = await client.request("sys/payload/binding", new Uint8Array(), { timeoutMs: 400 }).catch((e) => e);
+    // Nothing is bound, so this key's own answer is NotFound -- never the
+    // held `sys/info` body.
+    expect(err).toBeInstanceOf(RequestError);
+    expect(err.status).toBe("NotFound");
   });
 
   it("does not retry error responses", async () => {

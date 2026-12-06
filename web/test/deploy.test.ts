@@ -24,7 +24,7 @@ import {
 import { parseCommitBody, toHex } from "../src/trust/wire";
 import type { ChannelDecl } from "../src/protocol/wasm";
 import { ManualClock } from "./clock";
-import { FakeDevice, FakeTrust, protocol, serialPair } from "./fakeDevice";
+import { FakeDevice, type FakeDeviceScript, FakeTrust, protocol, serialPair } from "./fakeDevice";
 
 const proto = protocol();
 const NODE = "0a1b2c3d4e5f6071";
@@ -80,9 +80,10 @@ afterEach(() => {
  * other end. `deploy()` is handed the port, exactly as the browser hands
  * it a `SerialPort`.
  */
-function rig(trust?: FakeTrust) {
+function rig(trust?: FakeTrust, script: Partial<FakeDeviceScript> = {}) {
   const { host, device: devSide } = serialPair();
   const device = new FakeDevice(proto, devSide, {
+    ...script,
     trust,
     // `runs` makes the fake instantiate what it is sent, which is why
     // the image above is a real compiled payload; it is also where
@@ -114,6 +115,55 @@ describe("capabilities", () => {
 });
 
 describe("deploy", () => {
+  /**
+   * A commit whose answer is merely *late*, which is the failure a remote
+   * node makes likely: the device installs the image and advances
+   * `min_version`, and only the reply misses the attempt's deadline. The
+   * resend is then a replay, and `FakeTrust.checkCommit` refuses it just
+   * as `middleware::loader::trust::TrustState::accept_commit` does. The
+   * deploy must be reported as the success it was, not as that refusal.
+   *
+   * `DeviceClient` holds one correlation id per request for exactly this
+   * reason (`src/device/client.ts`), and `tools/mwctl/src/link.rs` does
+   * the same on the Rust side. `lateReply` holds the answer back until
+   * the resend is answered rather than sleeping, so this needs no timer
+   * and cannot flake under load.
+   */
+  it("reports a deploy whose commit answered late as the success it was", async () => {
+    const trust = new FakeTrust();
+    const made = await createSigningKey("a long enough passphrase", { algorithm: "p256" });
+    trust.key = made.publicKey;
+    // One-shot: hold the *first* commit's answer, so the resend's own
+    // answer is what releases it (in that order, as a byte stream must).
+    let heldCommit = false;
+    const { port, device } = rig(trust, {
+      lateReply: (r) => {
+        if (r.key !== proto.constants.keys.commit || heldCommit) return false;
+        heldCommit = true;
+        return true;
+      },
+    });
+    const storage = memoryStorage();
+    await storage.save(await storedKey(made.privateKey, made.publicKey, made.backup));
+
+    const outcome = await deploy({
+      image,
+      binding,
+      port,
+      protocol: proto,
+      storage,
+      now: () => NOW_MS,
+    });
+
+    expect(outcome.signed).toBe(true);
+    expect(device.activated).toEqual({ len: image.length, crc: proto.crc32(image) });
+    expect(trust.minVersion).toBe(NOW_S);
+    // The commit really was sent twice, and the second was refused.
+    const commits = device.received.filter((r) => r.key === proto.constants.keys.commit);
+    expect(commits).toHaveLength(2);
+    expect(commits[1].id).toBe(commits[0].id);
+  });
+
   it("creates a P-256 key, signs the commit, and the device accepts and starts it", async () => {
     const trust = new FakeTrust();
     const { port, device } = rig(trust);
