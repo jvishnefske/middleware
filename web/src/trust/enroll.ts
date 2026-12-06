@@ -26,7 +26,7 @@
 // CORS; `web/docs/browser-enrolment.md` has the evidence.
 
 import { type CsrSigner, buildCsr, dnsNameOk, nodeCnOk, toolCnOk } from "./csr";
-import { checkUrl } from "./oidc";
+import { checkUrl, trimTrailingSlashes } from "./oidc";
 
 /** The endpoint on the admin server. */
 export const PATH = "/api/enroll";
@@ -331,7 +331,7 @@ export async function enroll(
   } catch (e) {
     throw e instanceof EnrollError ? e : new EnrollError(message(e));
   }
-  const endpoint = `${req.url.replace(/\/+$/, "")}${PATH}`;
+  const endpoint = `${trimTrailingSlashes(req.url)}${PATH}`;
   let res: Response;
   try {
     res = await f(endpoint, {
