@@ -134,6 +134,12 @@ export interface FakeDeviceScript {
   drop?(req: ReceivedRequest, index: number): boolean;
   /** Return true to process a request but drop its response (loss on the way back). */
   dropResponse?(req: ReceivedRequest, index: number): boolean;
+  /** Return true to process a request and hold its response back until
+   * just before the next response goes out -- a reply that is *late*
+   * rather than lost. Unlike `delayFor` this needs no timer, so a test
+   * built on it cannot flake under load; it mirrors the Rust fake's
+   * `Script::late_reply` (`tools/mwctl/src/fake.rs`). */
+  lateReply?(req: ReceivedRequest, index: number): boolean;
   /** Return a status code to force an error answer instead of running the loader. */
   forceStatus?(req: ReceivedRequest): number | undefined;
   /** Delay before answering, ms. */
@@ -188,6 +194,10 @@ export class FakeDevice {
   private lastServes: string[] = [];
   /** Publications held while a request is being answered. */
   private holding: Uint8Array[] | null = null;
+  /** With `lateReply`: frames of the answer being held back, and the
+   * answer already held from an earlier request. */
+  private capturing: Uint8Array[] | null = null;
+  private held: Uint8Array[] = [];
   private closed = false;
 
   constructor(
@@ -204,6 +214,10 @@ export class FakeDevice {
 
   /** Writes raw bytes to the host (noise, log lines). */
   send(bytes: Uint8Array): Promise<void> {
+    if (this.capturing) {
+      this.capturing.push(bytes);
+      return Promise.resolve();
+    }
     return this.writer.write(bytes);
   }
 
@@ -264,7 +278,22 @@ export class FakeDevice {
     }
   }
 
+  /** Releases a held answer, then answers `req` -- holding this one back
+   * instead when `lateReply` says so (see that hook). */
   private async answer(req: ReceivedRequest, silent: boolean): Promise<void> {
+    const late = this.script.lateReply?.(req, this.index - 1) ?? false;
+    if (!late) for (const f of this.held.splice(0)) await this.send(f);
+    if (!late) return this.answerNow(req, silent);
+    this.capturing = [];
+    try {
+      await this.answerNow(req, silent);
+    } finally {
+      this.held.push(...(this.capturing ?? []));
+      this.capturing = null;
+    }
+  }
+
+  private async answerNow(req: ReceivedRequest, silent: boolean): Promise<void> {
     const delay = this.script.delayFor?.(req) ?? this.script.delayMs;
     if (delay) await new Promise((r) => setTimeout(r, delay));
     const forced = this.script.forceStatus?.(req);
@@ -389,6 +418,7 @@ export class FakeDevice {
    * directions end. */
   async close(): Promise<void> {
     this.closed = true;
+    for (const f of this.held.splice(0)) await this.send(f).catch(() => {});
     this.stopSession();
     await this.reader.cancel().catch(() => {});
     await this.writer.close().catch(() => {});
