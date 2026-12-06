@@ -273,12 +273,23 @@ impl Metrics {
     /// A session closed. Saturating: a gauge that wraps to
     /// 18 quintillion open sessions is worse than one that sticks at
     /// zero, and either way the bug is a missing `session_opened`.
+    /// A compare-exchange loop rather than `fetch_update`, which newer
+    /// toolchains deprecate in favour of a `try_update` this crate's
+    /// `rust-version` does not have. The loop is what either of them
+    /// compiles to and it is valid on both.
     pub fn session_closed(&self) {
-        let _ = self
-            .sessions_open
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                Some(n.saturating_sub(1))
-            });
+        let mut seen = self.sessions_open.load(Ordering::Relaxed);
+        while seen > 0 {
+            match self.sessions_open.compare_exchange_weak(
+                seen,
+                seen - 1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return,
+                Err(now) => seen = now,
+            }
+        }
     }
 
     /// Sessions open now.
