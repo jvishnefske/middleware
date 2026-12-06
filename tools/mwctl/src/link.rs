@@ -8,10 +8,24 @@
 //!
 //! * The first write is a lone `0x00`, so the device drops any partial
 //!   frame left on the line.
-//! * Each request attempt gets a fresh correlation id (1..=255, wrapping).
-//!   An attempt that sees no matching response within its timeout is resent
-//!   with a new id, up to `retries` more times; a late answer to an earlier
-//!   attempt is then stale and discarded. Error responses are never retried.
+//! * Each *request* gets one correlation id (1..=255, wrapping), and every
+//!   attempt at it carries that same id, as [`middleware::rpc::Call`] does
+//!   over ESP-NOW ([`crate::air`]). A request that sees no response within
+//!   its timeout is resent, up to `retries` more times; whichever attempt
+//!   is answered first settles the request, and a second answer to it is
+//!   stale and discarded. Error responses are never retried.
+//!
+//!   The id must not advance per attempt. A resend is for a request that
+//!   may never have arrived — but it may equally have arrived, been acted
+//!   on, and had only its *answer* delayed past the timeout. The device
+//!   then refuses the resend, because refusing it is right: a signed
+//!   `sys/loader/commit` is replay-protected by `min_version` and a
+//!   `sys/payload/bind` by the binding version, so the second copy is
+//!   `Denied`, and a second `commit` after the transfer completed is
+//!   `InvalidRequest` — which this tool reports as "CRC-32 mismatch",
+//!   diagnosing data corruption that did not happen. With one id per
+//!   request the delayed answer is recognised as the answer it is, and the
+//!   successful operation is reported as successful.
 //! * Publications that arrive meanwhile are queued as [`Event`]s for the
 //!   caller ([`Link::take_events`]).
 //!
@@ -376,8 +390,9 @@ impl<T: Transport> Link<T> {
         let attempts = 1 + self.timeouts.retries;
         let mut scratch = [0u8; MAX_RAW_FRAME];
         let mut wire = [0u8; MAX_WIRE_FRAME];
+        // One id for the request, not one per attempt (module docs).
+        let id = self.take_id();
         for _ in 0..attempts {
-            let id = self.take_id();
             let n = frame::encode(
                 &Frame::Request {
                     id,
@@ -400,7 +415,9 @@ impl<T: Transport> Link<T> {
                             status,
                         });
                     }
-                    // Stale: the answer to an earlier, timed-out attempt.
+                    // Stale: an answer to an earlier request, or a second
+                    // answer to this one (a resend the device refused after
+                    // the first copy was acted on).
                     Incoming::Response { .. } | Incoming::Request => {}
                     Incoming::Publish { key, payload } => {
                         self.events.push(Event::Publish { key, payload });

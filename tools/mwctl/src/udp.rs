@@ -1,11 +1,15 @@
 //! [`UdpLink`]: the protocol over UDP, one raw serial frame per datagram
 //! ([`middleware::udp`], port [`middleware::udp::PORT`]).
 //!
-//! The request rules are [`crate::link::Link`]'s: each attempt gets a
-//! fresh correlation id (1..=255, wrapping), waits
-//! [`Timeouts::for_key`](crate::link::Timeouts::for_key) and is resent with
-//! a new id up to `retries` more times; a late answer to an earlier attempt
-//! is stale and discarded, and error responses are never retried.
+//! The request rules are [`crate::link::Link`]'s: each request gets one
+//! correlation id (1..=255, wrapping) which every attempt at it carries,
+//! waits [`Timeouts::for_key`](crate::link::Timeouts::for_key) and is
+//! resent up to `retries` more times; whichever attempt is answered first
+//! settles the request, a second answer to it is stale and discarded, and
+//! error responses are never retried. Why one id per request rather than
+//! per attempt is in [`crate::link`]'s own docs: a resend whose first copy
+//! was acted on is refused by the device, correctly, and a fresh id would
+//! make the host report that refusal instead of the success.
 //! Publications that arrive meanwhile are queued as [`Event`]s. A datagram
 //! that does not decode is reported as [`Event::Noise`].
 //!
@@ -157,8 +161,9 @@ impl<D: Datagram> Endpoint for UdpLink<D> {
         let timeout = self.timeouts.for_key(key);
         let attempts = 1 + self.timeouts.retries;
         let mut out = [0u8; MAX_DATAGRAM];
+        // One id for the request, not one per attempt (module docs).
+        let id = self.take_id();
         for _ in 0..attempts {
-            let id = self.take_id();
             let n = udp::encode(
                 &Frame::Request {
                     id,
@@ -345,5 +350,28 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    /// A reply that is merely late, not lost: the commit (request #4) is
+    /// delivered and acted on, and only its answer misses the deadline. The
+    /// resend carries the request's own id, so the late answer settles it
+    /// and the upload is reported as the success it was. With an id per
+    /// attempt the resent commit met an `Idle` loader and the host reported
+    /// `InvalidRequest` -- "CRC-32 mismatch" -- for an installed image.
+    /// Same defect and same fix as [`crate::link::Link::request`]'s.
+    #[test]
+    fn cl1_a_late_reply_settles_its_request_rather_than_failing_it() {
+        let fake = FakeDevice::new("ecp5", "0.1.0", 4096, true).with_script(Script {
+            late_reply: vec![4],
+            ..Script::default()
+        });
+        let (addr, back) = serve(fake);
+        let mut d = client(addr);
+        let img: Vec<u8> = (0..700u32).map(|i| (i * 11) as u8).collect();
+        d.upload(&img, UploadOptions::default(), |_| {}).unwrap();
+        hang_up(&d);
+        let fake = back.recv().unwrap();
+        assert_eq!(fake.installed(), Some(img.as_slice()));
+        assert_eq!(fake.requests(), 5, "the commit was resent once");
     }
 }
