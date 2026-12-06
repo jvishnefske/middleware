@@ -6893,6 +6893,115 @@ router-config` renders.
 Not in scope now: `zenoh_lite` over WebSocket (WS4), pulls from the
 browser, and self-update of the Linux host's own OS.
 
+### The browser's endpoint onto the mesh (`wsgw/`, WG…)
+
+A page cannot be a mesh peer: no sockets to give a zenoh client, no way to
+present a client certificate from a non-extractable `CryptoKey`, and a
+reverse proxy in front of the router would replace a default-deny ACL with
+whatever the proxy decides. `mw-wsgw` terminates the browser's connection
+and speaks the mesh on its own behalf, as a zenoh **client** holding a
+normal `tool-<name>` identity. The rejected alternatives are recorded in
+aluda's `docs/fleet-rung.md` §10.1–10.3; what it is, how it is configured
+and what a deployment must add is `docs/wsgw.md`.
+
+The property the design exists for: **it never signs anything**. The commit
+and binding signatures are made in the page by a key the page cannot read
+and pass through opaque — the endpoint parses a frame only far enough to
+read a key and a correlation id. A compromised endpoint can deny service,
+read telemetry and lie to the operator; it cannot change what a node runs.
+
+- [x] WG1 Four key families are refused by classification and not by
+  omission from a list — `sys/trust/**`, `sys/fw/**`, `sys/os/**`,
+  `sys/cert/**` — so no configuration can open claiming, which needs
+  physical presence. The last two also *cannot* cross this protocol: a root
+  chunk is 64 KiB against a 1024-byte `MAX_RAW_FRAME` —
+  `policy::tests::trust_fw_os_and_cert_families_are_never_forwarded`.
+- [x] WG2 Every frame kind a page can send has its own decision — request,
+  subscribe, publish — so none reaches the mesh gated only by the router.
+  A page may publish exactly where it may read, and nothing under `sys/` at
+  all — `policy::tests::a_page_may_publish_exactly_where_it_may_read_and_never_under_sys`,
+  `policy::tests::a_key_not_on_the_list_is_refused_as_unlisted_not_as_never`.
+- [x] WG3 Telemetry prefixes are matched **segment-wise**, as
+  `key::Filter::Prefix` and the declared subscription both mean, so
+  `app/robot` does not admit `app/robotics/x`; and the list is empty by
+  default, because the router's ACL must grant the same expressions and a
+  default wider than the ACL would be the one thing this allowlist must not
+  be —
+  `policy::tests::telemetry_is_subscribable_only_where_it_was_named_and_only_under_app`,
+  `policy::tests::the_default_list_is_the_deploy_keys_and_the_read_keys_with_no_telemetry`.
+- [x] WG4 A bearer token is checked in a fixed order with a distinct
+  decision and HTTP status for each of eight refusals, and a provider that
+  cannot be reached is `502` rather than a refusal of the user —
+  `auth::tests::every_one_of_the_eight_refusals_has_its_own_decision_and_status`,
+  `auth::tests::the_checks_run_in_the_brief_s_order`.
+- [x] WG5 An `aud` claim is accepted as one string or an array of them
+  (a realm emits both shapes), either `client_id` or `azp` names the
+  client, and a missing member fails closed —
+  `auth::tests::an_audience_is_one_string_or_an_array_of_them`,
+  `auth::tests::either_client_id_or_azp_names_the_client`,
+  `auth::tests::a_missing_member_fails_closed`.
+- [x] WG6 No token, no part of one and no client secret can be printed:
+  the secret is a wrapper with no `Debug` that reveals it, and a refusal
+  never quotes what the page sent —
+  `auth::tests::nothing_here_can_print_a_token_or_a_client_secret`,
+  `proto::tests::no_refusal_quotes_what_the_page_sent`.
+- [x] WG7 A browser cannot set a header on a WebSocket handshake, so the
+  bearer is checked on a `POST` and buys a ticket: 32 bytes from the OS
+  CSPRNG, single use, 30 seconds, bound to the node and to the token's
+  expiry, with a per-subject quota so one caller's flood cannot spend
+  anyone else's — `ticket::tests::redeeming_consumes_the_ticket_so_a_replay_finds_nothing`,
+  `a_ticket_cannot_be_pointed_at_a_different_node`,
+  `a_ticket_expires_at_its_ttl_and_not_before`,
+  `one_subject_cannot_spend_everyone_elses_quota`,
+  `a_session_deadline_is_clamped_rather_than_trusted`.
+- [x] WG8 The session is opened by a versioned envelope, and the version is
+  checked before the message and the message before the node, so a client
+  from the future is told its version is unsupported rather than that its
+  message is malformed —
+  `proto::tests::the_version_is_checked_before_the_message_and_the_message_before_the_node`,
+  `proto::tests::the_handshake_is_the_two_lines_the_brief_shows`.
+- [x] WG9 The socket carries the product's own frame protocol, so the page
+  reuses `web/src/device/client.ts` and `upload.ts` unchanged and there is
+  exactly one implementation of the upload sequence. A maximal
+  `sys/loader/chunk` is always one message; an over-long or undecodable run
+  is counted and skipped **without desynchronising the stream** —
+  `frames::tests::a_maximal_loader_chunk_is_always_one_frame`,
+  `frames::tests::an_over_long_run_is_counted_and_skipped_and_the_next_frame_still_decodes`,
+  `frames::tests::a_request_is_cut_out_of_a_stream_split_at_every_boundary`.
+- [x] WG10 Every bound has a name and a number, and each takes an injected
+  time so no test needs a timer: message size, frame size, requests in
+  flight, request rate and burst, outbound queue, idle, session, handshake —
+  `limits::tests::the_limits_are_the_numbers_the_brief_names`,
+  `the_bucket_refills_at_the_documented_rate_and_no_faster`,
+  `a_burst_is_exactly_the_documented_size_and_then_nothing`,
+  `the_idle_clock_expires_at_the_boundary_and_not_before`,
+  `in_flight_refuses_at_the_max_and_recovers_on_release`.
+- [x] WG11 The endpoint does not retry. A query that times out is reported
+  to the page, which holds one correlation id across its own attempts and
+  decides for itself — because a resent `sys/loader/commit` is a replay the
+  node refuses, and reporting that refusal would turn a succeeded deploy
+  into a reported failure (the defect fixed in "A resend reuses its
+  request's correlation id"). Stated where the decision lives,
+  `mesh`'s module docs; there is no retry to test for.
+- [x] WG12 Both gates are silent — the router's ACL and the node's
+  `keys_served` — so the endpoint probes its node once at startup and
+  reports per key whether it answered, and logs the subscription
+  expressions it declared rather than one wider one that would look fine
+  and deliver nothing. Measured: 220 samples in 30 s on a granted
+  expression, 0 on a wider one, same publisher, same window —
+  `mesh::tests::the_response_buffer_holds_the_largest_frame_the_protocol_carries`
+  and the integration test.
+
+Measured on loopback through a real `zenohd` 1.10.1 and a real
+`mw-posix-node`, **release builds both ends**, 10 ms between requests:
+round trip through the endpoint mean 1.014 ms, p95 1.847, p99 2.304, max
+3.261; the same query with no WebSocket hop 1.024 mean; the hop alone
+0.366; one-way telemetry 1.065. Debug builds read four times worse and it
+is codegen, not the transport. No rung is claimed from those numbers: a
+closed loop against the goldens has not been run through the endpoint, and
+`docs/wsgw.md` §7 says so.
+
+
 ### Linux A/B root (OS, `os_ab`, `sys/os/*`)
 
 The KD240 (Kria, `linux-aarch64`) runs NixOS from an A/B card (the lathe

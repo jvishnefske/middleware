@@ -404,6 +404,42 @@ prints two paths; give one to `MW_POSIX_NODE_LOCAL_SERIAL` and the other to
 to. This mode is documented, not covered by the tests, which run the
 node, the gateway and Zenoh in one process on loopback.
 
+## A browser onto the mesh (`mw-wsgw`)
+
+A page cannot be a mesh peer: there are no sockets to give a zenoh client,
+a non-extractable `CryptoKey` cannot be handed to the browser's own TLS
+stack, and a reverse proxy in front of the router would replace a
+default-deny ACL with whatever the proxy decides. `mw-wsgw` (`wsgw/`)
+terminates the browser's WebSocket instead and speaks the mesh on its own
+behalf, as a zenoh **client** holding a normal `tool-<name>` identity.
+
+**It never signs anything.** The page signs with a key it cannot itself
+read and the node verifies against the key *it* pinned, so a compromised
+endpoint can deny service, read telemetry and lie to the operator but
+cannot change what a node runs. `sys/trust/**` is refused by
+classification, not by being left off a list: claiming a node needs
+physical presence.
+
+The socket carries the product's own serial frame protocol as binary
+messages, so the page reuses `web/src/device/client.ts` and
+`web/src/device/upload.ts` unchanged behind the `PortLike` adapter in
+`web/src/mesh/wsgw.ts` — one implementation of the upload sequence, not
+two. A browser cannot set a header on a WebSocket handshake, so the bearer
+token is checked on a `POST /api/session` and buys a single-use 30-second
+ticket bound to the node; the token never appears in a URL.
+
+Configuration, the eight token checks, every bound, the measured
+latencies, the two silent gates a key has to pass, and the list of what a
+deployment must add — a `tool-` identity, a router entry, an audience
+mapper, a browser sign-in, an ingress — are all in `docs/wsgw.md`.
+`nixosModules.wsgw` is the service and `packages.image-mw-wsgw` the image.
+
+Measured on loopback through a real `zenohd` 1.10.1 and a real
+`mw-posix-node`, release builds both ends: a round trip through the
+endpoint is 1.014 ms mean and 2.304 ms at p99, and the WebSocket hop's own
+share of that is 0.366 ms. No control rung is claimed from those numbers —
+`docs/wsgw.md` says what was and was not measured.
+
 ## Ops with `mw`
 
 `tools/mw` (run it as `cargo run -p mw -- <command>`; `--help` lists the

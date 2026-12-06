@@ -25,4 +25,7 @@
   mw-updates = { package = "mw-updates"; dir = "updates"; bin = "mw-updates"; };
   mw-updater = { package = "mw-updates"; dir = "updates"; bin = "mw-updater"; };
   mw-release = { package = "mw-updates"; dir = "updates"; bin = "mw-release"; };
+  # The browser's way onto the mesh (design.md M9): a WebSocket endpoint
+  # beside its zenohd, reached through an ingress that terminates TLS.
+  mw-wsgw = { package = "mw-wsgw"; dir = "wsgw"; bin = "mw-wsgw"; };
 }

@@ -233,7 +233,15 @@ describe("the simulation panel", () => {
     expect(slow.status()).toMatch(/^Simulating: /);
     slow.panel.stop();
     await slow.settled();
-    expect(slow.status()).toMatch(/^Stopped\. Simulated 0\.0 s in 0\.\d\d s/);
+    // The property is that stopping ends a 60 s run early and reports
+    // what it has -- not the exact digits, which are a function of how
+    // much wall clock passed during that 30 ms sleep. Pinning `0.0 s`
+    // made this fail on a loaded machine (observed: 80 ms elapsed, so
+    // `0.1 s` simulated) for a panel that was behaving correctly.
+    const stopped = slow.status();
+    expect(stopped).toMatch(/^Stopped\. Simulated \d+\.\d s in \d+\.\d\d s/);
+    const simulated = Number(/Simulated (\d+\.\d) s/.exec(stopped)?.[1]);
+    expect(simulated).toBeLessThan(1);
     expect(slow.panel.el.querySelector("svg.sil-plot")).not.toBeNull();
   });
 });
