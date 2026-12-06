@@ -5,6 +5,7 @@ uses, nothing more, and it is not for production.
 
   GET  /realms/demo/.well-known/openid-configuration   discovery
   POST /realms/demo/protocol/openid-connect/auth/device  RFC 8628 device authorization
+                                                       (scope offline_access: a long session)
   GET  /realms/demo/device                             where the user types the code
   POST /realms/demo/device                             user_code + username + password
   POST /realms/demo/protocol/openid-connect/token      device_code and refresh_token grants
@@ -40,6 +41,14 @@ USERS = {  # email -> password
 PUBLIC_CLIENTS = {"mwctl"}  # device login, no secret
 RESOURCE_SERVERS = {"admin-api": "admin-secret"}  # may introspect
 SCOPE = "openid email"
+# `mwctl auth login` asks for this as well unless --short, and Keycloak answers
+# with a refresh token that outlives the browser session. The stand-in honours
+# it so the demo exercises the sign-in mwctl actually makes: granted when
+# asked for, and reported in `refresh_expires_in` the way the real provider
+# reports it.
+OFFLINE_SCOPE = "offline_access"
+OFFLINE_TTL = 2_592_000  # 30 days, the cap the deployed realm sets
+SHORT_REFRESH_TTL = 1800  # 30 minutes, a browser-length session
 DEVICE_TTL = 300
 INTERVAL = 1
 
@@ -52,17 +61,24 @@ class State:
         self.access: dict[str, dict] = {}
         self.refresh: dict[str, dict] = {}
 
-    def issue(self, email: str, client: str) -> dict:
+    def issue(self, email: str, client: str, offline: bool = False) -> dict:
         now = time.time()
         access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        refresh_ttl = OFFLINE_TTL if offline else SHORT_REFRESH_TTL
         self.access[access] = {"email": email, "client_id": client, "exp": now + self.access_ttl}
-        self.refresh[refresh] = {"email": email, "client_id": client, "exp": now + 3600}
+        self.refresh[refresh] = {
+            "email": email,
+            "client_id": client,
+            "exp": now + refresh_ttl,
+            "offline": offline,
+        }
         return {
             "access_token": access,
             "refresh_token": refresh,
             "token_type": "Bearer",
             "expires_in": self.access_ttl,
-            "scope": SCOPE,
+            "refresh_expires_in": refresh_ttl,
+            "scope": f"{SCOPE} {OFFLINE_SCOPE}" if offline else SCOPE,
         }
 
 
@@ -134,7 +150,7 @@ class Handler(BaseHTTPRequestHandler):
                         "urn:ietf:params:oauth:grant-type:device_code",
                         "refresh_token",
                     ],
-                    "scopes_supported": SCOPE.split(),
+                    "scopes_supported": [*SCOPE.split(), OFFLINE_SCOPE],
                 },
             )
         if url.path == REALM + "/device":
@@ -168,6 +184,14 @@ class Handler(BaseHTTPRequestHandler):
         client = f.get("client_id", "")
         if client not in PUBLIC_CLIENTS:
             return self.send_json(400, {"error": "invalid_client"})
+        # An unknown scope is refused rather than ignored: that is what
+        # Keycloak does, and a stand-in that shrugged would hide a client
+        # asking for something the realm never granted.
+        asked = f.get("scope", "").split()
+        unknown = [s for s in asked if s not in {*SCOPE.split(), OFFLINE_SCOPE}]
+        if unknown:
+            return self.send_json(400, {"error": "invalid_scope"})
+        offline = OFFLINE_SCOPE in asked
         device = secrets.token_urlsafe(32)
         user = "-".join(secrets.token_hex(2).upper() for _ in range(2))
         with STATE.lock:
@@ -177,9 +201,11 @@ class Handler(BaseHTTPRequestHandler):
                 "exp": time.time() + DEVICE_TTL,
                 "user": None,
                 "denied": False,
+                "offline": offline,
             }
         base = ISSUER + "/device"
-        log(f"device login started for client {client}, code {user}")
+        kind = "offline" if offline else "short"
+        log(f"device login started for client {client}, code {user}, {kind} session")
         self.send_json(
             200,
             {
@@ -230,15 +256,19 @@ class Handler(BaseHTTPRequestHandler):
                 if rec["user"] is None:
                     return self.send_json(400, {"error": "authorization_pending"})
                 STATE.devices.pop(f["device_code"], None)
-                tokens = STATE.issue(rec["user"], client)
+                tokens = STATE.issue(rec["user"], client, rec["offline"])
                 log(f"tokens issued to {rec['user']}")
                 return self.send_json(200, tokens)
             if grant == "refresh_token":
                 rec = STATE.refresh.get(f.get("refresh_token", ""))
                 if rec is None or rec["exp"] < now or rec["client_id"] != client:
                     return self.send_json(400, {"error": "invalid_grant"})
-                tokens = STATE.issue(rec["email"], client)
-                tokens.pop("refresh_token")  # the same refresh token stays valid
+                tokens = STATE.issue(rec["email"], client, rec["offline"])
+                # The same refresh token stays valid, so neither it nor the
+                # expiry it was issued with is restated: a maximum lifespan
+                # runs from the sign-in, not from the last refresh.
+                tokens.pop("refresh_token")
+                tokens.pop("refresh_expires_in")
                 log(f"access token refreshed for {rec['email']}")
                 return self.send_json(200, tokens)
         self.send_json(400, {"error": "unsupported_grant_type"})

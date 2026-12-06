@@ -60,7 +60,7 @@ USAGE:
     mwctl key new --pkcs11 <LABEL> | key pub --pkcs11 <LABEL> | key init-token <TOKEN>
     mwctl key new --p256 <KEYFILE> | key pub --p256 <KEYFILE>   (a mesh identity key)
     mwctl key csr <KEYFILE> | --pkcs11 <LABEL> --cn <CN> [--dns <NAME>]... [--out <FILE>]
-    mwctl auth login [--offline] | auth token | auth logout | auth status   (sign-in, below)
+    mwctl auth login [--short] | auth token | auth logout | auth status   (sign-in, below)
     mwctl enroll --profile node|tool|router --cn <CN> <KEY> [--dns <NAME>]... --out-dir <DIR>
                                                     (a mesh certificate, see below)
 
@@ -229,14 +229,19 @@ COMMANDS:
                                built with --features auth) as client MW_AUTH_CLIENT_ID
                                [default mwctl]: prints a URL and a code to approve in any
                                browser. Tokens are kept in MW_AUTH_STORE [default
-                               ~/.config/mwctl/auth.json, mode 0600]. Needs no --port
-    auth login --offline       Ask for an OFFLINE session instead: the sign-in keeps
-                               working after the browser session that approved it has
-                               gone, so a machine driven over SSH does not need the
-                               operator again every half hour. The provider sets the
-                               limit (30 days, idle or not, on this realm) and
-                               auth status prints the date. Without the flag the
-                               sign-in is the short one, as before
+                               ~/.config/mwctl/auth.json, mode 0600]. Needs no --port.
+                               The sign-in is an OFFLINE session: it keeps working after
+                               the browser session that approved it has gone, so a
+                               machine driven over SSH does not need the operator again
+                               every half hour. The provider sets the limit (30 days,
+                               idle or not, on this realm) and auth status prints the
+                               date. --offline is still accepted and means this, the
+                               default
+    auth login --short         Ask for a SHORT session instead: the sign-in dies with the
+                               browser session that approved it (30 minutes idle on this
+                               realm), which is what plain login used to be. For a
+                               machine that should not keep a weeks-long credential on
+                               disk
     auth token                 Print a valid access token (renewed first when it is about
                                to expire), for a service that takes a bearer token
     auth logout | auth status  Forget (and revoke) the sign-in | say whether one is held
@@ -883,9 +888,11 @@ fn parse_wire_or_probe(word: &str, args: Vec<String>) -> Result<Parsed, String> 
 pub enum AuthCmd {
     /// Sign in with the device login.
     Login {
-        /// `--offline`: ask for an offline session, whose refresh token keeps
-        /// working after the browser session that approved it has gone. How
-        /// long it lasts is the provider's to say (30 days on this realm).
+        /// Ask for an offline session, whose refresh token keeps working
+        /// after the browser session that approved it has gone. True unless
+        /// `--short` was given: the decision is made here, so what the
+        /// default is can be read off a test. How long either kind lasts is
+        /// the provider's to say.
         offline: bool,
     },
     /// Print a valid access token.
@@ -1061,8 +1068,11 @@ fn parse_enroll(rest: &[String]) -> Result<Parsed, String> {
     }))
 }
 
-/// `auth <SUB>`: one subcommand, and `--offline` on `login` alone. The
-/// provider comes from the environment, so no flag names it.
+/// `auth <SUB>`: one subcommand, and `--short` on `login` alone. The
+/// provider comes from the environment, so no flag names it. `--offline`,
+/// which used to be how an offline session was asked for, is accepted and
+/// does nothing, because that is now what a plain `login` gets -- scripts
+/// that name it keep working and keep meaning what they meant.
 fn parse_auth(rest: &[String]) -> Result<Parsed, String> {
     let (sub, flags) = match rest {
         [s, flags @ ..] => (s.as_str(), flags),
@@ -1076,18 +1086,28 @@ fn parse_auth(rest: &[String]) -> Result<Parsed, String> {
     };
     Ok(Parsed::Auth(match sub {
         "login" => {
+            let mut short = false;
             let mut offline = false;
             for f in flags {
                 match f.as_str() {
+                    "--short" => short = true,
                     "--offline" => offline = true,
                     other => {
                         return Err(format!(
-                            "unexpected argument '{other}' (auth login takes only --offline)"
+                            "unexpected argument '{other}' (auth login takes only --short)"
                         ));
                     }
                 }
             }
-            AuthCmd::Login { offline }
+            // Together they ask for opposite sessions, and guessing which one
+            // is meant would hand out a credential nobody chose.
+            if short && offline {
+                return Err(
+                    "--short and --offline ask for opposite sessions: --offline is now the default, so give --short alone for the browser-length one"
+                        .into(),
+                );
+            }
+            AuthCmd::Login { offline: !short }
         }
         "token" => no_flags(AuthCmd::Token)?,
         "logout" => no_flags(AuthCmd::Logout)?,
@@ -1914,14 +1934,26 @@ mod tests {
     }
 
     #[test]
-    fn auth_takes_one_subcommand_and_offline_on_login_alone() {
+    fn auth_takes_one_subcommand_and_short_on_login_alone() {
+        // THE DEFAULT: a plain login asks for an offline session.
         assert_eq!(
             p("auth login"),
+            Ok(Parsed::Auth(AuthCmd::Login { offline: true }))
+        );
+        assert_eq!(
+            p("auth login --short"),
             Ok(Parsed::Auth(AuthCmd::Login { offline: false }))
         );
+        // --offline is the old name for what a plain login now does: taken,
+        // and the same command as one without it.
         assert_eq!(
             p("auth login --offline"),
             Ok(Parsed::Auth(AuthCmd::Login { offline: true }))
+        );
+        assert!(
+            p("auth login --short --offline")
+                .unwrap_err()
+                .contains("opposite sessions")
         );
         assert_eq!(p("auth token"), Ok(Parsed::Auth(AuthCmd::Token)));
         assert_eq!(p("auth logout"), Ok(Parsed::Auth(AuthCmd::Logout)));
@@ -1935,14 +1967,23 @@ mod tests {
         assert!(
             p("auth login --port /dev/x")
                 .unwrap_err()
-                .contains("only --offline")
+                .contains("only --short")
         );
-        // --offline is a sign-in's choice, so it belongs to nothing else.
-        for c in ["auth token --offline", "auth status --offline"] {
+        // The session's length is a sign-in's choice, so neither flag
+        // belongs to anything else.
+        for c in [
+            "auth token --short",
+            "auth status --short",
+            "auth token --offline",
+            "auth status --offline",
+        ] {
             assert!(p(c).unwrap_err().contains("takes no flags"), "{c}");
         }
-        assert!(HELP.contains("auth login [--offline]"));
-        assert!(HELP.contains("auth login --offline"));
+        assert!(HELP.contains("auth login [--short]"));
+        assert!(HELP.contains("auth login --short"));
+        // The help says which one a plain login is, and that the old flag
+        // still names it.
+        assert!(HELP.contains("--offline is still accepted"));
     }
 
     #[test]

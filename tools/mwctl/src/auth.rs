@@ -15,16 +15,19 @@
 //! `logout` forgets the sign-in and revokes the refresh token where the
 //! provider offers revocation.
 //!
-//! `login --offline` asks for one scope more, [`OFFLINE_SCOPE`], which on
-//! Keycloak means an OFFLINE session: a refresh token that keeps working
-//! after the browser session the login was approved in has gone, so a
-//! machine driven over SSH does not need the operator and their phone every
-//! half hour. How long it lasts is the provider's to say and not mwctl's --
-//! on this realm it is 30 days, idle or not -- and mwctl only records and
-//! reports the expiry the provider names in `refresh_expires_in`. The plain
-//! `login` is unchanged and still gets the short session, because an offline
-//! token is a bearer credential on disk for weeks and that is a thing to ask
-//! for on purpose. `logout` revokes it at the provider BEFORE it forgets it
+//! `login` asks for one scope beyond the ones the services need,
+//! [`OFFLINE_SCOPE`], which on Keycloak means an OFFLINE session: a refresh
+//! token that keeps working after the browser session the login was approved
+//! in has gone, so a machine driven over SSH does not need the operator and
+//! their phone every half hour. How long it lasts is the provider's to say
+//! and not mwctl's -- on this realm it is 30 days, idle or not -- and mwctl
+//! only records and reports the expiry the provider names in
+//! `refresh_expires_in`. That is the default because the sign-in exists to
+//! be used unattended, and a half-hour one asks the operator for their
+//! passkey in the middle of the work it was meant to authorise.
+//! `login --short` asks for the browser-session-length one instead, for a
+//! machine that should not hold a weeks-long bearer credential on disk.
+//! `logout` revokes the session at the provider BEFORE it forgets it
 //! locally: an offline session outlives the store, and the stored refresh
 //! token is the only thing that can end it.
 //!
@@ -53,10 +56,10 @@ pub const ENV_STORE: &str = "MW_AUTH_STORE";
 pub const DEFAULT_CLIENT_ID: &str = "mwctl";
 /// The scopes asked for: the services check the email.
 pub const SCOPE: &str = "openid email";
-/// The scope `login --offline` asks for as well: an offline session, whose
-/// refresh token outlives the browser session that approved the login. The
-/// provider has to offer it to the client -- on this realm it is an
-/// *optional* client scope of `mwctl`, so asking is what grants it.
+/// The scope `login` asks for as well, unless `--short`: an offline
+/// session, whose refresh token outlives the browser session that approved
+/// the login. The provider has to offer it to the client -- on this realm it
+/// is an *optional* client scope of `mwctl`, so asking is what grants it.
 pub const OFFLINE_SCOPE: &str = "offline_access";
 /// An access token this close to expiry (seconds) is refreshed before use.
 pub const EARLY: u64 = 30;
@@ -659,9 +662,9 @@ pub fn discover(c: &reqwest::blocking::Client, cfg: &Config) -> Result<Endpoints
 }
 
 /// The device login: `show` is given the line telling the operator where to
-/// approve. With `offline`, asks for [`OFFLINE_SCOPE`] as well, so the
-/// refresh token outlives the session that approved it. Saves and returns
-/// the tokens.
+/// approve. With `offline` -- what `mwctl auth login` passes unless
+/// `--short` -- asks for [`OFFLINE_SCOPE`] as well, so the refresh token
+/// outlives the session that approved it. Saves and returns the tokens.
 pub fn login(cfg: &Config, offline: bool, show: &mut dyn FnMut(&str)) -> Result<Tokens, String> {
     let c = client()?;
     let ep = discover(&c, cfg)?;
@@ -1217,7 +1220,7 @@ mod tests {
     }
 
     #[test]
-    fn login_token_refresh_and_logout_against_a_provider() {
+    fn a_short_login_token_refresh_and_logout_against_a_provider() {
         let p = FakeProvider::start();
         let dir = tmp("flow");
         let cfg = p.cfg(&dir);
@@ -1235,7 +1238,7 @@ mod tests {
         assert_eq!(asked.len(), 1);
         assert!(
             asked[0].contains("scope=openid+email") && !asked[0].contains("offline_access"),
-            "a plain login asks for no offline scope: {:?}",
+            "a short login (auth login --short) asks for no offline scope: {:?}",
             asked[0]
         );
         let polls = p.seen.lock().unwrap().clone();
@@ -1267,7 +1270,7 @@ mod tests {
         );
         let s = status(&cfg).unwrap();
         assert!(s.contains("expires in") && s.contains(", renewable"), "{s}");
-        assert!(!s.contains("offline"), "a plain sign-in is not one: {s}");
+        assert!(!s.contains("offline"), "a short sign-in is not one: {s}");
 
         let out = logout(&cfg).unwrap();
         assert!(out.contains("the refresh token is revoked"), "{out}");
@@ -1285,7 +1288,7 @@ mod tests {
     }
 
     #[test]
-    fn an_offline_login_asks_for_the_scope_keeps_it_and_revokes_it() {
+    fn the_default_login_asks_for_the_offline_scope_keeps_it_and_revokes_it() {
         let p = FakeProvider::start();
         let dir = tmp("offline-flow");
         let cfg = p.cfg(&dir);
@@ -1296,7 +1299,7 @@ mod tests {
         assert_eq!(asked.len(), 1);
         assert!(
             asked[0].contains("scope=openid+email+offline_access"),
-            "--offline adds the one scope to the ones a plain login asks for: {:?}",
+            "a plain login adds the offline scope to the ones the services need: {:?}",
             asked[0]
         );
         // The provider named a 30-day refresh expiry; status prints the date.
