@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import {
   BackupError,
   PBKDF2_MIN_ITERATIONS,
+  compressP256,
   decompressP256,
   createBackup,
   createSigningKey,
@@ -22,6 +23,7 @@ import {
 } from "../src/trust/crypto";
 import { KeyStorageError, indexedDbStorage, memoryStorage, storedKey } from "../src/trust/keyStore";
 import {
+  P256_KEY_LEN,
   TrustFormatError,
   canClaim,
   chooseVersion,
@@ -224,6 +226,25 @@ describe("P-256 pinned keys (hardware tokens)", () => {
     expect(decompressP256(fromHex(vector.public_key))).toBeNull();
   });
 
+  it("compresses a point back to the pinned key, and refuses what is not a point", () => {
+    expect(P256_KEY_LEN).toBe(33);
+    const point = decompressP256(pk)!;
+    expect(compressP256(point)).toEqual(pk);
+    expect(toHex(compressP256(point)!)).toBe(p256.public_key);
+    // Only the prefix carries y, so the other root compresses to the other
+    // prefix over the same x.
+    const flipped = pk.slice();
+    flipped[0] = flipped[0] === 2 ? 3 : 2;
+    expect(compressP256(decompressP256(flipped)!)).toEqual(flipped);
+    // Neither an uncompressed point nor a compressed one is a point here.
+    expect(compressP256(point.subarray(0, 64))).toBeNull();
+    expect(compressP256(new Uint8Array(66))).toBeNull();
+    expect(compressP256(pk)).toBeNull();
+    const badPrefix = point.slice();
+    badPrefix[0] = 2;
+    expect(compressP256(badPrefix)).toBeNull();
+  });
+
   it("a device pinned to a P-256 key refuses browser uploads (different key)", () => {
     const info = parseTrustInfo(Uint8Array.from([1, 0, 0, 0, 0, ...pk]));
     expect(relateKeys(info, fromHex(vector.public_key))).toBe("different");
@@ -249,6 +270,24 @@ describe("signing key backup", () => {
     // The restored key signs for the same identity.
     const s = await signImage(restored.privateKey, vectorImage, 42);
     expect(await verifySignature(created.publicKey, s.message, s.signature)).toBe(true);
+  });
+
+  it("restores an Ed25519 file written before P-256 was a choice", async () => {
+    // A fixture, not a freshly made file: `algorithm` became a union when
+    // P-256 joined, and a key someone backed up before that must still come
+    // back — and come back as the same identity, byte for byte.
+    const file = parseBackupText(readFileSync(new URL("./fixtures/backup-ed25519-v1.json", import.meta.url), "utf8"));
+    expect(file).toMatchObject({ format: "middleware-signing-key", version: 1, algorithm: "Ed25519" });
+    expect(file.public_key).toBe(vector.public_key);
+    expect(file.kdf.iterations).toBe(PBKDF2_MIN_ITERATIONS);
+    const restored = await restoreBackup(file, PASS);
+    expect(restored.privateKey.extractable).toBe(false);
+    expect(toHex(restored.publicKey)).toBe(vector.public_key);
+    expect(file.fingerprint).toBe(await fingerprint(restored.publicKey));
+    // Ed25519 is deterministic, so the golden signature is the proof.
+    const signed = await signImage(restored.privateKey, vectorImage, vector.version);
+    expect(toHex(signed.signature)).toBe(vector.signature);
+    expect(toHex(signed.body)).toBe(vector.commit_body);
   });
 
   it("rejects the wrong passphrase and a tampered file", async () => {

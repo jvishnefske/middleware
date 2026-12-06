@@ -11,8 +11,9 @@
 // writing it again, and the CRC-32 check at commit covers the stored bytes.
 //
 // Signing (U13): with `signing` set, the commit body is
-// `[version u32 LE][Ed25519 signature 64]` over the trust message built from
-// the image (see `trust/wire.ts`). `trustedUpload` first reads
+// `[version u32 LE][signature 64]` over the trust message built from the
+// image, signed with the key's own algorithm — Ed25519 or ECDSA P-256 (see
+// `trust/wire.ts` and `trust/crypto.ts`). `trustedUpload` first reads
 // `sys/trust/info` and decides: sign when the device pins this browser's
 // key, upload unsigned when it is unclaimed or its firmware predates trust
 // (after asking `confirmUnsigned`), and refuse before sending anything when
