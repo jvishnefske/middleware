@@ -139,7 +139,7 @@ describe("oidc: the device grant from a page", () => {
   it("discovers the endpoints the document names", async () => {
     const { f, seen } = fakeIdp({ [DISCOVERY]: [{ body: doc({ revocation_endpoint: `${ISSUER}/revoke` }) }] });
     expect(await discover({ issuer: ISSUER }, f)).toEqual({ device: DEVICE, token: TOKEN });
-    expect(seen.length).toBe(1);
+    expect(seen).toHaveLength(1);
     expect(seen[0].url).toBe(DISCOVERY);
     expect(seen[0].method).toBe("GET");
     expect(seen[0].headers.get("Accept")).toBe("application/json");
@@ -302,7 +302,7 @@ describe("oidc: the device grant from a page", () => {
     expect(got.accessToken).toBe("AT");
     expect(got.expiresAt).toBe(c.start + 15_000 + 300_000);
     expect(c.sleeps, "one interval between polls").toEqual([5000, 5000, 5000]);
-    expect(seen.length).toBe(3);
+    expect(seen).toHaveLength(3);
     expect(seen[0].body).toBe(
       "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code=DEV-CODE&client_id=mwctl",
     );

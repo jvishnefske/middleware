@@ -117,8 +117,17 @@ export function form(pairs: readonly (readonly [string, string])[]): string {
   const enc = (s: string): string => {
     let out = "";
     for (const b of new TextEncoder().encode(s)) {
-      const c = String.fromCharCode(b);
-      if (/[A-Za-z0-9\-._~]/.test(c)) out += c;
+      // Unreserved per RFC 3986, decided on the byte: no one-character
+      // string and no regex per byte.
+      const unreserved =
+        (b >= 0x41 && b <= 0x5a) || // A-Z
+        (b >= 0x61 && b <= 0x7a) || // a-z
+        (b >= 0x30 && b <= 0x39) || // 0-9
+        b === 0x2d || // -
+        b === 0x2e || // .
+        b === 0x5f || // _
+        b === 0x7e; // ~
+      if (unreserved) out += String.fromCodePoint(b);
       else if (b === 0x20) out += "+";
       else out += `%${b.toString(16).toUpperCase().padStart(2, "0")}`;
     }
@@ -127,8 +136,21 @@ export function form(pairs: readonly (readonly [string, string])[]): string {
   return pairs.map(([k, v]) => `${enc(k)}=${enc(v)}`).join("&");
 }
 
+/**
+ * `s` without its trailing slashes.
+ *
+ * A loop rather than `replace(/\/+$/, "")`: that pattern backtracks
+ * super-linearly on a long run of slashes, and both callers here hand it
+ * a string that came off the network or out of a configuration field.
+ */
+export function trimTrailingSlashes(s: string): string {
+  let end = s.length;
+  while (end > 0 && s[end - 1] === "/") end -= 1;
+  return s.slice(0, end);
+}
+
 function issuerOf(cfg: OidcConfig): string {
-  const issuer = cfg.issuer.replace(/\/+$/, "");
+  const issuer = trimTrailingSlashes(cfg.issuer);
   checkUrl(issuer);
   return issuer;
 }
@@ -219,7 +241,7 @@ export async function discover(cfg: OidcConfig, f: typeof fetch = fetch): Promis
   const doc = await readJson(res);
   const said = field(doc, "issuer");
   if (said === null) throw new OidcError("the discovery document names no issuer");
-  if (said.replace(/\/+$/, "") !== issuer) {
+  if (trimTrailingSlashes(said) !== issuer) {
     throw new OidcError(`the discovery document is for issuer '${said}', not '${issuer}'`);
   }
   const device = field(doc, "device_authorization_endpoint");

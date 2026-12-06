@@ -263,7 +263,11 @@ export async function deploy(opts: DeployOptions): Promise<DeployOutcome> {
       boundDigest: bound ? hex(bound) : null,
     };
   } finally {
-    client.close();
-    await port.close?.();
+    // Awaited, so the streams are really released before this returns --
+    // `DeviceClient.start()` locks them, and a caller that deploys twice
+    // over one port would otherwise find them still locked. `allSettled`
+    // because a failure while closing must not replace the failure that
+    // brought us here, and `port.close` is optional.
+    await Promise.allSettled([client.close(), port.close?.()]);
   }
 }
