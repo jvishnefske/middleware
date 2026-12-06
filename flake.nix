@@ -341,6 +341,7 @@
 
       checks.${system} = imageChecks // {
         inherit clippy;
+        coverage = import ./nix/tests/tarpaulin.nix { inherit pkgs; };
         robot-boots = import ./nix/tests/robot-boots.nix { inherit pkgs robotPackage; };
         robot-vm = vm;
 
