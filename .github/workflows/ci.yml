@@ -166,6 +166,12 @@ jobs:
         run: cargo llvm-cov report --fail-under-lines 95
 
   mesh-pki:
+    # The whole hierarchy with throwaway keys, and then the chain handed to a
+    # real zenohd: a leaf that presents the intermediate completes mutual TLS
+    # with both sides trusting the root alone, while a leaf without the
+    # intermediate, a certificate from another CA and no certificate at all
+    # are each refused. `openssl verify` says what a chain means; this says
+    # what the mesh's own TLS stack does with it.
     name: Mesh PKI (three layers, chain to the root)
     runs-on: ubuntu-latest
     steps:
@@ -177,6 +183,9 @@ jobs:
       # The issuing CA's key is generated on a SoftHSM2 token and signs from
       # there, as it does on the Wyse's TPM in production.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends softhsm2
+      # The router for the mutual-TLS section. Pulled in its own step so a
+      # registry failure is not read as a PKI failure.
+      - run: docker pull eclipse/zenoh:1.10.1
       - run: scripts/mesh-pki-rehearsal.sh
 
   no-fuse-writes:

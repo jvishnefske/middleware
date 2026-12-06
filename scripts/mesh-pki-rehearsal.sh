@@ -17,6 +17,16 @@
 # definition does not run in CI; what CI checks is that whatever the root
 # signs produces the chain the mesh needs. The ceremony itself is rehearsed
 # by hand against throwaway tokens -- see docs/pki-three-layer.md.
+#
+# The last section hands the chain to a real zenohd (deploy/zenoh/mtls) and
+# completes mutual TLS against it, because `openssl verify` says what a chain
+# means and not what the mesh's own TLS stack does with it: that a client
+# trusting the root alone is accepted when it presents the intermediate, and
+# that a certificate from another CA and a connection with no certificate are
+# both refused. It needs a zenohd -- $ZENOHD, one on PATH, or
+# `docker run eclipse/zenoh` -- and is skipped, loudly, when there is none.
+# The router's key is a throwaway file here because a TLS server needs one
+# locally; in production it stays in the sidecar's PKCS#11 token.
 set -euo pipefail
 
 W=${1:-$(mktemp -d)}
@@ -196,6 +206,131 @@ fi
 refute "no private key in the root, the issuing CA or the router's chain" \
   grep -rlE 'BEGIN (EC |RSA )?PRIVATE KEY' "$W/leaf/$ROUTER.chain" \
   "$W/out/zenoh-ca.pem" "$W/out/root.pem"
+
+# --- the chain against the mesh's own TLS stack -----------------------------
+# A verifier that trusts the ROOT alone must accept a leaf that presents the
+# intermediate, and must still refuse a foreign CA and a missing client
+# certificate. That is zenohd's rustls, not openssl, so it is checked here.
+ZENOH_IMAGE=${ZENOH_IMAGE:-eclipse/zenoh:1.10.1}
+zport=${MESH_PKI_TLS_PORT:-27447}
+zenohd=${ZENOHD:-$(command -v zenohd || true)}
+conf=$(cd "$(dirname "$0")/.." && pwd)/deploy/zenoh/mtls/zenohd.json5
+
+tls_dir=$W/router-tls
+mkdir -p "$tls_dir"
+# What the sidecar is given: the chain to present, the root to verify clients
+# with, and (here only) the server key.
+cp "$W/leaf/$ROUTER.chain" "$tls_dir/cert"
+cp "$W/out/root.pem" "$tls_dir/ca"
+cp "$W/leaf/$ROUTER.key" "$tls_dir/key"
+
+if [ ! -f "$conf" ]; then
+  echo "  SKIP  the router config is not on this branch ($conf)"
+elif [ -z "$zenohd" ] && ! docker info >/dev/null 2>&1; then
+  echo "  SKIP  mutual TLS against a real zenohd: no zenohd and no docker"
+  echo "        (set ZENOHD=/path/to/zenohd, or start docker)"
+else
+  # The live config listens on 0.0.0.0:7447 and reads /etc/mesh/tls. A local
+  # zenohd gets this rehearsal's own paths and loopback -- on both address
+  # families, because a client given `tls/localhost` tries only the first
+  # address resolved -- while in a container the paths and the port are the
+  # ones the mount and `-p` provide.
+  zconf=$W/out/zenohd.json5
+  if [ -n "$zenohd" ]; then
+    listen="\"tls/127.0.0.1:$zport\", \"tls/[::1]:$zport\""
+    certs=$tls_dir
+  else
+    listen="\"tls/0.0.0.0:7447\""
+    certs=/etc/mesh/tls
+  fi
+  sed -e "s#\"tls/0.0.0.0:7447\"#$listen#" -e "s#/etc/mesh/tls#$certs#g" "$conf" > "$zconf"
+  if [ -n "$zenohd" ]; then
+    "$zenohd" -c "$zconf" >"$W/out/zenohd.log" 2>&1 &
+    zpid=$!
+    stop_router () { kill "$zpid" 2>/dev/null || true; wait "$zpid" 2>/dev/null || true; }
+  else
+    docker rm -f mw-mesh-pki-router >/dev/null 2>&1 || true
+    docker run -d --name mw-mesh-pki-router -p "127.0.0.1:$zport:7447" \
+      -v "$zconf:/etc/mesh/conf/zenohd.json5:ro" -v "$tls_dir:/etc/mesh/tls:ro" \
+      "$ZENOH_IMAGE" -c /etc/mesh/conf/zenohd.json5 >/dev/null
+    stop_router () { docker logs mw-mesh-pki-router >"$W/out/zenohd.log" 2>&1 || true
+                     docker rm -f mw-mesh-pki-router >/dev/null 2>&1 || true; }
+  fi
+  trap stop_router EXIT
+  for _ in $(seq 60); do
+    (exec 3<>"/dev/tcp/127.0.0.1/$zport") 2>/dev/null && break
+    sleep 1
+  done
+
+  # `handshake [<leaf> <key> [<intermediate>]]`: one TLS 1.3 connection,
+  # staying open a second so a post-handshake alert (TLS 1.3 sends the
+  # client-certificate verdict after the handshake) is read. The
+  # intermediate goes in --cert_chain, not in the --cert file: s_client sends
+  # only the first certificate of --cert, so leaving it out is what a client
+  # that presents no chain looks like.
+  handshake () {
+    local args=(-tls1_3 -connect "127.0.0.1:$zport" -servername "$ROUTER"
+                -CAfile "$W/out/root.pem" -verify_return_error)
+    [ -n "${1:-}" ] && args+=(-cert "$1" -key "$2")
+    [ -n "${3:-}" ] && args+=(-cert_chain "$3")
+    sleep 1 | timeout 10 openssl s_client "${args[@]}" 2>&1 || true
+  }
+  refused () { grep -qiE "unknown ca|certificate required|alert|handshake failure" <<<"$1"; }
+  accepted () { # the handshake finished and the router did not alert
+    grep -q "Verify return code: 0" <<<"$1" && grep -q TLSv1.3 <<<"$1" &&
+      ! grep -qi alert <<<"$1"
+  }
+
+  if ! (exec 3<>"/dev/tcp/127.0.0.1/$zport") 2>/dev/null; then
+    bad "zenohd did not listen on $zport with the three-layer chain"
+    tail -5 "$W/out/zenohd.log" 2>/dev/null
+  else
+    ok "zenohd accepts the three-layer chain and the root as its client CA"
+    out=$(handshake "$W/leaf/tool-rehearsal01.crt" "$W/leaf/tool-rehearsal01.key" \
+                    "$W/out/zenoh-ca.pem")
+    if accepted "$out"; then
+      ok "mutual TLS: a leaf that presents the intermediate is accepted, both sides \
+trusting the root alone"
+    else
+      bad "mutual TLS with the operator's chain"
+      grep -iE "alert|error|verify" <<<"$out" | head -3
+    fi
+
+    # The TLS-layer counterpart of "a leaf alone does not verify": without the
+    # intermediate the router cannot reach the root it trusts.
+    out=$(handshake "$W/leaf/tool-rehearsal01.crt" "$W/leaf/tool-rehearsal01.key")
+    if refused "$out"; then
+      ok "mutual TLS: a leaf sent without the intermediate is refused"
+    else
+      bad "a leaf without the intermediate was accepted"
+    fi
+
+    # A certificate from the old self-signed CA: the right name, the wrong root.
+    foreign=$W/leaf/foreign
+    openssl ecparam -name prime256v1 -genkey -noout -out "$foreign.key" 2>/dev/null
+    openssl req -new -key "$foreign.key" -subj "/CN=tool-rehearsal01" -out "$foreign.csr" 2>/dev/null
+    printf 'extendedKeyUsage=clientAuth\nbasicConstraints=critical,CA:FALSE\n' > "$foreign.ext"
+    openssl x509 -req -in "$foreign.csr" -CA "$old" -CAkey "$W/out/old.key" \
+      -CAcreateserial -days 1 -extfile "$foreign.ext" -out "$foreign.crt" 2>/dev/null
+    out=$(handshake "$foreign.crt" "$foreign.key" "$old")
+    if refused "$out"; then
+      ok "mutual TLS: a certificate from another CA is refused (unknown ca)"
+    else
+      bad "a certificate from another CA was accepted"
+      grep -iE "alert|error" <<<"$out" | head -3
+    fi
+
+    out=$(handshake)
+    if refused "$out"; then
+      ok "mutual TLS: a connection with no client certificate is refused"
+    else
+      bad "a connection with no client certificate was accepted"
+      grep -iE "alert|error" <<<"$out" | head -3
+    fi
+  fi
+  stop_router
+  trap - EXIT
+fi
 
 echo
 if [ "$fail" -eq 0 ]; then
