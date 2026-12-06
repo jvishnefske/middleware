@@ -1,0 +1,20 @@
+{
+  "comment": "A version-1 Ed25519 signing-key backup as the format stood before ECDSA-P256 joined the `algorithm` tag: frozen bytes, so the restore path can never silently stop reading files people already hold. Passphrase 'correct horse battery'; the key is trust-vector.json's seed, so the restored key reproduces that vector's signature. TEST KEY ONLY. Salt and IV are fixed for the same reason.",
+  "format": "middleware-signing-key",
+  "version": 1,
+  "algorithm": "Ed25519",
+  "public_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+  "fingerprint": "56475aa75463474c",
+  "created": "2025-10-26T19:33:20.000Z",
+  "kdf": {
+    "name": "PBKDF2",
+    "hash": "SHA-256",
+    "iterations": 600000,
+    "salt": "Dx4tPEtaaXiHlqW0w9Lh8A=="
+  },
+  "cipher": {
+    "name": "AES-GCM",
+    "iv": "ABEiM0RVZneImaq7",
+    "ciphertext": "c6+jlewUSd9w7RPWnskhLhKyu5XxPX6zRpt2kudvb/LPBEdKlZaRM7raZDmgNXXxa+2ZRrB/MbksOrWkeK44YA=="
+  }
+}

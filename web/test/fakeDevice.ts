@@ -21,11 +21,11 @@ import { type Clock, SimSession } from "../src/sim/session";
 import { sha256, verifySignature } from "../src/trust/crypto";
 import {
   DENIED_CODE,
-  PUBLIC_KEY_LEN,
   TRUST_KEYS,
   type TrustState,
   TrustFormatError,
   encodeTrustInfo,
+  keyKind,
   parseCommitBody,
   signedMessage,
 } from "../src/trust/wire";
@@ -67,9 +67,11 @@ export class FakeTrust {
     return encodeTrustInfo({ state: this.state, minVersion: this.minVersion, key: this.key });
   }
 
-  /** Status code for `sys/trust/claim`. */
+  /** Status code for `sys/trust/claim`. The device takes either pinned
+   * kind, so the fake models a P-256-pinned board as well as an Ed25519
+   * one; `checkCommit` then verifies with whichever was claimed. */
   claim(body: Uint8Array): number {
-    if (body.length !== PUBLIC_KEY_LEN) return INVALID_REQUEST;
+    if (!keyKind(body)) return INVALID_REQUEST;
     const s = this.state;
     if (s === "claimed") return DENIED_CODE;
     this.key = body.slice();

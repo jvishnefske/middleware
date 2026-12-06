@@ -2,3 +2,5 @@ node_modules/
 dist/
 # wasm-pack output (npm run build:wasm); wasm-pack also writes its own .gitignore there.
 src/pkg/
+# Library build of the browser deploy API (npm run build:deploy).
+dist-deploy/

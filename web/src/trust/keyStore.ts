@@ -14,11 +14,14 @@
 // deep inside a callback.
 
 import { type BackupFile, fingerprint } from "./crypto";
+import { keyKind } from "./wire";
 
 export interface StoredKey {
-  /** Non-extractable Ed25519 private key. */
+  /** Non-extractable private key, of either pinned kind (Ed25519 or
+   * ECDSA P-256). */
   privateKey: CryptoKey;
-  /** Raw 32-byte public key. */
+  /** The raw public key in the form the device pins: 32 bytes for Ed25519,
+   * the 33-byte compressed SEC1 point for P-256. */
   publicKey: Uint8Array;
   /** The encrypted backup made when the key was created or restored. */
   backup: BackupFile;
@@ -107,7 +110,13 @@ export function indexedDbStorage(factory: IDBFactory | null | undefined = global
   };
 }
 
-function isStoredKey(v: unknown): v is StoredKey {
+/**
+ * Whether a record read back from storage is a usable key. `load` applies
+ * it to whatever IndexedDB hands over, and it is exported so that the rule
+ * can be checked on its own: the test environment has no IndexedDB, and a
+ * predicate guarding the only read path should not go unexercised.
+ */
+export function isStoredKey(v: unknown): v is StoredKey {
   const k = v as Partial<StoredKey> | null;
   return (
     !!k &&
@@ -115,6 +124,9 @@ function isStoredKey(v: unknown): v is StoredKey {
     typeof CryptoKey !== "undefined" &&
     k.privateKey instanceof CryptoKey &&
     k.publicKey instanceof Uint8Array &&
+    // `keyKind`, not a length: the kinds are 32 and 33 bytes, and a record
+    // holding anything else cannot be claimed with, so it is not a key.
+    !!keyKind(k.publicKey) &&
     typeof k.fingerprint === "string" &&
     !!k.backup
   );
@@ -149,5 +161,10 @@ export function memoryStorage(): KeyStorage & { readonly current: StoredKey | nu
 /** Builds the stored record for a key that was just created or restored. */
 export async function storedKey(privateKey: CryptoKey, publicKey: Uint8Array, backup: BackupFile): Promise<StoredKey> {
   if (privateKey.extractable) throw new KeyStorageError("refusing to store an extractable private key");
+  // A record whose public key is neither kind would survive a reload only to
+  // fail at the first claim, so refuse it while the caller is still here.
+  if (!keyKind(publicKey)) {
+    throw new KeyStorageError(`refusing to store a ${publicKey.length}-byte public key (32 for Ed25519, 33 for P-256)`);
+  }
   return { privateKey, publicKey, backup, fingerprint: await fingerprint(publicKey) };
 }

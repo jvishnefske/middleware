@@ -9,6 +9,7 @@
 import type { BindingIssue, BindingRecord, BindingTarget, ChannelDecl, Protocol } from "../protocol/wasm";
 import type { DeviceClient, RequestOptions } from "./client";
 import { TrustRefusal, type SigningKey } from "./upload";
+import { signMessage } from "../trust/crypto";
 import { planUpload } from "../trust/wire";
 
 /** A binding with no targets for the image with SHA-256 `imageSha256`. */
@@ -112,9 +113,10 @@ export async function installBinding(
   if (!node) throw new Error("the device reports no node id to sign the binding for");
   const bytes = proto.encodeBinding({ ...record, version: plan.version });
   const message = proto.bindingMessage(bytes, node);
-  const signature = new Uint8Array(
-    await crypto.subtle.sign({ name: "Ed25519" }, key.privateKey, message.slice().buffer as ArrayBuffer),
-  );
+  // Whichever algorithm the device pins: `signMessage` reads it off the key,
+  // so a board claimed with a P-256 key takes a binding from this browser
+  // too (it was hardcoded to Ed25519 while only Ed25519 could be generated).
+  const signature = await signMessage(key.privateKey, message);
   await client.bind(proto.encodeBindBody(bytes, signature), opts);
   return { kind: "signed", version: plan.version };
 }
