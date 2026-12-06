@@ -114,15 +114,18 @@ what will be replaced:
         /persist/edge-ca/zenoh/ca.crt.self-signed.bak'
 
 **On the Wyse: make the request for the TPM key.** Reads the token and the PIN
-file; writes only a CSR. The private key does not move.
+file; writes only a CSR. The private key does not move. `$ORG` below is the
+organisation name the mesh's certificates carry; it is the deployment's to
+choose and this repository does not name one (`ORG=example-edge` here, and
+the two CA subjects are derived from it).
 
-    ssh j@192.168.1.143 'sudo -n env \
+    ssh j@192.168.1.143 'ORG=example-edge; sudo -n env \
         TPM2_PKCS11_STORE=/persist/edge-ca/tpm2-pkcs11 \
         TPM2_PKCS11_TCTI=device:/dev/tpmrm0 \
         PKCS11_MODULE=<libtpm2_pkcs11.so> PKCS11_TOKEN=edge-ca \
         MW_PKI_PIN="$(cat /persist/secrets/edge-ca.pin)" \
-        mw-pki csr --key zenoh-ca --org vishnefske-edge \
-          "vishnefske-edge zenoh CA" /persist/edge-ca/zenoh/zenoh-ca.csr'
+        mw-pki csr --key zenoh-ca --org "$ORG" \
+          "$ORG zenoh CA" /persist/edge-ca/zenoh/zenoh-ca.csr'
 
 Copy it to the transfer-in directory on `equus` (and nothing else):
 
@@ -135,10 +138,12 @@ Copy it to the transfer-in directory on `equus` (and nothing else):
 interface besides `lo` exists. PINs come from `/dev/urandom` into 0400 files
 beside the token and are never printed.
 
+    ORG=example-edge   # the same organisation name the request above carries
+
     # once: the offline root. Writes the token, the PIN files and root.pem.
     ceremony init-root --module <libsofthsm2.so> --token offline-root \
       --pin-file ~/mesh-ceremony/pins/root-user.pin \
-      --subject "CN=vishnefske-edge mesh root CA,O=vishnefske-edge" \
+      --subject "CN=$ORG mesh root CA,O=$ORG" \
       --days 7300 --out ~/mesh-ceremony/out/root.pem
     ceremony check-key --module <libsofthsm2.so> --token offline-root \
       --pin-file ~/mesh-ceremony/pins/root-user.pin --label root-ca
@@ -166,7 +171,7 @@ trust.
 
 **And in the cluster**, so the admin pod's `mw-pki` signs under the new chain:
 `MW_PKI_CA` must point at the root-signed `zenoh-ca.pem`, not the self-signed
-one (`homelab-flux` `apps/vishnefske/admin-tpm/admin-patch.yaml` mounts
+one (the deployment repository's own admin-tpm patch for the site mounts
 `/persist/edge-ca/zenoh/ca.crt` at `/etc/mw-pki/ca.crt`, so replacing the file
 is enough; the pod must be restarted).
 

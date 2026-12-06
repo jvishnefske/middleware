@@ -497,10 +497,10 @@ mod tests {
         let dir = tmp("dns");
         let mut key = a_key(&dir);
         let names = vec![
-            "mesh.updates.vishnefske.com".to_owned(),
-            "updates-zenohd.vishnefske.svc.cluster.local".to_owned(),
+            "mesh.updates.example.com".to_owned(),
+            "updates-zenohd.mesh.svc.cluster.local".to_owned(),
         ];
-        let text = pem(&mut key, "mesh.updates.vishnefske.com", &names).unwrap();
+        let text = pem(&mut key, "mesh.updates.example.com", &names).unwrap();
         let der = parse(&text);
         let (_, req) = X509CertificationRequest::from_der(&der).unwrap();
         assert!(signature_verifies(&req), "signed by the key itself");
@@ -587,7 +587,7 @@ mod tests {
                 Err(CsrError::Dns(_))
             ));
         }
-        for ok in ["a", "mesh.updates.vishnefske.com", "a-b.c-d.e"] {
+        for ok in ["a", "mesh.updates.example.com", "a-b.c-d.e"] {
             assert!(dns_name_ok(ok), "{ok}");
         }
         assert!(!dns_name_ok(&format!("{}.example", "a".repeat(64))));

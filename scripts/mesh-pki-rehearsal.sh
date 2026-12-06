@@ -70,7 +70,7 @@ export SOFTHSM2_CONF=$W/softhsm2.conf
 printf 'directories.tokendir = %s\nobjectstore.backend = file\nlog.level = ERROR\nslots.removable = false\n' \
   "$W/tokens" > "$SOFTHSM2_CONF"
 
-ORG=vishnefske-edge
+ORG=example-edge
 CA_CN="$ORG zenoh CA"
 ROOT_CN="$ORG mesh root CA"
 ROUTER=mesh.updates.example.org
@@ -156,7 +156,7 @@ leaf () { # client|server  cn  [san...]
   # The chain a holder presents: its own certificate, then the issuing CA.
   cat "$W/leaf/$cn.crt" "$W/out/zenoh-ca.pem" > "$W/leaf/$cn.chain"
 }
-leaf server "$ROUTER" "$ROUTER" mesh-zenohd.vishnefske.svc.cluster.local
+leaf server "$ROUTER" "$ROUTER" mesh-zenohd.mesh.svc.cluster.local
 leaf client tool-rehearsal01
 leaf client kd240-0a1b2c3d4e5f6071
 ok "router, operator and board certificates issued through the token"

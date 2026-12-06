@@ -1,0 +1,13 @@
+{
+  "name": "example-com-self-test",
+  "sources": [
+    { "kind": "links", "url": "https://example.com/" }
+  ],
+  "filter": {
+    "hosts": ["example.com"]
+  },
+  "criteria": {
+    "require": ["example"]
+  },
+  "max_pages": 6
+}

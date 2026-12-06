@@ -196,6 +196,15 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: bash scripts/check-no-fuse-writes.sh
 
+  site-agnostic:
+    # The repository is a product; the site is one deployment of it. One
+    # grep, so it costs a checkout and nothing else.
+    name: No deployment site named
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: bash scripts/check-site-agnostic.sh
+
   features:
     name: Feature isolation (check-features.sh)
     runs-on: ubuntu-latest
