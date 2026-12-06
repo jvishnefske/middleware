@@ -117,10 +117,17 @@ def bundle_path(d: str) -> str:
     return full
 
 
+BUNDLE_NAMES = ("bundle.json", "rootfs.squashfs", *FILES)
+
+
 def bundle_file(d: str, name: str) -> str:
-    """The bundle's file `name`: a path that stays inside the bundle."""
-    full = os.path.abspath(os.path.join(d, name))
-    if not full.startswith(d + os.sep):
+    """The bundle's file `name` (one of BUNDLE_NAMES): a path that stays inside
+    the bundle, symlinks resolved, so a link in the bundle cannot point out of it."""
+    if name not in BUNDLE_NAMES:
+        die(f"{name}: not a bundle file")
+    base = os.path.realpath(d)
+    full = os.path.realpath(os.path.join(base, name))
+    if os.path.commonpath([base, full]) != base:
         die(f"{name}: not inside the bundle {d}")
     return full
 
