@@ -15,9 +15,15 @@
 #     an Arduino sketch, so there is nothing here autobuild could do that
 #     reading the source does not. `actions` and the interpreted languages
 #     never needed a build.
-#   - One matrix job per language with `fail-fast: false`, so five short
-#     analyses run at once instead of one long one, and a failure in any
-#     one of them still reports the other four.
+#   - One matrix job per language with `fail-fast: false`, so the analyses
+#     run at once instead of one after another, and a failure in any one of
+#     them still reports the other four. Measured on a pull request that
+#     touched all five: actions 39s, python 45s, c-cpp 53s,
+#     javascript-typescript 1m00s -- and rust on its own at about 45
+#     minutes, of which 27 are the query evaluation the default Rust suite
+#     needs over a database that carries this workspace's whole dependency
+#     graph. Rust is therefore the wall-clock of a Rust-touching pull
+#     request, but it no longer delays anything else or anyone's checks.
 #   - Incremental analysis on pull requests. GitHub caches an "overlay base"
 #     database built from main and analyses only a pull request's changed
 #     code against it. It requires `build-mode: none` and the default query
@@ -128,10 +134,13 @@ jobs:
     needs: changes
     if: needs.changes.outputs.languages != '[]'
     runs-on: ubuntu-latest
-    # Generous next to what these should take (minutes, not tens of
-    # minutes), and far below the six hours a stuck job would otherwise sit
-    # on a runner.
-    timeout-minutes: 45
+    # Measured on this repository: actions, c-cpp, python and
+    # javascript-typescript each finish in under a minute, so 45 minutes is
+    # already absurdly generous for them. Rust is the outlier and gets its
+    # own budget -- see the cargo cache step below for why. Either way the
+    # point stands: a job is capped, instead of sitting on a runner for the
+    # six hours Actions would otherwise allow.
+    timeout-minutes: ${{ matrix.language == 'rust' && 75 || 45 }}
     permissions:
       security-events: write
       contents: read
@@ -143,6 +152,37 @@ jobs:
         language: ${{ fromJSON(needs.changes.outputs.languages) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # Rust is the slow language here, and the extractor's own timings say
+      # where the time goes: of a 15m22s extraction, `LoadManifest` -- cargo
+      # resolving and downloading dependencies -- was 7m45s, while
+      # extracting our own 635 files was 13s. The extractor resolves all ten
+      # Cargo workspaces in this repository with every feature enabled, so
+      # it pulls far more of the registry than any single `cargo build`
+      # would. Caching the registry is what shortens that phase.
+      #
+      # `cache-targets: false`: the extractor compiles nothing (build-mode
+      # none) and uses its own scratch CARGO_TARGET_DIR, so cached `target/`
+      # directories would be dead weight. `cache-all-crates` keeps the
+      # crates that only an all-features resolve reaches.
+      - name: Cache the cargo registry for the Rust extractor
+        if: matrix.language == 'rust'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: codeql
+          cache-targets: false
+          cache-all-crates: true
+          workspaces: |
+            .
+            bootloader-nrf52
+            firmware
+            firmware-esp8266
+            firmware-imxrt
+            firmware-imxrt/flasher
+            firmware-nrf52
+            firmware-rp
+            firmware-stm32
+            payloads
 
       - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
@@ -159,8 +199,12 @@ jobs:
   # One check with a stable name, whatever the matrix turned out to be. The
   # per-language checks come and go with the diff, so this is the one to
   # read -- and the only one that could sensibly be required.
-  codeql:
-    name: CodeQL
+  #
+  # Not named "CodeQL": code scanning's own app posts a check by that name
+  # once results are uploaded, and two checks with one name are unreadable
+  # in the merge box and ambiguous to anything matching on it.
+  complete:
+    name: CodeQL complete
     needs: [changes, analyze]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
