@@ -1,11 +1,13 @@
 # Continuous integration for the host workspace (tests and their line
-# coverage), the feature-isolation rules, the RP base firmware and the web app.
+# coverage), the feature-isolation rules, the mutual-TLS mesh, the RP base
+# firmware and the web app.
 #
 # Each job runs only the checks that exist on the branch being tested,
-# so the same file works on every branch of a PR stack: the RP firmware
-# and web steps are skipped where `firmware-rp/` or `web/check.sh` is
-# absent. The ESP firmwares (`firmware/`, `firmware-esp8266/`) need the
-# espup Xtensa toolchain and are not built here.
+# so the same file works on every branch of a PR stack: the RP firmware,
+# mesh and web steps are skipped where `firmware-rp/`,
+# `deploy/zenoh/mtls/zenohd.json5` plus `scripts/zenoh-e2e.sh`, or
+# `web/check.sh` is absent. The ESP firmwares (`firmware/`,
+# `firmware-esp8266/`) need the espup Xtensa toolchain and are not built here.
 name: CI
 
 on:
@@ -184,6 +186,54 @@ jobs:
           targets: thumbv6m-none-eabi,thumbv7em-none-eabihf,thumbv8m.main-none-eabihf
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: bash scripts/check-features.sh
+
+  zenoh-mtls:
+    # The mesh's root of trust and its default-deny ACL, for real: a CA key
+    # generated on a SoftHSM token and used only inside it, certificates issued
+    # through `mw-pki` from CSRs (scripts/zenoh-pki.sh), a zenohd in docker with
+    # deploy/zenoh/mtls/zenohd.json5, an enrolled device (kd240-ci) that answers
+    # an enrolled operator (tool-ci) over mutual TLS, and the two refusals -- a
+    # certificate from a different CA with the right CN, and no client
+    # certificate at all. `ZENOH_E2E_ONLY=mtls` stops scripts/zenoh-e2e.sh
+    # before its A/B root-update half (megabyte image writes and several trial
+    # boots); the whole script still runs by hand and in docs/pki-ceremony.md.
+    name: Mesh mTLS and ACL (zenoh-e2e.sh)
+    runs-on: ubuntu-latest
+    # The zenoh feature's dependency graph is a long first build, and the
+    # script waits on a container and a node coming up.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - id: present
+        run: echo "mesh=$([ -f scripts/zenoh-e2e.sh ] && [ -f deploy/zenoh/mtls/zenohd.json5 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - if: steps.present.outputs.mesh == 'true'
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - if: steps.present.outputs.mesh == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # `mwctl --features zenoh` is not in any other job's cache.
+          key: zenoh-mtls
+      # SoftHSM2 holds the CA key, opensc's pkcs11-tool generates it on the
+      # token, and openssl makes the CSRs and the second, unrelated CA. docker
+      # is already on the runner.
+      - if: steps.present.outputs.mesh == 'true'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends softhsm2 opensc openssl
+      - if: steps.present.outputs.mesh == 'true'
+        run: docker pull eclipse/zenoh:1.10.1
+      # The three binaries the script needs, built here so a build failure is
+      # its own red step instead of a bare `exit 2` out of the script.
+      - if: steps.present.outputs.mesh == 'true'
+        name: mw-pki, mw-posix-node and mwctl --features zenoh
+        run: |
+          cargo build --locked -p mw-pki -p mw-posix-node
+          cargo build --locked -p mwctl --features zenoh
+      - if: steps.present.outputs.mesh == 'true'
+        name: mTLS, the ACL and the refusals
+        run: bash scripts/zenoh-e2e.sh
+        env:
+          ZENOH_E2E_ONLY: mtls
 
   firmware-rp:
     name: RP base firmware (${{ matrix.chip }})

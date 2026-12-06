@@ -17,11 +17,27 @@
 # Not covered here (unit tests cover them): a claimed node's signed control
 # requests and the cert check on commit (posix-node os::tests,
 # mwctl_installs_a_root_on_the_node_and_confirms_the_trial).
+#
+# Usage: zenoh-e2e.sh [<work dir>]   (a fresh mktemp -d when none is given)
+#
+#   ZENOH_E2E_PORT   the loopback port the router listens on (default 7447)
+#   ZENOH_E2E_ONLY   which half runs; `all` (the default) is everything above,
+#                    `mtls` stops after the mutual-TLS and refusal checks --
+#                    the root of trust, the router, the device answering the
+#                    operator, the operator's view, and the two refusals -- and
+#                    skips the A/B root update, which costs image writes and
+#                    several trial boots. The ci.yml job `zenoh-mtls` runs
+#                    `mtls`; anything else is a usage error.
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 W=${1:-$(mktemp -d)}
 PORT=${ZENOH_E2E_PORT:-7447}
+ONLY=${ZENOH_E2E_ONLY:-all}
+case "$ONLY" in
+  all | mtls) ;;
+  *) echo "zenoh-e2e: ZENOH_E2E_ONLY must be 'all' or 'mtls', not '$ONLY'" >&2; exit 2 ;;
+esac
 EP="tls/127.0.0.1:$PORT"
 NODE_ID=0a1b2c3d4e5f6071
 CONTAINER=mw-zenoh-e2e-router
@@ -31,6 +47,20 @@ NODE_PID=""
 say() { printf '\n== %s\n' "$*"; }
 pass() { printf 'PASS %s\n' "$*"; }
 fail() { printf 'FAIL %s\n' "$*"; FAILS=$((FAILS + 1)); }
+
+# The end of the run, wherever it ends: the tally, and the logs when something
+# failed. Exits with the number of failed checks.
+report() {
+  say "result"
+  if [ "$FAILS" -eq 0 ]; then
+    echo "all checks passed (state in $W)"
+  else
+    echo "$FAILS check(s) failed; node log: $W/node.log"
+    tail -30 "$W/node.log" 2>/dev/null
+    docker logs "$CONTAINER" 2>&1 | tail -15
+  fi
+  exit "$FAILS"
+}
 
 cleanup() {
   stop_node
@@ -140,6 +170,10 @@ else
   pass "no certificate refused"
 fi
 
+# ZENOH_E2E_ONLY=mtls ends here: everything below is the A/B root update, which
+# needs the card image, megabyte writes and several trial boots.
+if [ "$ONLY" = mtls ]; then report; fi
+
 say "remote update: install, trial, confirm"
 head -c $((1 << 20)) /dev/urandom > "$W/root-1.img"
 if op os update "$W/root-1.img" --version 65537 | grep -q 'written to slot b'; then pass "root written to slot b over mTLS"; else fail "os update"; fi
@@ -172,12 +206,4 @@ else
   fail "no rollback"
 fi
 
-say "result"
-if [ "$FAILS" -eq 0 ]; then
-  echo "all checks passed (state in $W)"
-else
-  echo "$FAILS check(s) failed; node log: $W/node.log"
-  tail -30 "$W/node.log" 2>/dev/null
-  docker logs "$CONTAINER" 2>&1 | tail -15
-fi
-exit "$FAILS"
+report

@@ -1,8 +1,9 @@
 # Root of trust for the Zenoh mesh: provisioning and the M-of-N ceremony
 
-**Status: the CI procedure is implemented and runs on every push
-(`scripts/zenoh-e2e.sh`, job `zenoh-mtls`). The production ceremony in section 4
-is a procedure for a production HSM; the hardware is not chosen in this
+**Status: the CI procedure is implemented and runs on every pull request and on
+every push to `main` (`scripts/zenoh-e2e.sh` with `ZENOH_E2E_ONLY=mtls`, job
+`zenoh-mtls` in `.github/workflows/ci.yml`). The production ceremony in
+section 4 is a procedure for a production HSM; the hardware is not chosen in this
 repository.**
 
 This is the mesh's own certificate authority: the one that signs router and
@@ -18,6 +19,12 @@ UP1–UP3) and from the NATS edge CA. The keys do not share a token.
 | Router certificate | the router's TLS identity | the router's host (`zenohd-tls` Secret) | `mw-pki server`, from a CSR |
 | Device certificate (`kd240-<id>`) | the device's mutual-TLS identity | the device's own key, made on the device | `mw-pki client`, from a CSR |
 | Operator certificate (`tool-<id>`) | an operator's mutual-TLS identity | the operator's machine or token | `mw-pki client`, from a CSR |
+
+The table's right-hand column is what *signs*, not how a certificate is asked for:
+in production the request goes through the owner-authenticated enrolment path (an
+operator's bearer token from `mwctl auth login`, then the admin server's
+`/api/enroll`, as `scripts/e2e-remote.sh` and `tests/hil/provision.py` drive it),
+and `mw-pki` is what signs what that path accepts.
 
 Rules that hold in CI and in production:
 
@@ -46,7 +53,20 @@ by the Zenoh client's TLS stack.
 
 `scripts/zenoh-pki.sh token <dir>` creates a SoftHSM2 token in `<dir>` with a random
 PIN (kept in `<dir>/env`, mode 0600) and an EC P-256 key labelled `mw-zenoh-ca`.
-`scripts/zenoh-pki.sh ca <dir>` makes the root. CI runs the whole flow on every push.
+`scripts/zenoh-pki.sh ca <dir>` makes the root.
+
+The `zenoh-mtls` job in `.github/workflows/ci.yml` runs that provisioning and the
+mutual TLS it is for, on every pull request and every push to `main`: the token and
+the CA key, the router, device (`kd240-ci`) and operator (`tool-ci`) certificates
+issued by `mw-pki` from CSRs, a real `zenohd` in docker with
+`deploy/zenoh/mtls/zenohd.json5`, the operator reaching the device and reading
+`sys/info`, `os info` and `sys/node/status` through it, and both refusals — a
+certificate from a different CA with the right CN, and no client certificate at all.
+That is `scripts/zenoh-e2e.sh` with `ZENOH_E2E_ONLY=mtls`. The default run of the
+same script (`ZENOH_E2E_ONLY=all`) goes on to the A/B root update over the mesh —
+install, trial boot, confirm and rollback — which CI does not run on every push;
+run it by hand on a machine with docker and SoftHSM2.
+
 **A SoftHSM token is a file, not a secure store**: it lives in the test directory and
 is deleted after the run. It exercises the same code path as production; it has no
 custodians.
