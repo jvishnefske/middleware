@@ -15,6 +15,19 @@
 //! `logout` forgets the sign-in and revokes the refresh token where the
 //! provider offers revocation.
 //!
+//! `login --offline` asks for one scope more, [`OFFLINE_SCOPE`], which on
+//! Keycloak means an OFFLINE session: a refresh token that keeps working
+//! after the browser session the login was approved in has gone, so a
+//! machine driven over SSH does not need the operator and their phone every
+//! half hour. How long it lasts is the provider's to say and not mwctl's --
+//! on this realm it is 30 days, idle or not -- and mwctl only records and
+//! reports the expiry the provider names in `refresh_expires_in`. The plain
+//! `login` is unchanged and still gets the short session, because an offline
+//! token is a bearer credential on disk for weeks and that is a thing to ask
+//! for on purpose. `logout` revokes it at the provider BEFORE it forgets it
+//! locally: an offline session outlives the store, and the stored refresh
+//! token is the only thing that can end it.
+//!
 //! Tokens are kept in [`ENV_STORE`] (default
 //! `$XDG_CONFIG_HOME/mwctl/auth.json`, else `~/.config/mwctl/auth.json`),
 //! mode 0600 in a 0700 directory, one entry per issuer and client. The
@@ -40,12 +53,22 @@ pub const ENV_STORE: &str = "MW_AUTH_STORE";
 pub const DEFAULT_CLIENT_ID: &str = "mwctl";
 /// The scopes asked for: the services check the email.
 pub const SCOPE: &str = "openid email";
+/// The scope `login --offline` asks for as well: an offline session, whose
+/// refresh token outlives the browser session that approved the login. The
+/// provider has to offer it to the client -- on this realm it is an
+/// *optional* client scope of `mwctl`, so asking is what grants it.
+pub const OFFLINE_SCOPE: &str = "offline_access";
 /// An access token this close to expiry (seconds) is refreshed before use.
 pub const EARLY: u64 = 30;
 /// RFC 8628's grant type.
 pub const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 /// The longest `expires_in` believed (seconds): a day.
 pub const MAX_EXPIRES_IN: u64 = 86_400;
+/// The longest `refresh_expires_in` believed (seconds): a year. It is not
+/// [`MAX_EXPIRES_IN`], because an offline session is meant to outlast a day
+/// (30 days on this realm) -- but it is still bounded, so a nonsense answer
+/// cannot become a date `status` prints with a straight face.
+pub const MAX_REFRESH_EXPIRES_IN: u64 = 31_536_000;
 /// The longest device-login polling interval (seconds), `slow_down` included.
 pub const MAX_INTERVAL: u64 = 60;
 /// How long a store lock held by another mwctl is waited for: longer than
@@ -161,7 +184,7 @@ pub fn endpoints(doc: &Value, issuer: &str) -> Result<Endpoints, String> {
 }
 
 /// A sign-in's tokens.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Default)]
 pub struct Tokens {
     /// The bearer token.
     pub access: String,
@@ -169,6 +192,14 @@ pub struct Tokens {
     pub refresh: Option<String>,
     /// When the access token expires (Unix seconds).
     pub expires_at: u64,
+    /// This is an offline session ([`login`] with `offline`). A token
+    /// response does not say so -- the request did -- so [`tokens`] leaves
+    /// this `false` and the caller sets it.
+    pub offline: bool,
+    /// When the refresh token expires (Unix seconds), where the provider
+    /// named it in `refresh_expires_in`. `None` is "it named none": Keycloak
+    /// answers 0 for an offline session with no maximum lifespan.
+    pub refresh_expires_at: Option<u64>,
 }
 
 impl std::fmt::Debug for Tokens {
@@ -176,14 +207,17 @@ impl std::fmt::Debug for Tokens {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Tokens(expires_at {}, refresh: {})",
+            "Tokens(expires_at {}, refresh: {}, offline: {}, refresh_expires_at: {:?})",
             self.expires_at,
-            self.refresh.is_some()
+            self.refresh.is_some(),
+            self.offline,
+            self.refresh_expires_at
         )
     }
 }
 
-/// The tokens in a successful token response received at `now`.
+/// The tokens in a successful token response received at `now`. `offline` is
+/// left `false`: only the request knows, and [`login`] sets it.
 pub fn tokens(body: &Value, now: u64) -> Result<Tokens, String> {
     let access = body["access_token"]
         .as_str()
@@ -206,7 +240,43 @@ pub fn tokens(body: &Value, now: u64) -> Result<Tokens, String> {
                 .unwrap_or(60)
                 .min(MAX_EXPIRES_IN),
         ),
+        offline: false,
+        refresh_expires_at: body["refresh_expires_in"]
+            .as_u64()
+            .filter(|s| *s > 0)
+            .map(|s| now.saturating_add(s.min(MAX_REFRESH_EXPIRES_IN))),
     })
+}
+
+/// `secs` (Unix seconds) as a UTC date, `YYYY-MM-DD`: a 30-day expiry is
+/// worth a date and not a number of seconds. Days to a civil date by Howard
+/// Hinnant's `civil_from_days`.
+pub fn utc_date(secs: u64) -> String {
+    let z = (secs / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// What `t` is worth from here on, as a clause for [`status`] and for
+/// `login`'s last word; empty when there is nothing to say. An offline
+/// session is named as one, because what it means for the operator is that a
+/// bearer credential now sits on this disk until that date.
+pub fn renewal(t: &Tokens) -> String {
+    match (t.offline, t.refresh_expires_at) {
+        (true, Some(until)) => {
+            format!(", offline session, refresh valid until {}", utc_date(until))
+        }
+        (true, None) => ", offline session".to_owned(),
+        (false, _) if t.refresh.is_some() => ", renewable".to_owned(),
+        (false, _) => String::new(),
+    }
 }
 
 /// What one poll of the token endpoint during a device login means.
@@ -477,16 +547,29 @@ pub fn saved(cfg: &Config) -> Result<Option<Tokens>, String> {
         access,
         refresh: e["refresh_token"].as_str().map(str::to_owned),
         expires_at: e["expires_at"].as_u64().unwrap_or(0),
+        // Both are absent from an entry an older mwctl wrote, and from every
+        // ordinary sign-in's entry, which reads as the short session it is.
+        offline: e["offline"].as_bool().unwrap_or(false),
+        refresh_expires_at: e["refresh_expires_at"].as_u64(),
     }))
 }
 
 /// Saves `t` as `cfg`'s sign-in; the caller holds the store lock.
 fn save_locked(cfg: &Config, t: &Tokens) -> Result<(), String> {
     let mut all = load(&cfg.store)?;
-    all.insert(
-        cfg.entry(),
-        json!({ "access_token": t.access, "refresh_token": t.refresh, "expires_at": t.expires_at }),
-    );
+    let mut e = Map::new();
+    e.insert("access_token".into(), json!(t.access));
+    e.insert("refresh_token".into(), json!(t.refresh));
+    e.insert("expires_at".into(), json!(t.expires_at));
+    // Written only when there is something to write, so an ordinary sign-in's
+    // entry is byte for byte the entry it always was.
+    if t.offline {
+        e.insert("offline".into(), json!(true));
+    }
+    if let Some(until) = t.refresh_expires_at {
+        e.insert("refresh_expires_at".into(), json!(until));
+    }
+    all.insert(cfg.entry(), Value::Object(e));
     store(&cfg.store, &all)
 }
 
@@ -496,9 +579,8 @@ pub fn save(cfg: &Config, t: &Tokens) -> Result<(), String> {
     save_locked(cfg, t)
 }
 
-/// Removes `cfg`'s sign-in and returns it.
-pub fn forget(cfg: &Config) -> Result<Option<Tokens>, String> {
-    let _lock = lock(cfg)?;
+/// Removes `cfg`'s sign-in and returns it; the caller holds the store lock.
+fn forget_locked(cfg: &Config) -> Result<Option<Tokens>, String> {
     let old = saved(cfg)?;
     if old.is_some() {
         let mut all = load(&cfg.store)?;
@@ -506,6 +588,12 @@ pub fn forget(cfg: &Config) -> Result<Option<Tokens>, String> {
         store(&cfg.store, &all)?;
     }
     Ok(old)
+}
+
+/// Removes `cfg`'s sign-in and returns it.
+pub fn forget(cfg: &Config) -> Result<Option<Tokens>, String> {
+    let _lock = lock(cfg)?;
+    forget_locked(cfg)
 }
 
 // ---------------------------------------------------------------------------
@@ -571,14 +659,25 @@ pub fn discover(c: &reqwest::blocking::Client, cfg: &Config) -> Result<Endpoints
 }
 
 /// The device login: `show` is given the line telling the operator where to
-/// approve. Saves and returns the tokens.
-pub fn login(cfg: &Config, show: &mut dyn FnMut(&str)) -> Result<Tokens, String> {
+/// approve. With `offline`, asks for [`OFFLINE_SCOPE`] as well, so the
+/// refresh token outlives the session that approved it. Saves and returns
+/// the tokens.
+pub fn login(cfg: &Config, offline: bool, show: &mut dyn FnMut(&str)) -> Result<Tokens, String> {
     let c = client()?;
     let ep = discover(&c, cfg)?;
+    // One scope string, built here: a provider that does not offer the
+    // offline scope to this client refuses the whole request with
+    // invalid_scope, which is the right answer and not a quiet downgrade to a
+    // short session the operator did not ask for.
+    let scope = if offline {
+        format!("{SCOPE} {OFFLINE_SCOPE}")
+    } else {
+        SCOPE.to_owned()
+    };
     let (status, d) = post(
         &c,
         &ep.device,
-        &[("client_id", &cfg.client_id), ("scope", SCOPE)],
+        &[("client_id", &cfg.client_id), ("scope", &scope)],
         "device login",
     )?;
     if !(200..300).contains(&status) {
@@ -612,7 +711,8 @@ pub fn login(cfg: &Config, show: &mut dyn FnMut(&str)) -> Result<Tokens, String>
         ];
         let (status, body) = post(&c, &ep.token, &pairs, "token")?;
         match poll_outcome(status, &body, now()) {
-            Poll::Done(t) => {
+            Poll::Done(mut t) => {
+                t.offline = offline;
                 save(cfg, &t)?;
                 return Ok(t);
             }
@@ -667,40 +767,79 @@ pub fn access_token(cfg: &Config) -> Result<String, String> {
     if new.refresh.is_none() {
         new.refresh = Some(refresh);
     }
+    // A refresh answer says nothing about which kind of session it renewed,
+    // so the kind is carried over. The expiry is carried over too when the
+    // answer names none: an offline session's maximum lifespan runs from the
+    // sign-in and not from the last refresh, so the date from the sign-in is
+    // the one that is still true.
+    new.offline = t.offline;
+    new.refresh_expires_at = new.refresh_expires_at.or(t.refresh_expires_at);
     save_locked(cfg, &new)?;
     Ok(new.access)
 }
 
+/// Asks the provider to revoke `refresh`. `false` when the provider offers
+/// no revocation endpoint, refuses, or cannot be reached.
+fn revoke(cfg: &Config, refresh: &str) -> bool {
+    client()
+        .and_then(|c| {
+            let ep = discover(&c, cfg)?;
+            let url = ep.revoke.ok_or_else(String::new)?;
+            let pairs = [
+                ("token", refresh),
+                ("token_type_hint", "refresh_token"),
+                ("client_id", &cfg.client_id),
+            ];
+            post(&c, &url, &pairs, "revocation").map(|(s, _)| (200..300).contains(&s))
+        })
+        .unwrap_or(false)
+}
+
 /// Forgets `cfg`'s sign-in, revoking its refresh token where the provider
 /// offers revocation. Says what was done.
+///
+/// Revoked first and forgotten second, under one hold on the store. An
+/// offline session lives at the provider until it is revoked or its maximum
+/// lifespan is up -- 30 days here -- and the refresh token in the store is
+/// the only thing that can end it, so dropping the entry first and then
+/// failing the revocation would leave a sign-in nothing on this machine can
+/// reach. That is also why an unrevoked offline session is reported in those
+/// words rather than as a quiet "forgotten here".
+///
+/// The lock is therefore held across the revocation's two HTTP calls, which
+/// a concurrent `mwctl auth token` can now wait out ([`LOCK_WAIT`] is 25 s)
+/// and give up on, where before it only ever waited for the store write.
+/// That is the right way round: the one thing a refresh racing a logout must
+/// not do is quietly re-save a token the operator has just asked to have
+/// revoked.
 pub fn logout(cfg: &Config) -> Result<String, String> {
-    let Some(t) = forget(cfg)? else {
+    let _lock = lock(cfg)?;
+    let Some(t) = saved(cfg)? else {
         return Ok(format!("not signed in to {}", cfg.issuer));
     };
-    let revoked = t.refresh.as_deref().is_some_and(|refresh| {
-        client()
-            .and_then(|c| {
-                let ep = discover(&c, cfg)?;
-                let url = ep.revoke.ok_or_else(String::new)?;
-                let pairs = [
-                    ("token", refresh),
-                    ("token_type_hint", "refresh_token"),
-                    ("client_id", &cfg.client_id),
-                ];
-                post(&c, &url, &pairs, "revocation").map(|(s, _)| (200..300).contains(&s))
-            })
-            .unwrap_or(false)
-    });
-    Ok(if revoked {
-        format!(
+    let revoked = t.refresh.as_deref().is_some_and(|r| revoke(cfg, r));
+    forget_locked(cfg)?;
+    Ok(match (revoked, t.offline) {
+        (true, true) => format!(
+            "signed out of {} (the offline session is revoked)",
+            cfg.issuer
+        ),
+        (true, false) => format!(
             "signed out of {} (the refresh token is revoked)",
             cfg.issuer
-        )
-    } else {
-        format!(
+        ),
+        (false, true) => format!(
+            "signed out of {} (forgotten here, but the provider did NOT revoke the offline session: it lives on{} unless it is ended in the provider's account console)",
+            cfg.issuer,
+            match t.refresh_expires_at {
+                Some(until) => format!(" until {}", utc_date(until)),
+                None => String::new(),
+            }
+        ),
+        (false, false) => format!(
             "signed out of {} (forgotten here; the provider did not revoke it)",
             cfg.issuer
-        )
+        ),
     })
 }
 
@@ -710,11 +849,7 @@ pub fn status(cfg: &Config) -> Result<String, String> {
         None => not_signed_in(cfg),
         Some(t) => {
             let left = t.expires_at.saturating_sub(now());
-            let renew = if t.refresh.is_some() {
-                ", renewable"
-            } else {
-                ""
-            };
+            let renew = renewal(&t);
             if left == 0 {
                 format!(
                     "signed in to {} as client {}: the access token has expired{renew}",
@@ -830,7 +965,8 @@ mod tests {
             Poll::Done(Tokens {
                 access: "a".into(),
                 refresh: Some("r".into()),
-                expires_at: 1300
+                expires_at: 1300,
+                ..Tokens::default()
             })
         );
         assert_eq!(
@@ -886,9 +1022,12 @@ mod tests {
             access: "secret-access".into(),
             refresh: Some("secret-refresh".into()),
             expires_at: 5,
+            offline: true,
+            refresh_expires_at: Some(1_767_225_600),
         };
         let s = format!("{t:?}");
         assert!(!s.contains("secret"), "{s}");
+        assert!(s.contains("offline: true"), "{s}");
     }
 
     #[test]
@@ -909,14 +1048,15 @@ mod tests {
             access: "A".into(),
             refresh: Some("RA".into()),
             expires_at: 9,
+            ..Tokens::default()
         };
         save(&a, &ta).unwrap();
         save(
             &b,
             &Tokens {
                 access: "B".into(),
-                refresh: None,
                 expires_at: 7,
+                ..Tokens::default()
             },
         )
         .unwrap();
@@ -949,23 +1089,36 @@ mod tests {
 
     /// A one-thread HTTP/1.1 provider on 127.0.0.1: discovery, device
     /// authorization, and a token endpoint that is pending once, then
-    /// approves; refresh and revocation. Records the token requests.
+    /// approves; refresh and revocation. Records the token requests, and the
+    /// device requests separately, so a test can read the scope that was
+    /// asked for. Like Keycloak, it answers a 30-day `refresh_expires_in`
+    /// when the device request asked for the offline scope and half an hour
+    /// when it did not.
     struct FakeProvider {
         issuer: String,
         seen: Arc<Mutex<Vec<String>>>,
+        devices: Arc<Mutex<Vec<String>>>,
     }
 
     impl FakeProvider {
         fn start() -> FakeProvider {
+            FakeProvider::with_revocation(200)
+        }
+
+        /// `revoke_status` is what the revocation endpoint answers, so a
+        /// logout the provider will not honour can be tested too.
+        fn with_revocation(revoke_status: u16) -> FakeProvider {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let issuer = format!(
                 "http://127.0.0.1:{}/realms/test",
                 listener.local_addr().unwrap().port()
             );
             let seen = Arc::new(Mutex::new(Vec::new()));
-            let (iss, log) = (issuer.clone(), seen.clone());
+            let devices = Arc::new(Mutex::new(Vec::new()));
+            let (iss, log, dev_log) = (issuer.clone(), seen.clone(), devices.clone());
             std::thread::spawn(move || {
                 let mut polls = 0;
+                let mut offline = false;
                 for stream in listener.incoming() {
                     let Ok(mut s) = stream else { continue };
                     let mut r = BufReader::new(s.try_clone().unwrap());
@@ -996,13 +1149,17 @@ mod tests {
                                 "revocation_endpoint": format!("{iss}/revoke"),
                             }),
                         ),
-                        "/device" => (
-                            200,
-                            json!({
-                                "device_code": "dc-1", "user_code": "WXYZ-1234",
-                                "verification_uri": format!("{iss}/device-ui"), "interval": 1, "expires_in": 30,
-                            }),
-                        ),
+                        "/device" => {
+                            offline = body.contains("offline_access");
+                            dev_log.lock().unwrap().push(body.clone());
+                            (
+                                200,
+                                json!({
+                                    "device_code": "dc-1", "user_code": "WXYZ-1234",
+                                    "verification_uri": format!("{iss}/device-ui"), "interval": 1, "expires_in": 30,
+                                }),
+                            )
+                        }
                         "/token" => {
                             log.lock().unwrap().push(body.clone());
                             if body.contains("grant_type=refresh_token") {
@@ -1019,14 +1176,15 @@ mod tests {
                                     (
                                         200,
                                         json!({ "access_token": "access-1", "refresh_token": "refresh-1",
-                                                  "expires_in": 0, "token_type": "Bearer" }),
+                                                  "expires_in": 0, "token_type": "Bearer",
+                                                  "refresh_expires_in": if offline { 2_592_000 } else { 1_800 } }),
                                     )
                                 }
                             }
                         }
                         "/revoke" => {
                             log.lock().unwrap().push(format!("revoke {body}"));
-                            (200, Value::Null)
+                            (revoke_status, Value::Null)
                         }
                         _ => (404, Value::Null),
                     };
@@ -1042,7 +1200,19 @@ mod tests {
                     );
                 }
             });
-            FakeProvider { issuer, seen }
+            FakeProvider {
+                issuer,
+                seen,
+                devices,
+            }
+        }
+
+        fn cfg(&self, dir: &Path) -> Config {
+            Config {
+                issuer: self.issuer.clone(),
+                client_id: "mwctl".into(),
+                store: dir.join("auth.json"),
+            }
         }
     }
 
@@ -1050,19 +1220,23 @@ mod tests {
     fn login_token_refresh_and_logout_against_a_provider() {
         let p = FakeProvider::start();
         let dir = tmp("flow");
-        let cfg = Config {
-            issuer: p.issuer.clone(),
-            client_id: "mwctl".into(),
-            store: dir.join("auth.json"),
-        };
+        let cfg = p.cfg(&dir);
         assert!(access_token(&cfg).unwrap_err().contains("auth login"));
 
         let mut shown = Vec::new();
-        let t = login(&cfg, &mut |l| shown.push(l.to_owned())).unwrap();
+        let t = login(&cfg, false, &mut |l| shown.push(l.to_owned())).unwrap();
         assert_eq!(t.access, "access-1");
+        assert!(!t.offline);
         assert!(
             shown[0].contains("WXYZ-1234") && shown[0].contains("/device-ui"),
             "{shown:?}"
+        );
+        let asked = p.devices.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1);
+        assert!(
+            asked[0].contains("scope=openid+email") && !asked[0].contains("offline_access"),
+            "a plain login asks for no offline scope: {:?}",
+            asked[0]
         );
         let polls = p.seen.lock().unwrap().clone();
         assert_eq!(polls.len(), 2, "pending once, then approved");
@@ -1091,10 +1265,12 @@ mod tests {
             "access-2",
             "valid now: no second refresh"
         );
-        assert!(status(&cfg).unwrap().contains("expires in"));
+        let s = status(&cfg).unwrap();
+        assert!(s.contains("expires in") && s.contains(", renewable"), "{s}");
+        assert!(!s.contains("offline"), "a plain sign-in is not one: {s}");
 
         let out = logout(&cfg).unwrap();
-        assert!(out.contains("revoked"), "{out}");
+        assert!(out.contains("the refresh token is revoked"), "{out}");
         assert!(
             p.seen
                 .lock()
@@ -1105,6 +1281,212 @@ mod tests {
         );
         assert_eq!(saved(&cfg).unwrap(), None);
         assert!(logout(&cfg).unwrap().contains("not signed in"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_offline_login_asks_for_the_scope_keeps_it_and_revokes_it() {
+        let p = FakeProvider::start();
+        let dir = tmp("offline-flow");
+        let cfg = p.cfg(&dir);
+
+        let t = login(&cfg, true, &mut |_| {}).unwrap();
+        assert!(t.offline, "the login asked for an offline session");
+        let asked = p.devices.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1);
+        assert!(
+            asked[0].contains("scope=openid+email+offline_access"),
+            "--offline adds the one scope to the ones a plain login asks for: {:?}",
+            asked[0]
+        );
+        // The provider named a 30-day refresh expiry; status prints the date.
+        let until = t.refresh_expires_at.expect("the provider named an expiry");
+        let s = status(&cfg).unwrap();
+        assert!(
+            s.contains(&format!(
+                "offline session, refresh valid until {}",
+                utc_date(until)
+            )),
+            "{s}"
+        );
+
+        // A refresh is what it always was, and both facts survive it: the
+        // renewed session is still an offline one, and the maximum lifespan
+        // still runs from the sign-in, so the date does not slide forward.
+        assert_eq!(access_token(&cfg).unwrap(), "access-2");
+        assert!(
+            p.seen
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .contains("refresh_token=refresh-1")
+        );
+        let after = saved(&cfg).unwrap().unwrap();
+        assert!(after.offline, "{after:?}");
+        assert_eq!(after.refresh_expires_at, Some(until), "{after:?}");
+
+        // Logout revokes it AT THE PROVIDER: an offline session would
+        // otherwise outlive the store it was forgotten from.
+        let out = logout(&cfg).unwrap();
+        assert!(out.contains("the offline session is revoked"), "{out}");
+        assert!(
+            p.seen
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .starts_with("revoke token=refresh-1"),
+            "{:?}",
+            p.seen.lock().unwrap()
+        );
+        assert_eq!(saved(&cfg).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_offline_session_the_provider_will_not_revoke_is_reported_as_still_alive() {
+        let p = FakeProvider::with_revocation(503);
+        let dir = tmp("offline-unrevoked");
+        let cfg = p.cfg(&dir);
+        let t = login(&cfg, true, &mut |_| {}).unwrap();
+        let out = logout(&cfg).unwrap();
+        assert!(out.contains("did NOT revoke the offline session"), "{out}");
+        assert!(
+            out.contains(&format!(
+                "until {}",
+                utc_date(t.refresh_expires_at.unwrap())
+            )),
+            "it says how long the thing it could not revoke lasts: {out}"
+        );
+        assert_eq!(
+            saved(&cfg).unwrap(),
+            None,
+            "forgotten here all the same, so logout is not a dead end"
+        );
+
+        // A plain sign-in the provider will not revoke says the milder thing
+        // it always said: what is left behind is a session that was going to
+        // expire within the hour anyway.
+        let plain = p.cfg(&tmp("plain-unrevoked"));
+        login(&plain, false, &mut |_| {}).unwrap();
+        let out = logout(&plain).unwrap();
+        assert!(out.contains("the provider did not revoke it"), "{out}");
+        assert!(!out.contains("offline"), "{out}");
+        let _ = std::fs::remove_dir_all(plain.store.parent().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_refresh_expiry_is_read_bounded_and_zero_means_none() {
+        let at = 1_000;
+        let read = |b: Value| tokens(&b, at).unwrap();
+        let t = read(json!({ "access_token": "a", "refresh_expires_in": 2_592_000 }));
+        assert_eq!(t.refresh_expires_at, Some(at + 2_592_000));
+        assert!(
+            !t.offline,
+            "a token response does not say which kind of session it is"
+        );
+        // Keycloak answers 0 for an offline session with no maximum lifespan.
+        assert_eq!(
+            read(json!({ "access_token": "a", "refresh_expires_in": 0 })).refresh_expires_at,
+            None
+        );
+        assert_eq!(
+            read(json!({ "access_token": "a" })).refresh_expires_at,
+            None
+        );
+        assert_eq!(
+            read(json!({ "access_token": "a", "refresh_expires_in": u64::MAX })).refresh_expires_at,
+            Some(at + MAX_REFRESH_EXPIRES_IN),
+            "bounded at a year"
+        );
+        // And the access token's own clamp is untouched by any of it.
+        let both =
+            read(json!({ "access_token": "a", "expires_in": u64::MAX, "refresh_expires_in": 60 }));
+        assert_eq!(
+            (both.expires_at, both.refresh_expires_at),
+            (at + MAX_EXPIRES_IN, Some(at + 60))
+        );
+        let late = tokens(
+            &json!({ "access_token": "a", "refresh_expires_in": 60 }),
+            u64::MAX,
+        )
+        .unwrap();
+        assert_eq!(
+            late.refresh_expires_at,
+            Some(u64::MAX),
+            "saturates instead of overflowing"
+        );
+    }
+
+    #[test]
+    fn a_refresh_expiry_is_printed_as_a_utc_date() {
+        assert_eq!(utc_date(0), "1970-01-01");
+        assert_eq!(utc_date(86_399), "1970-01-01");
+        assert_eq!(utc_date(86_400), "1970-01-02");
+        assert_eq!(utc_date(951_782_400), "2000-02-29", "a leap day");
+        assert_eq!(utc_date(1_767_225_600), "2026-01-01");
+        assert_eq!(
+            utc_date(4_107_542_400),
+            "2100-03-01",
+            "2100 is not a leap year"
+        );
+    }
+
+    #[test]
+    fn what_a_sign_in_is_worth_is_said_in_one_clause() {
+        assert_eq!(renewal(&Tokens::default()), "");
+        assert_eq!(
+            renewal(&Tokens {
+                refresh: Some("r".into()),
+                ..Tokens::default()
+            }),
+            ", renewable"
+        );
+        assert_eq!(
+            renewal(&Tokens {
+                offline: true,
+                refresh: Some("r".into()),
+                refresh_expires_at: Some(1_767_225_600),
+                ..Tokens::default()
+            }),
+            ", offline session, refresh valid until 2026-01-01"
+        );
+        assert_eq!(
+            renewal(&Tokens {
+                offline: true,
+                refresh: Some("r".into()),
+                ..Tokens::default()
+            }),
+            ", offline session",
+            "a provider that names no expiry is not given a date"
+        );
+    }
+
+    #[test]
+    fn an_offline_session_is_remembered_and_an_older_store_is_not_one() {
+        let dir = tmp("offline-store");
+        let cfg = one(&dir);
+        let t = Tokens {
+            access: "A".into(),
+            refresh: Some("R".into()),
+            expires_at: 9,
+            offline: true,
+            refresh_expires_at: Some(1_767_225_600),
+        };
+        save(&cfg, &t).unwrap();
+        assert_eq!(saved(&cfg).unwrap(), Some(t));
+        // An ordinary sign-in's entry carries neither key, so a store written
+        // by an mwctl that had never heard of offline sessions reads as the
+        // short session it is.
+        save(&cfg, &tok()).unwrap();
+        let text = std::fs::read_to_string(&cfg.store).unwrap();
+        assert!(
+            !text.contains("offline") && !text.contains("refresh_expires_at"),
+            "{text}"
+        );
+        assert_eq!(saved(&cfg).unwrap(), Some(tok()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1119,8 +1501,8 @@ mod tests {
     fn tok() -> Tokens {
         Tokens {
             access: "A".into(),
-            refresh: None,
             expires_at: 9,
+            ..Tokens::default()
         }
     }
 

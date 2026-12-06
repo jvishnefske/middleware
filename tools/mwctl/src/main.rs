@@ -1098,16 +1098,13 @@ fn auth(cmd: cli::AuthCmd) -> Result<(), String> {
     use mwctl::auth;
     let cfg = auth::Config::from_env(|k| std::env::var(k).ok())?;
     match cmd {
-        cli::AuthCmd::Login => {
-            let t = auth::login(&cfg, &mut |line| eprintln!("{line}"))?;
-            let renew = if t.refresh.is_some() {
-                ", renewable"
-            } else {
-                ""
-            };
+        cli::AuthCmd::Login { offline } => {
+            let t = auth::login(&cfg, offline, &mut |line| eprintln!("{line}"))?;
             eprintln!(
-                "signed in to {} as client {}{renew}",
-                cfg.issuer, cfg.client_id
+                "signed in to {} as client {}{}",
+                cfg.issuer,
+                cfg.client_id,
+                auth::renewal(&t)
             );
         }
         cli::AuthCmd::Token => println!("{}", auth::access_token(&cfg)?),

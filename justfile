@@ -18,7 +18,7 @@ set positional-arguments
 #   just remote [auth <issuer-url>] [admin <url>] [router <tls/host:port>] [tls <dir>] [clear]
 #   just push lan <file> [index]          a payload or firmware to a discovered board
 #   just push remote <file> <node>        the same through the mesh router, over mTLS
-#   just auth [login|status|token|logout] the operator's sign-in (mwctl auth)
+#   just auth [login [--offline]|status|token|logout]  the operator's sign-in
 #   just demo [all|up|provision|verify|down|updates]
 #   just key [--help]                     keys in an HSM or PKCS#11 token (mw-key)
 #
@@ -107,17 +107,25 @@ key *args:
 
 [doc("Sign in to MW_AUTH_ISSUER (mwctl auth): just auth [login|status|token|logout]; default login")]
 [no-exit-message]
-auth action="login":
+auth action="login" flag="":
     #!/usr/bin/env bash
     set -euo pipefail
+    usage="usage: just auth [login [--offline]|status|token|logout]"
     case "$1" in
       login|status|token|logout) ;;
-      *) echo "usage: just auth [login|status|token|logout]" >&2; exit 2 ;;
+      *) echo "$usage" >&2; exit 2 ;;
+    esac
+    # --offline asks for an offline session (README: a sign-in that lasts),
+    # and belongs to login alone, since that is where the session is chosen.
+    case "${2:-}" in
+      "") ;;
+      --offline) [ "$1" = login ] || { echo "just auth: --offline applies to login only" >&2; exit 2; } ;;
+      *) echo "$usage" >&2; exit 2 ;;
     esac
     remote="$(just _remote-env MW_AUTH_ISSUER)"
     eval "$remote"
     mwctl="$(python3 tests/hil/boards.py)"
-    exec "$mwctl" auth "$1"
+    exec "$mwctl" auth "$1" ${2:+"$2"}
 
 # The end-to-end demo (docs/demo.md): a root of trust on a SoftHSM token, an
 # mTLS Zenoh hub, an OAuth login, and a QEMU client (the x86_64 base image)
