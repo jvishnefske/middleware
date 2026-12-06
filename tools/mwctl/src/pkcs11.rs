@@ -514,14 +514,23 @@ pub struct Pkcs11Chip {
 impl fmt::Debug for Pkcs11Chip {
     // The PIN is never printed.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Pkcs11Chip(key '{}' at {})", self.label, self.at.module.display())
+        write!(
+            f,
+            "Pkcs11Chip(key '{}' at {})",
+            self.label,
+            self.at.module.display()
+        )
     }
 }
 
 impl Pkcs11Chip {
     /// The key labelled `label` in the token at `at`, used with `pin`.
     pub fn new(at: Location, label: impl Into<String>, pin: AuthPin) -> Self {
-        Pkcs11Chip { at, label: label.into(), pin }
+        Pkcs11Chip {
+            at,
+            label: label.into(),
+            pin,
+        }
     }
 
     /// The token key's label.
@@ -713,7 +722,10 @@ mod tests {
         assert!(made.contains("holds no key"), "{made}");
         assert!(chip.public_key(ChipSlot(2)).is_err());
         assert!(chip.sign(ChipSlot(3), b"x").is_err());
-        assert!(!format!("{chip:?}").contains("secret-pin-42"), "the PIN is not printed");
+        assert!(
+            !format!("{chip:?}").contains("secret-pin-42"),
+            "the PIN is not printed"
+        );
     }
 
     /// [`Pkcs11Chip`] on SoftHSM2: the key is made once on the token, a
@@ -737,12 +749,23 @@ mod tests {
             module,
             token: Some("mw-chip".into()),
         };
-        let mut chip = Pkcs11Chip::new(at.clone(), "kd240-dev", AuthPin::new("user-test-1234".into()));
+        let mut chip = Pkcs11Chip::new(
+            at.clone(),
+            "kd240-dev",
+            AuthPin::new("user-test-1234".into()),
+        );
 
-        assert!(!chip.has_key(ChipSlot::DEVICE).unwrap(), "a new token holds no key");
+        assert!(
+            !chip.has_key(ChipSlot::DEVICE).unwrap(),
+            "a new token holds no key"
+        );
         let first = ensure_key(&mut chip, ChipSlot::DEVICE).unwrap();
         assert!(chip.has_key(ChipSlot::DEVICE).unwrap());
-        assert_eq!(ensure_key(&mut chip, ChipSlot::DEVICE).unwrap(), first, "made once");
+        assert_eq!(
+            ensure_key(&mut chip, ChipSlot::DEVICE).unwrap(),
+            first,
+            "made once"
+        );
         let again = chip.generate_key(ChipSlot::DEVICE).unwrap_err().to_string();
         assert!(again.contains("already"), "{again}");
 
@@ -750,10 +773,14 @@ mod tests {
         let raw = chip.sign(ChipSlot::DEVICE, message).unwrap();
         let vk = p256::ecdsa::VerifyingKey::from_sec1_bytes(&first).unwrap();
         let sig = p256::ecdsa::Signature::from_slice(&raw).unwrap();
-        vk.verify(message, &sig).expect("the chip's signature verifies against its key");
+        vk.verify(message, &sig)
+            .expect("the chip's signature verifies against its key");
 
         let mut wrong = Pkcs11Chip::new(at, "kd240-dev", AuthPin::new("wrong-pin-9".into()));
-        let e = wrong.sign(ChipSlot::DEVICE, message).unwrap_err().to_string();
+        let e = wrong
+            .sign(ChipSlot::DEVICE, message)
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("C_Login") && !e.contains("wrong-pin-9"), "{e}");
     }
 

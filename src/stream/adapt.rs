@@ -179,7 +179,12 @@ impl AdapterState {
                 let ch = usize::from(h.channels);
                 let mut n = 0;
                 let mut values = b.i16_values();
-                for o in data.chunks_exact_mut(2).take(usize::from(h.count)) {
+                for o in data
+                    .as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
+                    .take(usize::from(h.count))
+                {
                     let mut sq = 0u64;
                     for i in 0..ch {
                         let v = i64::from(values.next().unwrap_or(0));
@@ -190,7 +195,7 @@ impl AdapterState {
                     let m = u16::try_from(sq.isqrt())
                         .unwrap_or(u16::MAX)
                         .min(i16::MAX as u16);
-                    o.copy_from_slice(&(m as i16).to_le_bytes());
+                    *o = (m as i16).to_le_bytes();
                     n += 1;
                 }
                 // One channel, the IMU's range and scale kept.
@@ -332,7 +337,9 @@ mod tests {
     }
 
     fn levels(data: &[u8]) -> Vec<(u16, u16)> {
-        data.chunks_exact(4)
+        data.as_chunks::<4>()
+            .0
+            .iter()
             .map(|b| {
                 (
                     u16::from_le_bytes([b[0], b[1]]),

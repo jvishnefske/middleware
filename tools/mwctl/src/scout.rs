@@ -559,10 +559,7 @@ mod shell {
         // Hello). A graceful close waits for those to drain, which
         // can take 10+ seconds. We're a CLI tool about to exit: cap
         // it and let the OS reclaim the sockets.
-        let _ = tokio::time::timeout(
-            Duration::from_millis(100),
-            session.close(),
-        ).await;
+        let _ = tokio::time::timeout(Duration::from_millis(100), session.close()).await;
         let ids: Vec<(String, middleware::SenderId)> = heard
             .iter()
             .map(|h| h.zid.as_str())

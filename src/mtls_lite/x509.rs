@@ -58,7 +58,11 @@ fn algorithm<'a>(t: &Tlv<'a>) -> Result<(&'a [u8], Option<&'a [u8]>), CertError>
         return Err(DerError::Unexpected.into());
     }
     let (oid, rest) = der::expect(t.content, der::OID)?;
-    let param = if rest.is_empty() { None } else { Some(der::read(rest)?.0.content) };
+    let param = if rest.is_empty() {
+        None
+    } else {
+        Some(der::read(rest)?.0.content)
+    };
     Ok((oid.content, param))
 }
 
@@ -71,10 +75,15 @@ pub fn common_name(name: &[u8]) -> Result<Option<&str>, CertError> {
             let (oid, rest) = der::expect(atv?.content, der::OID)?;
             if oid.content == OID_CN {
                 let (v, _) = der::read(rest)?;
-                if !matches!(v.tag, der::UTF8_STRING | der::PRINTABLE_STRING | der::IA5_STRING) {
+                if !matches!(
+                    v.tag,
+                    der::UTF8_STRING | der::PRINTABLE_STRING | der::IA5_STRING
+                ) {
                     return Err(DerError::Unexpected.into());
                 }
-                return core::str::from_utf8(v.content).map(Some).map_err(|_| DerError::Unexpected.into());
+                return core::str::from_utf8(v.content)
+                    .map(Some)
+                    .map_err(|_| DerError::Unexpected.into());
             }
         }
     }
@@ -182,8 +191,10 @@ impl Cert<'_> {
         if self.issuer != issuer.subject {
             return Err(CertError::Signature);
         }
-        let key = p256::ecdsa::VerifyingKey::from_sec1_bytes(issuer.public_key).map_err(|_| CertError::Algorithm)?;
-        let sig = p256::ecdsa::Signature::from_der(self.signature).map_err(|_| CertError::Signature)?;
+        let key = p256::ecdsa::VerifyingKey::from_sec1_bytes(issuer.public_key)
+            .map_err(|_| CertError::Algorithm)?;
+        let sig =
+            p256::ecdsa::Signature::from_der(self.signature).map_err(|_| CertError::Signature)?;
         key.verify(self.tbs, &sig).map_err(|_| CertError::Signature)
     }
 

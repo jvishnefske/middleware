@@ -128,7 +128,7 @@ pub fn control_target(node: SenderId) -> [u8; 6] {
 /// The anti-rollback record: what the node has accepted, kept beside the
 /// node's other state (not in the boot-state sector, which `boot.scr`
 /// rewrites with its own keys only).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Record {
     /// A new root's version must exceed this.
     pub floor: u32,
@@ -138,17 +138,6 @@ pub struct Record {
     pub ready: Option<Slot>,
     /// The last signed control counter accepted over the network.
     pub control: u64,
-}
-
-impl Default for Record {
-    fn default() -> Self {
-        Record {
-            floor: 0,
-            versions: [0; 2],
-            ready: None,
-            control: 0,
-        }
-    }
 }
 
 impl Record {
@@ -468,10 +457,10 @@ impl OsUpdates {
             | StateCode::RolledBack => {}
             _ => return Err(HandlerError::Unavailable), // a ready or a trial root: not now
         }
-        if let Ok(b) = self.boot() {
-            if b.active == target {
-                return Err(HandlerError::Unavailable); // never write the committed slot
-            }
+        if let Ok(b) = self.boot()
+            && b.active == target
+        {
+            return Err(HandlerError::Unavailable); // never write the committed slot
         }
         if version.0 <= self.version_floor() {
             return Err(HandlerError::Denied);
@@ -501,7 +490,7 @@ impl OsUpdates {
             return Err(HandlerError::Unavailable); // no begin
         };
         let offset = offset as usize;
-        if offset % CHUNK_LEN != 0 || offset >= t.len as usize {
+        if !offset.is_multiple_of(CHUNK_LEN) || offset >= t.len as usize {
             return Err(HandlerError::InvalidRequest);
         }
         let index = offset / CHUNK_LEN;
@@ -540,7 +529,7 @@ impl OsUpdates {
             let sc = cert.ok_or(HandlerError::Denied)?;
             let c = &sc.cert;
             let for_us = c.kind == CertKind::Os
-                && chips.iter().any(|chip| c.target == *chip)
+                && chips.contains(&c.target)
                 && c.len == t.len
                 && c.sha256 == t.sha256
                 && c.version == t.version

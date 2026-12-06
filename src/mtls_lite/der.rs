@@ -60,7 +60,14 @@ pub fn read(input: &[u8]) -> Result<(Tlv<'_>, &[u8]), DerError> {
     };
     let content = rest.get(..len).ok_or(DerError::Truncated)?;
     let header = input.len() - rest.len();
-    Ok((Tlv { tag, content, raw: &input[..header + len] }, &rest[len..]))
+    Ok((
+        Tlv {
+            tag,
+            content,
+            raw: &input[..header + len],
+        },
+        &rest[len..],
+    ))
 }
 
 /// The first element, which must carry `tag`.
@@ -112,9 +119,11 @@ pub fn push<const N: usize>(out: &mut Vec<u8, N>, tag: u8, content: &[u8]) -> Re
     if n < 0x80 {
         out.push(n as u8).map_err(|_| DerError::Full)?;
     } else if n < 0x100 {
-        out.extend_from_slice(&[0x81, n as u8]).map_err(|_| DerError::Full)?;
+        out.extend_from_slice(&[0x81, n as u8])
+            .map_err(|_| DerError::Full)?;
     } else if n <= 0xffff {
-        out.extend_from_slice(&[0x82, (n >> 8) as u8, n as u8]).map_err(|_| DerError::Full)?;
+        out.extend_from_slice(&[0x82, (n >> 8) as u8, n as u8])
+            .map_err(|_| DerError::Full)?;
     } else {
         return Err(DerError::BadLength);
     }
@@ -138,7 +147,10 @@ mod tests {
             let content = [0xab_u8; 1000];
             let v: Vec<u8, 1100> = wrap(SEQUENCE, &content[..n]).unwrap();
             let (t, rest) = read(&v).unwrap();
-            assert_eq!((t.tag, t.content.len(), rest.len(), t.raw.len()), (SEQUENCE, n, 0, v.len()));
+            assert_eq!(
+                (t.tag, t.content.len(), rest.len(), t.raw.len()),
+                (SEQUENCE, n, 0, v.len())
+            );
         }
     }
 
@@ -148,10 +160,18 @@ mod tests {
         assert_eq!(read(&[0x30]), Err(DerError::Truncated));
         assert_eq!(read(&[0x30, 0x05, 1, 2]), Err(DerError::Truncated));
         assert_eq!(read(&[0x30, 0x80]), Err(DerError::BadLength), "indefinite");
-        assert_eq!(read(&[0x30, 0x81, 0x05, 1, 2, 3, 4, 5]), Err(DerError::BadLength), "not shortest");
+        assert_eq!(
+            read(&[0x30, 0x81, 0x05, 1, 2, 3, 4, 5]),
+            Err(DerError::BadLength),
+            "not shortest"
+        );
         assert_eq!(read(&[0x30, 0x84, 0, 0, 0, 1, 0]), Err(DerError::BadLength));
         assert_eq!(expect(&[0x31, 0x00], SEQUENCE), Err(DerError::Unexpected));
-        assert_eq!(bits(&read(&[0x03, 0x02, 0x01, 0xff]).unwrap().0), Err(DerError::Unexpected), "unused bits");
+        assert_eq!(
+            bits(&read(&[0x03, 0x02, 0x01, 0xff]).unwrap().0),
+            Err(DerError::Unexpected),
+            "unused bits"
+        );
         let mut small: Vec<u8, 4> = Vec::new();
         assert_eq!(push(&mut small, OCTET_STRING, &[0; 8]), Err(DerError::Full));
     }

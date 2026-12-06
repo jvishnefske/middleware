@@ -3,9 +3,9 @@
 //! and the caller decides how to poll it.
 
 use alloc::boxed::Box;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use alloc::format;
 
 use core::future::Future;
 use core::pin::Pin;
@@ -54,7 +54,10 @@ impl Runner {
     }
 
     /// Feeds one event to every root and collects what reaches the sinks.
-    pub fn run<'a>(&'a self, event: Value) -> Pin<Box<dyn Future<Output = Result<Vec<Outcome>, Error>> + Send + 'a>> {
+    pub fn run<'a>(
+        &'a self,
+        event: Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Outcome>, Error>> + Send + 'a>> {
         Box::pin(async move {
             let mut out = Vec::new();
             for &root in &self.graph.roots {
@@ -64,7 +67,11 @@ impl Runner {
         })
     }
 
-    fn step<'a>(&'a self, idx: usize, input: Value) -> Pin<Box<dyn Future<Output = Result<Vec<Outcome>, Error>> + Send + 'a>> {
+    fn step<'a>(
+        &'a self,
+        idx: usize,
+        input: Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Outcome>, Error>> + Send + 'a>> {
         Box::pin(async move {
             let payloads = self.nodes[idx].process(input).await?;
             let succ = &self.graph.succ[idx];
@@ -72,7 +79,10 @@ impl Runner {
                 let node = self.graph.spec.nodes[idx].id.clone();
                 return Ok(payloads
                     .into_iter()
-                    .map(|payload| Outcome { node: node.clone(), payload })
+                    .map(|payload| Outcome {
+                        node: node.clone(),
+                        payload,
+                    })
                     .collect());
             }
             let mut all = Vec::new();

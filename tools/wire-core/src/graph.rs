@@ -152,8 +152,15 @@ pub enum Class {
 
 /// The boolean function kinds, in the order palettes list them. Every
 /// kind, with its arity and settings, is in [`crate::spec::KINDS`].
-pub const FUNCTIONS: [Kind; 7] =
-    [Kind::And, Kind::Or, Kind::Not, Kind::Xor, Kind::Nand, Kind::Nor, Kind::Xnor];
+pub const FUNCTIONS: [Kind; 7] = [
+    Kind::And,
+    Kind::Or,
+    Kind::Not,
+    Kind::Xor,
+    Kind::Nand,
+    Kind::Nor,
+    Kind::Xnor,
+];
 
 impl Kind {
     /// The kind as JSON and the command line spell it.
@@ -402,7 +409,13 @@ pub struct Node {
 impl Node {
     /// A node without a position.
     pub fn new(id: &str, kind: Kind, config: Config) -> Self {
-        Node { id: id.into(), kind, config, x: None, y: None }
+        Node {
+            id: id.into(),
+            kind,
+            config,
+            x: None,
+            y: None,
+        }
     }
 }
 
@@ -428,7 +441,12 @@ pub struct Graph {
 impl Graph {
     /// An empty wiring.
     pub fn new(name: &str) -> Self {
-        Graph { name: name.into(), period_ms: MIN_PERIOD_MS, nodes: Vec::new(), edges: Vec::new() }
+        Graph {
+            name: name.into(),
+            period_ms: MIN_PERIOD_MS,
+            nodes: Vec::new(),
+            edges: Vec::new(),
+        }
     }
 
     /// Parses the JSON form.
@@ -453,12 +471,18 @@ impl Graph {
 
     /// Ids of the nodes with an edge into `id`, in edge order.
     pub fn sources<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {
-        self.edges.iter().filter(move |(_, t)| t == id).map(|(f, _)| f.as_str())
+        self.edges
+            .iter()
+            .filter(move |(_, t)| t == id)
+            .map(|(f, _)| f.as_str())
     }
 
     /// Ids of the nodes `id` has an edge to, in edge order.
     pub fn targets<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {
-        self.edges.iter().filter(move |(f, _)| f == id).map(|(_, t)| t.as_str())
+        self.edges
+            .iter()
+            .filter(move |(f, _)| f == id)
+            .map(|(_, t)| t.as_str())
     }
 
     /// Gives every node without a position one: a column per stage (inputs,
@@ -508,7 +532,9 @@ impl Graph {
 /// Whether `id` may name a node: 1 to [`MAX_ID`] of `A-Z a-z 0-9 _ .`.
 pub fn is_id(id: &str) -> bool {
     (1..=MAX_ID).contains(&id.len())
-        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
 }
 
 fn pin_word(word: &str, prefix: &str) -> Option<u8> {

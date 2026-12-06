@@ -143,7 +143,12 @@ pub fn read_facts<L: Endpoint>(dev: &mut Device<L>) -> Result<Facts, Error> {
     let trust = dev.trust_info()?;
     let fw = dev.fw_info().ok();
     let os = dev.os_info().ok();
-    Ok(Facts { info, trust, fw, os })
+    Ok(Facts {
+        info,
+        trust,
+        fw,
+        os,
+    })
 }
 
 /// Installs and starts the payload `image` of `release`.
@@ -497,5 +502,4 @@ mod tests {
         }
         assert!(matches!(d(None), Decision::Skip(_)));
     }
-
 }

@@ -42,7 +42,10 @@ impl Device for Board {
         self.logs.push(line.to_string());
     }
     fn publish(&mut self, key: Key<'_>, data: &[u8]) -> Result<(), AbiError> {
-        let name = key.as_str().strip_prefix("wire/").expect("a trace key is wire/<channel>");
+        let name = key
+            .as_str()
+            .strip_prefix("wire/")
+            .expect("a trace key is wire/<channel>");
         let value = i32::from_le_bytes(data.try_into().expect("a trace is 4 bytes"));
         self.events.push(Event::Publish(name.to_string(), value));
         Ok(())
@@ -51,10 +54,18 @@ impl Device for Board {
         0
     }
     fn gpio_output(&mut self, pin: u8) -> Result<(), AbiError> {
-        if self.refused.contains(&pin) { Err(AbiError::Unsupported) } else { Ok(()) }
+        if self.refused.contains(&pin) {
+            Err(AbiError::Unsupported)
+        } else {
+            Ok(())
+        }
     }
     fn gpio_input(&mut self, pin: u8, _pull: HostPull) -> Result<(), AbiError> {
-        if self.refused.contains(&pin) { Err(AbiError::Unsupported) } else { Ok(()) }
+        if self.refused.contains(&pin) {
+            Err(AbiError::Unsupported)
+        } else {
+            Ok(())
+        }
     }
     fn gpio_write(&mut self, pin: u8, high: bool) -> Result<(), AbiError> {
         self.events.push(Event::Gpio(pin, high));
@@ -152,7 +163,9 @@ fn compare(
         stimulus(tick, &mut reference);
         if tick > 0 {
             stimulus(tick, payload.device());
-            let ran = payload.tick(tick * graph.period_ms).expect("the tick does not trap");
+            let ran = payload
+                .tick(tick * graph.period_ms)
+                .expect("the tick does not trap");
             assert_eq!(ran, Ticked::Ran, "tick {tick}");
         }
         sim.step(&mut reference);
@@ -182,7 +195,9 @@ fn noise(seed: u32) -> impl FnMut(u32, &mut Board) {
         }
         let row = rows[tick as usize];
         for pin in 1..=3u8 {
-            board.levels.insert(pin, row[usize::from(pin) - 1] >> 23 == 1);
+            board
+                .levels
+                .insert(pin, row[usize::from(pin) - 1] >> 23 == 1);
         }
         for (pin, r) in [(26u8, row[3]), (27, row[4])] {
             let value = match r >> 20 {
@@ -220,11 +235,17 @@ const POOL: [&str; 14] = [
 /// The argument lists a function of `arity` channels is tried with.
 fn arguments(arity: usize) -> Vec<String> {
     let sets: [[&str; 8]; 5] = [
-        ["wide1", "wide2", "mix", "small1", "small2", "r1", "b1", "extreme"],
+        [
+            "wide1", "wide2", "mix", "small1", "small2", "r1", "b1", "extreme",
+        ],
         ["small1", "small2", "r1", "r2", "b1", "b2", "b3", "half"],
-        ["mix", "extreme", "wide2", "wide1", "highest", "lowest", "small1", "r2"],
+        [
+            "mix", "extreme", "wide2", "wide1", "highest", "lowest", "small1", "r2",
+        ],
         ["b1", "b2", "b3", "small1", "wide1", "r1", "r2", "mix"],
-        ["b3", "small2", "small1", "b1", "b2", "mix", "wide2", "extreme"],
+        [
+            "b3", "small2", "small1", "b1", "b2", "mix", "wide2", "extreme",
+        ],
     ];
     sets.iter().map(|set| set[..arity].join(",")).collect()
 }
@@ -232,9 +253,25 @@ fn arguments(arity: usize) -> Vec<String> {
 /// The settings a kind is tried with (`""` for a kind without any).
 fn settings(kind: Kind) -> Vec<&'static str> {
     match kind {
-        Kind::Scale => vec![",mul=3,div=2", ",mul=-7", ",div=-3", ",mul=2147483647,div=-1", ",mul=-2147483648,div=7"],
-        Kind::Clamp => vec![",lo=-100,hi=100", ",lo=0,hi=0", ",lo=-2147483648,hi=5", ",lo=1000,hi=2147483647"],
-        Kind::Hyst => vec![",lo=-500,hi=500", ",lo=1000,hi=3000", ",lo=0,hi=1", ",lo=-2147483648,hi=2147483647"],
+        Kind::Scale => vec![
+            ",mul=3,div=2",
+            ",mul=-7",
+            ",div=-3",
+            ",mul=2147483647,div=-1",
+            ",mul=-2147483648,div=7",
+        ],
+        Kind::Clamp => vec![
+            ",lo=-100,hi=100",
+            ",lo=0,hi=0",
+            ",lo=-2147483648,hi=5",
+            ",lo=1000,hi=2147483647",
+        ],
+        Kind::Hyst => vec![
+            ",lo=-500,hi=500",
+            ",lo=1000,hi=3000",
+            ",lo=0,hi=1",
+            ",lo=-2147483648,hi=2147483647",
+        ],
         Kind::Lowpass => vec![",shift=1", ",shift=4", ",shift=16"],
         Kind::Mean => vec![",n=2", ",n=7", ",n=64"],
         Kind::Debounce => vec![",n=1", ",n=2", ",n=5"],
@@ -247,7 +284,9 @@ fn settings(kind: Kind) -> Vec<&'static str> {
 fn sp1_every_block_computes_what_the_reference_computes() {
     let mut cases = 0;
     // The model-based blocks have tests of their own (tests/model.rs).
-    let blocks = KINDS.into_iter().filter(|k| k.class() == Class::Function && !wire_core::model::is_model(*k));
+    let blocks = KINDS
+        .into_iter()
+        .filter(|k| k.class() == Class::Function && !wire_core::model::is_model(*k));
     for kind in blocks {
         let (fewest, most) = kind.arity();
         let mut arities = vec![fewest, most.min(fewest + 1), most];
@@ -260,7 +299,12 @@ fn sp1_every_block_computes_what_the_reference_computes() {
                     for rate in ["", "@30ms"] {
                         let block = format!("y={}({args}{setting}){rate}", kind.name());
                         let mut statements: Vec<&str> = POOL.to_vec();
-                        statements.extend([block.as_str(), "gpio10=y", "gpio11=y,invert@20ms", "pwm1.0=y"]);
+                        statements.extend([
+                            block.as_str(),
+                            "gpio10=y",
+                            "gpio11=y,invert@20ms",
+                            "pwm1.0=y",
+                        ]);
                         let mut g = wiring(10, &statements);
                         text::set_trace::<&str>(&mut g, &[]).unwrap();
                         let seed = 0x5eed_0000 + (cases as u32) * 97 + (n * 7 + m) as u32;
@@ -287,7 +331,21 @@ fn responses(block: &str, inputs: &[(i32, i32)]) -> Vec<i32> {
     let statement = format!("y={block}");
     let g = wiring(
         10,
-        &["x=adc1", "z=adc2", "half=2048", "sx=sub(x,half)", "sz=sub(z,half)", "u=gpio9", &statement, "gpio3=y", "gpio4=sx", "gpio5=sz", "gpio6=u", "gpio7=x", "gpio8=z"],
+        &[
+            "x=adc1",
+            "z=adc2",
+            "half=2048",
+            "sx=sub(x,half)",
+            "sz=sub(z,half)",
+            "u=gpio9",
+            &statement,
+            "gpio3=y",
+            "gpio4=sx",
+            "gpio5=sz",
+            "gpio6=u",
+            "gpio7=x",
+            "gpio8=z",
+        ],
     );
     let plan = Plan::new(&g).unwrap_or_else(|issues| panic!("{issues:#?}"));
     let mut sim = Sim::new(&plan);
@@ -314,34 +372,94 @@ fn sp2_arithmetic_and_comparisons_are_signed_and_wrap() {
     assert_eq!(at("min(sx,sz,half)", -5, 3), -5);
     assert_eq!(at("max(sx,sz,half)", -5, 3), 2048);
     assert_eq!(at("abs(sx)", -5, 0), 5);
-    assert_eq!((at("gt(sx,sz)", -5, 3), at("gt(sx,sz)", 3, -5), at("gt(sx,sz)", 3, 3)), (0, 1, 0));
-    assert_eq!((at("lt(sx,sz)", -5, 3), at("lt(sx,sz)", 3, -5), at("lt(sx,sz)", 3, 3)), (1, 0, 0));
-    assert_eq!((at("ge(sx,sz)", -5, 3), at("ge(sx,sz)", 3, -5), at("ge(sx,sz)", 3, 3)), (0, 1, 1));
-    assert_eq!((at("le(sx,sz)", -5, 3), at("le(sx,sz)", 3, -5), at("le(sx,sz)", 3, 3)), (1, 0, 1));
+    assert_eq!(
+        (
+            at("gt(sx,sz)", -5, 3),
+            at("gt(sx,sz)", 3, -5),
+            at("gt(sx,sz)", 3, 3)
+        ),
+        (0, 1, 0)
+    );
+    assert_eq!(
+        (
+            at("lt(sx,sz)", -5, 3),
+            at("lt(sx,sz)", 3, -5),
+            at("lt(sx,sz)", 3, 3)
+        ),
+        (1, 0, 0)
+    );
+    assert_eq!(
+        (
+            at("ge(sx,sz)", -5, 3),
+            at("ge(sx,sz)", 3, -5),
+            at("ge(sx,sz)", 3, 3)
+        ),
+        (0, 1, 1)
+    );
+    assert_eq!(
+        (
+            at("le(sx,sz)", -5, 3),
+            at("le(sx,sz)", 3, -5),
+            at("le(sx,sz)", 3, 3)
+        ),
+        (1, 0, 1)
+    );
     assert_eq!((at("eq(sx,sz)", 3, 3), at("eq(sx,sz)", 3, 4)), (1, 0));
     assert_eq!((at("ne(sx,sz)", 3, 3), at("ne(sx,sz)", 3, 4)), (0, 1));
     // select(cond, a, b): a when cond is nonzero.
-    assert_eq!((at("select(sx,sz,half)", -1, 7), at("select(sx,sz,half)", 0, 7)), (7, 2048));
+    assert_eq!(
+        (
+            at("select(sx,sz,half)", -1, 7),
+            at("select(sx,sz,half)", 0, 7)
+        ),
+        (7, 2048)
+    );
     // scale computes in 64 bits and truncates toward zero.
     assert_eq!(at("scale(sx,mul=3,div=2)", 5, 0), 7);
     assert_eq!(at("scale(sx,mul=3,div=2)", -5, 0), -7);
     assert_eq!(at("scale(sx,mul=1000000,div=1000)", 2000, 0), 2_000_000);
     assert_eq!(at("scale(sx,div=-4)", 10, 0), -2);
     assert_eq!(at("scale(sx,mul=1000000)", 2047, 0), 2_047_000_000);
-    assert_eq!(at("scale(sx,mul=2000000)", 2047, 0), (4_094_000_000i64 as u32) as i32, "truncated to 32 bits");
-    assert_eq!((at("clamp(sx,lo=-10,hi=10)", -50, 0), at("clamp(sx,lo=-10,hi=10)", 4, 0), at("clamp(sx,lo=-10,hi=10)", 50, 0)), (-10, 4, 10));
+    assert_eq!(
+        at("scale(sx,mul=2000000)", 2047, 0),
+        (4_094_000_000i64 as u32) as i32,
+        "truncated to 32 bits"
+    );
+    assert_eq!(
+        (
+            at("clamp(sx,lo=-10,hi=10)", -50, 0),
+            at("clamp(sx,lo=-10,hi=10)", 4, 0),
+            at("clamp(sx,lo=-10,hi=10)", 50, 0)
+        ),
+        (-10, 4, 10)
+    );
     // A boolean function reads any nonzero value as true and gives 0 or 1.
     assert_eq!((at("and(sx,sz)", -7, 5), at("and(sx,sz)", -7, 0)), (1, 0));
     assert_eq!((at("xor(sx,sz)", 2, 4), at("xor(sx,sz)", 2, 0)), (0, 1));
     assert_eq!((at("not(sx)", 0, 0), at("not(sx)", -3, 0)), (1, 0));
     assert_eq!((at("nor(sx,sz)", 0, 0), at("or(sx,sz)", 0, -1)), (1, 1));
     // Wrapping, from constants.
-    let g = wiring(10, &["big=2147483647", "one=1", "low=-2147483648", "a=add(big,one)", "big2=2147483647", "m=mul(big,big2)", "n=abs(low)", "d=sub(low,one)"]);
+    let g = wiring(
+        10,
+        &[
+            "big=2147483647",
+            "one=1",
+            "low=-2147483648",
+            "a=add(big,one)",
+            "big2=2147483647",
+            "m=mul(big,big2)",
+            "n=abs(low)",
+            "d=sub(low,one)",
+        ],
+    );
     let plan = Plan::new(&g).unwrap();
     let mut sim = Sim::new(&plan);
     sim.step(&mut Board::default());
     let v = |name: &str| sim.channel(name).unwrap();
-    assert_eq!((v("a"), v("m"), v("n"), v("d")), (i32::MIN, 1, i32::MIN, i32::MAX));
+    assert_eq!(
+        (v("a"), v("m"), v("n"), v("d")),
+        (i32::MIN, 1, i32::MIN, i32::MAX)
+    );
     compare(&g, 3, |_, _| {});
 }
 
@@ -350,36 +468,92 @@ fn sp3_filters_keep_state_between_updates() {
     // lowpass: acc += x - (acc >> shift); y = acc >> shift.
     let step = response("lowpass(x,shift=2)", &[400; 6]);
     assert_eq!(step, [100, 175, 231, 273, 305, 329]);
-    assert_eq!(*response("lowpass(x,shift=2)", &[400; 60]).last().unwrap(), 400, "no loss of precision");
+    assert_eq!(
+        *response("lowpass(x,shift=2)", &[400; 60]).last().unwrap(),
+        400,
+        "no loss of precision"
+    );
     // Negative inputs shift arithmetically.
-    assert_eq!(response("lowpass(sx,shift=1)", &[2048 - 100; 3]), [-50, -75, -88]);
+    assert_eq!(
+        response("lowpass(sx,shift=1)", &[2048 - 100; 3]),
+        [-50, -75, -88]
+    );
     // mean: integrate and dump; the output holds between dumps.
-    assert_eq!(response("mean(x,n=3)", &[3, 6, 9, 30, 30, 31, 1, 1]), [0, 0, 6, 6, 6, 30, 30, 30]);
-    assert_eq!(response("mean(sx,n=2)", &[2048 - 3, 2048 - 4, 2048 + 3, 2048]), [0, -3, -3, 1], "signed, toward zero");
+    assert_eq!(
+        response("mean(x,n=3)", &[3, 6, 9, 30, 30, 31, 1, 1]),
+        [0, 0, 6, 6, 6, 30, 30, 30]
+    );
+    assert_eq!(
+        response("mean(sx,n=2)", &[2048 - 3, 2048 - 4, 2048 + 3, 2048]),
+        [0, -3, -3, 1],
+        "signed, toward zero"
+    );
     // diff: x minus the previous x.
     assert_eq!(response("diff(x)", &[5, 5, 9, 2]), [5, 0, 4, -7]);
     // hyst: on at hi, off at lo, holding between.
-    assert_eq!(response("hyst(x,lo=10,hi=20)", &[15, 20, 15, 11, 10, 19, 25, 0]), [0, 1, 1, 1, 0, 0, 1, 0]);
+    assert_eq!(
+        response("hyst(x,lo=10,hi=20)", &[15, 20, 15, 11, 10, 19, 25, 0]),
+        [0, 1, 1, 1, 0, 0, 1, 0]
+    );
 }
 
 #[test]
 fn sp4_edges_counters_latches_and_timers() {
-    assert_eq!(response("rising(x)", &[0, 5, 9, 0, 0, 1]), [0, 1, 0, 0, 0, 1]);
-    assert_eq!(response("rising(x)", &[7, 7]), [1, 0], "state starts at 0, so high at once is an edge");
-    assert_eq!(response("falling(x)", &[0, 5, 9, 0, 0, 1, 0]), [0, 0, 0, 1, 0, 0, 1]);
+    assert_eq!(
+        response("rising(x)", &[0, 5, 9, 0, 0, 1]),
+        [0, 1, 0, 0, 0, 1]
+    );
+    assert_eq!(
+        response("rising(x)", &[7, 7]),
+        [1, 0],
+        "state starts at 0, so high at once is an edge"
+    );
+    assert_eq!(
+        response("falling(x)", &[0, 5, 9, 0, 0, 1, 0]),
+        [0, 0, 0, 1, 0, 0, 1]
+    );
     // debounce: follows once the input has been stable for n updates.
-    assert_eq!(response("debounce(x,n=3)", &[1, 1, 0, 1, 1, 1, 1, 0, 0, 1, 0, 0, 0, 0]), [0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0]);
+    assert_eq!(
+        response(
+            "debounce(x,n=3)",
+            &[1, 1, 0, 1, 1, 1, 1, 0, 0, 1, 0, 0, 0, 0]
+        ),
+        [0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0]
+    );
     assert_eq!(response("debounce(x,n=1)", &[1, 0, 1]), [1, 0, 1]);
     // count: rising edges of the clock; 0 while reset is nonzero.
-    assert_eq!(response("count(x)", &[0, 1, 1, 0, 1, 0, 9]), [0, 1, 1, 1, 2, 2, 3]);
-    let clocked = [(1, 0), (0, 0), (1, 0), (0, 1), (1, 1), (1, 0), (0, 0), (1, 0)];
-    assert_eq!(responses("count(x,z)", &clocked), [1, 1, 2, 0, 0, 0, 0, 1], "an edge during reset is not counted");
+    assert_eq!(
+        response("count(x)", &[0, 1, 1, 0, 1, 0, 9]),
+        [0, 1, 1, 1, 2, 2, 3]
+    );
+    let clocked = [
+        (1, 0),
+        (0, 0),
+        (1, 0),
+        (0, 1),
+        (1, 1),
+        (1, 0),
+        (0, 0),
+        (1, 0),
+    ];
+    assert_eq!(
+        responses("count(x,z)", &clocked),
+        [1, 1, 2, 0, 0, 0, 0, 1],
+        "an edge during reset is not counted"
+    );
     // latch(set, reset): reset wins.
     let pulses = [(0, 0), (1, 0), (0, 0), (0, 1), (1, 1), (1, 0)];
     assert_eq!(responses("latch(x,z)", &pulses), [0, 1, 1, 0, 0, 1]);
     // ton: on after ceil(ms / period) consecutive nonzero updates (10 ms each).
-    assert_eq!(response("ton(x,ms=30)", &[1, 1, 1, 1, 0, 1, 1, 0, 1, 1, 1]), [0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1]);
-    assert_eq!(response("ton(x,ms=25)", &[1, 1, 1, 1]), [0, 0, 1, 1], "25 ms is three 10 ms updates");
+    assert_eq!(
+        response("ton(x,ms=30)", &[1, 1, 1, 1, 0, 1, 1, 0, 1, 1, 1]),
+        [0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1]
+    );
+    assert_eq!(
+        response("ton(x,ms=25)", &[1, 1, 1, 1]),
+        [0, 0, 1, 1],
+        "25 ms is three 10 ms updates"
+    );
     assert_eq!(response("ton(x,ms=10)", &[0, 1, 0, 1]), [0, 1, 0, 1]);
     // At its own period: 100 ms is two 50 ms updates, on base ticks 0, 5, 10.
     let y = response("ton(x,ms=100)@50ms", &[1; 11]);
@@ -388,7 +562,17 @@ fn sp4_edges_counters_latches_and_timers() {
 
 #[test]
 fn sp5_analog_inputs_constants_and_pwm_outputs() {
-    let g = wiring(10, &["level=adc26", "bias=-7", "sum=add(level,bias)", "pwm0.1=level,freq=2000", "pwm0.0=sum,freq=2000", "pwm2.0=bias"]);
+    let g = wiring(
+        10,
+        &[
+            "level=adc26",
+            "bias=-7",
+            "sum=add(level,bias)",
+            "pwm0.1=level,freq=2000",
+            "pwm0.0=sum,freq=2000",
+            "pwm2.0=bias",
+        ],
+    );
     let mut readings = [0, 100, 100, 4095, -1, 3, 3, 3, 5].into_iter().cycle();
     let mut values: Vec<i32> = Vec::new();
     let history = compare(&g, 9, |tick, board| {
@@ -399,7 +583,14 @@ fn sp5_analog_inputs_constants_and_pwm_outputs() {
     });
     // The first tick sets every duty; after that only a changed one. A
     // read error is 0 and a negative value is duty 0.
-    assert_eq!(history[0], [Event::Pwm(0, 1, 0), Event::Pwm(0, 0, 0), Event::Pwm(2, 0, 0)]);
+    assert_eq!(
+        history[0],
+        [
+            Event::Pwm(0, 1, 0),
+            Event::Pwm(0, 0, 0),
+            Event::Pwm(2, 0, 0)
+        ]
+    );
     assert_eq!(history[1], [Event::Pwm(0, 1, 100), Event::Pwm(0, 0, 93)]);
     assert_eq!(history[2], []);
     assert_eq!(history[3], [Event::Pwm(0, 1, 4095), Event::Pwm(0, 0, 4088)]);
@@ -412,13 +603,44 @@ fn sp5_analog_inputs_constants_and_pwm_outputs() {
     let history = compare(&g, 3, |tick, board| {
         board.analog.insert(1, [5, 700, 655][tick as usize]);
     });
-    assert_eq!(history, [[Event::Pwm(3, 1, 500)], [Event::Pwm(3, 1, 65535)], [Event::Pwm(3, 1, 65500)]]);
+    assert_eq!(
+        history,
+        [
+            [Event::Pwm(3, 1, 500)],
+            [Event::Pwm(3, 1, 65535)],
+            [Event::Pwm(3, 1, 65500)]
+        ]
+    );
 
     // init opens each timer once, at its frequency, and logs a refusal.
-    let g = wiring(10, &["level=adc26", "pwm0.1=level,freq=2000", "pwm0.0=level,freq=2000", "pwm2.0=level", "b=gpio4", "gpio5=b"]);
-    let mut p = load(&g, Board { refused_timers: vec![2], refused: vec![5], ..Board::default() });
+    let g = wiring(
+        10,
+        &[
+            "level=adc26",
+            "pwm0.1=level,freq=2000",
+            "pwm0.0=level,freq=2000",
+            "pwm2.0=level",
+            "b=gpio4",
+            "gpio5=b",
+        ],
+    );
+    let mut p = load(
+        &g,
+        Board {
+            refused_timers: vec![2],
+            refused: vec![5],
+            ..Board::default()
+        },
+    );
     assert_eq!(p.device().opened, [(0, 2000)]);
-    assert_eq!(p.device().logs, ["wire: output gpio 5 refused", "wire: pwm timer 2 refused", "wire w: 2 in, 2 ch, 4 out"]);
+    assert_eq!(
+        p.device().logs,
+        [
+            "wire: output gpio 5 refused",
+            "wire: pwm timer 2 refused",
+            "wire w: 2 in, 2 ch, 4 out"
+        ]
+    );
     assert_eq!(p.next_tick(), Some(10));
 }
 
@@ -431,67 +653,204 @@ fn sp6_a_payload_imports_only_what_it_calls() {
         }
         let (wasm, _) = build(&g, None).unwrap();
         let has = |name: &str| wasm.windows(name.len()).any(|w| w == name.as_bytes());
-        ["log", "set_tick", "gpio_input", "gpio_read", "gpio_output", "gpio_write", "adc_read", "pwm_open", "pwm_set", "publish"]
-            .into_iter()
-            .filter(|n| has(n))
-            .collect::<Vec<_>>()
+        [
+            "log",
+            "set_tick",
+            "gpio_input",
+            "gpio_read",
+            "gpio_output",
+            "gpio_write",
+            "adc_read",
+            "pwm_open",
+            "pwm_set",
+            "publish",
+        ]
+        .into_iter()
+        .filter(|n| has(n))
+        .collect::<Vec<_>>()
     };
     // A wiring of digital pins still needs only ABI 1.
-    assert_eq!(imports(&["a=gpio1", "y=rising(a)", "gpio2=y"], false), ["log", "set_tick", "gpio_input", "gpio_read", "gpio_output", "gpio_write"]);
-    assert_eq!(imports(&["a=adc1", "pwm0.0=a"], false), ["log", "set_tick", "adc_read", "pwm_open", "pwm_set"]);
-    assert_eq!(imports(&["a=5", "b=abs(a)"], true), ["log", "set_tick", "publish"]);
+    assert_eq!(
+        imports(&["a=gpio1", "y=rising(a)", "gpio2=y"], false),
+        [
+            "log",
+            "set_tick",
+            "gpio_input",
+            "gpio_read",
+            "gpio_output",
+            "gpio_write"
+        ]
+    );
+    assert_eq!(
+        imports(&["a=adc1", "pwm0.0=a"], false),
+        ["log", "set_tick", "adc_read", "pwm_open", "pwm_set"]
+    );
+    assert_eq!(
+        imports(&["a=5", "b=abs(a)"], true),
+        ["log", "set_tick", "publish"]
+    );
     assert_eq!(imports(&["a=5", "b=abs(a)"], false), ["log", "set_tick"]);
 }
 
 #[test]
 fn sp7_settings_belong_to_their_kinds_and_have_ranges() {
     let e = |statements: &[&str]| errors(&wiring(10, statements), None);
-    assert_eq!(e(&["x=adc1", "y=lowpass(x)"]), ["y.fn (lowpass) has no shift: set it (1 to 16)"]);
-    assert_eq!(e(&["x=adc1", "y=lowpass(x,shift=17)"]), ["y.fn (lowpass) has shift 17; it must be 1 to 16"]);
-    assert_eq!(e(&["x=adc1", "y=mean(x,n=1)"]), ["y.fn (mean) has n 1; it must be 2 to 4096"]);
-    assert_eq!(e(&["x=adc1", "y=debounce(x,n=60001)"]), ["y.fn (debounce) has n 60001; it must be 1 to 60000"]);
-    assert_eq!(e(&["x=adc1", "y=ton(x,ms=0)"]), ["y.fn (ton) has ms 0; it must be 1 to 3600000"]);
-    assert_eq!(e(&["x=adc1", "y=scale(x,div=0)"]), ["y.fn (scale) divides by 0; div must not be 0"]);
-    assert_eq!(e(&["x=adc1", "y=clamp(x,lo=5,hi=4)"]), ["y.fn (clamp) has lo 5 above hi 4; lo must not exceed hi"]);
+    assert_eq!(
+        e(&["x=adc1", "y=lowpass(x)"]),
+        ["y.fn (lowpass) has no shift: set it (1 to 16)"]
+    );
+    assert_eq!(
+        e(&["x=adc1", "y=lowpass(x,shift=17)"]),
+        ["y.fn (lowpass) has shift 17; it must be 1 to 16"]
+    );
+    assert_eq!(
+        e(&["x=adc1", "y=mean(x,n=1)"]),
+        ["y.fn (mean) has n 1; it must be 2 to 4096"]
+    );
+    assert_eq!(
+        e(&["x=adc1", "y=debounce(x,n=60001)"]),
+        ["y.fn (debounce) has n 60001; it must be 1 to 60000"]
+    );
+    assert_eq!(
+        e(&["x=adc1", "y=ton(x,ms=0)"]),
+        ["y.fn (ton) has ms 0; it must be 1 to 3600000"]
+    );
+    assert_eq!(
+        e(&["x=adc1", "y=scale(x,div=0)"]),
+        ["y.fn (scale) divides by 0; div must not be 0"]
+    );
+    assert_eq!(
+        e(&["x=adc1", "y=clamp(x,lo=5,hi=4)"]),
+        ["y.fn (clamp) has lo 5 above hi 4; lo must not exceed hi"]
+    );
     assert!(e(&["x=adc1", "y=clamp(x,lo=5,hi=5)"]).is_empty());
-    assert_eq!(e(&["x=adc1", "y=hyst(x,lo=5,hi=5)"]), ["y.fn (hyst) has lo 5 and hi 5; lo must be below hi"]);
-    assert_eq!(e(&["x=adc1", "y=hyst(x,hi=5)"]), ["y.fn (hyst) has no lo: set it (-2147483648 to 2147483647)"]);
-    assert_eq!(e(&["x=adc1", "pwm4.0=x"]), ["pwm4.0 (pwm) has timer 4; it must be 0 to 3"]);
-    assert_eq!(e(&["x=adc1", "pwm0.2=x"]), ["pwm0.2 (pwm) has channel 2; it must be 0 to 1"]);
-    assert_eq!(e(&["x=adc1", "pwm0.0=x,freq=0"]), ["pwm0.0 (pwm) has freq_hz 0; it must be 1 to 40000000"]);
-    assert_eq!(e(&["x=adc1", "pwm0.0=x", "pwm0.1=x,freq=50"]), ["pwm0.1 runs PWM timer 0 at 50 Hz but pwm0.0 runs it at 1000 Hz; a timer has one frequency"]);
-    assert_eq!(e(&["x=adc1", "y=sub(x)"]), ["y.fn (sub) reads 1 channel(s); it needs exactly 2 channels"]);
-    assert_eq!(e(&["x=adc1", "y=count(x,x2,x3)", "x2=1", "x3=2"]), ["y.fn (count) reads 3 channel(s); it needs 1 to 2 channels"]);
-    assert_eq!(e(&["x=adc1", "y=gpio1"]), ["GPIO 1 is already used by adc1; one node per pin"]);
+    assert_eq!(
+        e(&["x=adc1", "y=hyst(x,lo=5,hi=5)"]),
+        ["y.fn (hyst) has lo 5 and hi 5; lo must be below hi"]
+    );
+    assert_eq!(
+        e(&["x=adc1", "y=hyst(x,hi=5)"]),
+        ["y.fn (hyst) has no lo: set it (-2147483648 to 2147483647)"]
+    );
+    assert_eq!(
+        e(&["x=adc1", "pwm4.0=x"]),
+        ["pwm4.0 (pwm) has timer 4; it must be 0 to 3"]
+    );
+    assert_eq!(
+        e(&["x=adc1", "pwm0.2=x"]),
+        ["pwm0.2 (pwm) has channel 2; it must be 0 to 1"]
+    );
+    assert_eq!(
+        e(&["x=adc1", "pwm0.0=x,freq=0"]),
+        ["pwm0.0 (pwm) has freq_hz 0; it must be 1 to 40000000"]
+    );
+    assert_eq!(
+        e(&["x=adc1", "pwm0.0=x", "pwm0.1=x,freq=50"]),
+        [
+            "pwm0.1 runs PWM timer 0 at 50 Hz but pwm0.0 runs it at 1000 Hz; a timer has one frequency"
+        ]
+    );
+    assert_eq!(
+        e(&["x=adc1", "y=sub(x)"]),
+        ["y.fn (sub) reads 1 channel(s); it needs exactly 2 channels"]
+    );
+    assert_eq!(
+        e(&["x=adc1", "y=count(x,x2,x3)", "x2=1", "x3=2"]),
+        ["y.fn (count) reads 3 channel(s); it needs 1 to 2 channels"]
+    );
+    assert_eq!(
+        e(&["x=adc1", "y=gpio1"]),
+        ["GPIO 1 is already used by adc1; one node per pin"]
+    );
 
     // A setting on a kind that does not take it names the node.
     let mut g = wiring(10, &["x=adc1", "y=abs(x)", "gpio2=y"]);
-    g.nodes.iter_mut().find(|n| n.id == "y.fn").unwrap().config.shift = Some(3);
-    g.nodes.iter_mut().find(|n| n.id == "gpio2").unwrap().config.value = Some(1);
-    g.nodes.iter_mut().find(|n| n.id == "adc1").unwrap().config.trace = true;
-    g.nodes.iter_mut().find(|n| n.id == "x").unwrap().config.period_ms = Some(20);
+    g.nodes
+        .iter_mut()
+        .find(|n| n.id == "y.fn")
+        .unwrap()
+        .config
+        .shift = Some(3);
+    g.nodes
+        .iter_mut()
+        .find(|n| n.id == "gpio2")
+        .unwrap()
+        .config
+        .value = Some(1);
+    g.nodes
+        .iter_mut()
+        .find(|n| n.id == "adc1")
+        .unwrap()
+        .config
+        .trace = true;
+    g.nodes
+        .iter_mut()
+        .find(|n| n.id == "x")
+        .unwrap()
+        .config
+        .period_ms = Some(20);
     g.nodes.iter_mut().find(|n| n.id == "y").unwrap().config.pin = Some(3);
     let issues = check(&g, None);
-    let about = |id: &str| issues.iter().find(|i| i.node.as_deref() == Some(id)).map(|i| i.message.as_str());
-    assert_eq!(about("y.fn"), Some("y.fn is a function (abs) and takes no 'shift' setting"));
-    assert_eq!(about("gpio2"), Some("gpio2 is a digital output (output) and takes no 'value' setting"));
-    assert_eq!(about("adc1"), Some("adc1 is an analog input (analog) and takes no 'trace' setting"));
-    assert_eq!(about("x"), Some("x is a channel and has no period: it holds the last value written"));
+    let about = |id: &str| {
+        issues
+            .iter()
+            .find(|i| i.node.as_deref() == Some(id))
+            .map(|i| i.message.as_str())
+    };
+    assert_eq!(
+        about("y.fn"),
+        Some("y.fn is a function (abs) and takes no 'shift' setting")
+    );
+    assert_eq!(
+        about("gpio2"),
+        Some("gpio2 is a digital output (output) and takes no 'value' setting")
+    );
+    assert_eq!(
+        about("adc1"),
+        Some("adc1 is an analog input (analog) and takes no 'trace' setting")
+    );
+    assert_eq!(
+        about("x"),
+        Some("x is a channel and has no period: it holds the last value written")
+    );
     assert_eq!(about("y"), Some("y is a channel and takes no pin settings"));
 
     // Against a chip: the pin must have an analog input, the PWM output a pin.
     let g = wiring(10, &["x=adc5", "gpio2=x"]);
-    assert_eq!(errors(&g, Some("rp2350")), ["GPIO 5 has no analog input on this board (analog pins: 26, 27, 28)"]);
+    assert_eq!(
+        errors(&g, Some("rp2350")),
+        ["GPIO 5 has no analog input on this board (analog pins: 26, 27, 28)"]
+    );
     // The Pico keeps GPIO 26 to 28 for the ADC: analog yes, digital no.
     assert!(errors(&wiring(10, &["x=adc26", "gpio2=x"]), Some("rp2350")).is_empty());
-    assert_eq!(errors(&wiring(10, &["x=gpio26", "gpio2=x"]), Some("rp2350")), ["GPIO 26 is taken by the board: the ADC (analog input only)"]);
-    assert_eq!(errors(&wiring(10, &["x=adc40", "gpio2=x"]), Some("rp2350")), ["this board has no GPIO 40"]);
+    assert_eq!(
+        errors(&wiring(10, &["x=gpio26", "gpio2=x"]), Some("rp2350")),
+        ["GPIO 26 is taken by the board: the ADC (analog input only)"]
+    );
+    assert_eq!(
+        errors(&wiring(10, &["x=adc40", "gpio2=x"]), Some("rp2350")),
+        ["this board has no GPIO 40"]
+    );
     let g = wiring(10, &["x=adc34", "pwm0.1=x", "pwm1.1=x"]);
-    assert!(errors(&g, Some("esp32")).is_empty(), "{:?}", errors(&g, Some("esp32")));
-    assert_eq!(errors(&g, Some("rp2350")), ["this board has no GPIO 34", "this board has no PWM output 0.1", "this board has no PWM output 1.1"]);
+    assert!(
+        errors(&g, Some("esp32")).is_empty(),
+        "{:?}",
+        errors(&g, Some("esp32"))
+    );
+    assert_eq!(
+        errors(&g, Some("rp2350")),
+        [
+            "this board has no GPIO 34",
+            "this board has no PWM output 0.1",
+            "this board has no PWM output 1.1"
+        ]
+    );
     // The ESP32 wires PWM 0.1 to GPIO 4.
     let g = wiring(10, &["x=gpio4", "pwm0.1=x"]);
-    assert_eq!(errors(&g, Some("esp32")), ["PWM output 0.1 is GPIO 4 on this board, which gpio4 already uses"]);
+    assert_eq!(
+        errors(&g, Some("esp32")),
+        ["PWM output 0.1 is GPIO 4 on this board, which gpio4 already uses"]
+    );
 }
 
 #[test]
@@ -518,21 +877,63 @@ fn sp8_statements_spell_every_kind_and_format_back() {
     assert_eq!(Graph::from_json(&g.to_json()).unwrap(), g);
     let node = |id: &str| g.node(id).unwrap_or_else(|| panic!("no node {id}"));
     assert_eq!(node("adc26").kind, Kind::Analog);
-    assert_eq!(node("limit.const").config, Config { value: Some(1200), ..Config::default() });
+    assert_eq!(
+        node("limit.const").config,
+        Config {
+            value: Some(1200),
+            ..Config::default()
+        }
+    );
     assert_eq!(node("offset.const").config.value, Some(-7));
-    assert_eq!(node("level.fn").config, Config { shift: Some(4), period_ms: Some(100), ..Config::default() });
-    assert_eq!(node("hot.fn").config, Config { lo: Some(1000), hi: Some(1200), ..Config::default() });
-    assert_eq!(node("pwm0.1").config, Config { timer: Some(0), channel: Some(1), freq_hz: Some(2000), period_ms: Some(100), ..Config::default() });
+    assert_eq!(
+        node("level.fn").config,
+        Config {
+            shift: Some(4),
+            period_ms: Some(100),
+            ..Config::default()
+        }
+    );
+    assert_eq!(
+        node("hot.fn").config,
+        Config {
+            lo: Some(1000),
+            hi: Some(1200),
+            ..Config::default()
+        }
+    );
+    assert_eq!(
+        node("pwm0.1").config,
+        Config {
+            timer: Some(0),
+            channel: Some(1),
+            freq_hz: Some(2000),
+            period_ms: Some(100),
+            ..Config::default()
+        }
+    );
     assert_eq!(node("gpio15").config.period_ms, Some(20));
     // Arguments are ordered: the edges into a function, in order.
     assert_eq!(g.sources("c.fn").collect::<Vec<_>>(), ["button", "hot"]);
     // Only what is set is written, in JSON as in statements.
     let json = g.to_json();
-    assert!(json.contains(r#"{"id":"level.fn","kind":"lowpass","config":{"shift":4,"period_ms":100}}"#), "{json}");
-    assert!(json.contains(r#"{"id":"pwm1.0","kind":"pwm","config":{"timer":1,"channel":0}}"#), "{json}");
+    assert!(
+        json.contains(r#"{"id":"level.fn","kind":"lowpass","config":{"shift":4,"period_ms":100}}"#),
+        "{json}"
+    );
+    assert!(
+        json.contains(r#"{"id":"pwm1.0","kind":"pwm","config":{"timer":1,"channel":0}}"#),
+        "{json}"
+    );
     assert!(json.contains(r#"{"id":"both.fn","kind":"and"}"#), "{json}");
     // The wiring's own period is not a setting, and a default is not written.
-    let g = wiring(20, &["a=adc1@20ms", "y=scale(a,mul=1,div=1)", "pwm0.0=y,freq=1000"]);
+    let g = wiring(
+        20,
+        &[
+            "a=adc1@20ms",
+            "y=scale(a,mul=1,div=1)",
+            "pwm0.0=y,freq=1000",
+        ],
+    );
     assert_eq!(g.node("adc1").unwrap().config.period_ms, None);
     assert_eq!(text::format(&g), ["a=adc1", "y=scale(a)", "pwm0.0=y"]);
 
@@ -544,10 +945,15 @@ fn sp8_statements_spell_every_kind_and_format_back() {
     assert!(bad(&["y=hyst(lo=1,x,hi=2)"]).contains("channels come before settings"));
     assert!(bad(&["y=hyst(x,lo=1,lo=2)"]).contains("lo is given twice"));
     assert!(bad(&["y=sub(x,x)"]).contains("x is given twice"));
-    assert!(bad(&["y=99999999999"]).contains("is not a whole number from -2147483648 to 2147483647"));
+    assert!(
+        bad(&["y=99999999999"]).contains("is not a whole number from -2147483648 to 2147483647")
+    );
     assert!(bad(&["y=adc26,pullup"]).contains("an analog input takes no options"));
     assert!(bad(&["pwm0.1=y,invert"]).contains("takes only freq=<Hz>"));
-    assert!(bad(&["x=adc1", "pwm0.1=x", "pwm0.1=x"]).contains("PWM output 0.1 already follows a channel"));
+    assert!(
+        bad(&["x=adc1", "pwm0.1=x", "pwm0.1=x"])
+            .contains("PWM output 0.1 already follows a channel")
+    );
     assert!(bad(&["y=adc1@fast"]).contains("after '@' comes the update period in ms"));
     assert!(bad(&["y=adc1@10"]).contains("after '@' comes the update period in ms"));
     assert!(bad(&["adc26=gpio1"]).contains("is not a channel name"));
@@ -560,18 +966,32 @@ fn sp9_the_table_of_kinds_is_the_one_description() {
     // Every kind once, under the name JSON spells it with.
     let mut names: Vec<&str> = KINDS.iter().map(|k| k.name()).collect();
     for kind in KINDS {
-        assert_eq!(serde_json::to_string(&kind).unwrap(), format!("\"{}\"", kind.name()));
+        assert_eq!(
+            serde_json::to_string(&kind).unwrap(),
+            format!("\"{}\"", kind.name())
+        );
         assert_eq!(kind.spec().kind, kind);
         for p in kind.spec().params {
-            assert!(wire_core::spec::FIELDS.contains(&p.name), "{} is a Config field", p.name);
+            assert!(
+                wire_core::spec::FIELDS.contains(&p.name),
+                "{} is a Config field",
+                p.name
+            );
             assert!(p.min <= p.max);
             assert!(p.default.is_none_or(|d| (p.min..=p.max).contains(&d)));
-            if matches!(p.ty, wire_core::spec::ParamType::Real | wire_core::spec::ParamType::Text) {
+            if matches!(
+                p.ty,
+                wire_core::spec::ParamType::Real | wire_core::spec::ParamType::Text
+            ) {
                 continue;
             }
             let mut config = Config::default();
-            assert!(config.set(p.name, p.max), "{} takes its largest value", p.name);
-            assert_eq!(config.get(p.name), Some(p.max).filter(|_| p.max != 0));
+            assert!(
+                config.set(p.name, p.max),
+                "{} takes its largest value",
+                p.name
+            );
+            assert_eq!(config.get(p.name), (p.max != 0).then_some(p.max));
         }
     }
     names.sort_unstable();
@@ -582,7 +1002,12 @@ fn sp9_the_table_of_kinds_is_the_one_description() {
     let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
     let kinds = parsed.as_array().unwrap();
     assert_eq!(kinds.len(), KINDS.len());
-    let of = |name: &str| kinds.iter().find(|k| k["kind"] == name).unwrap_or_else(|| panic!("{name}"));
+    let of = |name: &str| {
+        kinds
+            .iter()
+            .find(|k| k["kind"] == name)
+            .unwrap_or_else(|| panic!("{name}"))
+    };
     assert!(json.contains(
         r#"{"kind":"lowpass","class":"function","inputs":[1,1],"outputs":[1,1],"stateful":true,"params":[{"name":"shift","type":"int","min":1,"max":16,"default":null,"required":true},{"name":"period_ms","type":"int","min":10,"max":3600000,"default":null,"required":false}]}"#
     ));
@@ -591,7 +1016,9 @@ fn sp9_the_table_of_kinds_is_the_one_description() {
     assert_eq!(of("input")["inputs"].to_string(), "[0,0]");
     assert!(json.contains(r#"{"kind":"input","class":"source","inputs":[0,0],"outputs":[1,1],"stateful":false,"params":[{"name":"pin","type":"int","min":0,"max":255,"default":null,"required":true},{"name":"pull","type":"pull","min":0,"max":2,"default":0,"required":false,"options":["none","up","down"]},"#));
     assert_eq!(of("pwm")["class"], "sink");
-    assert!(json.contains(r#"{"name":"freq_hz","type":"int","min":1,"max":40000000,"default":1000,"required":false}"#));
+    assert!(json.contains(
+        r#"{"name":"freq_hz","type":"int","min":1,"max":40000000,"default":1000,"required":false}"#
+    ));
     assert_eq!(of("and")["inputs"].to_string(), "[2,8]");
     assert_eq!(of("count")["inputs"].to_string(), "[1,2]");
     assert_eq!(of("scale")["params"][0]["default"], 1);
@@ -601,10 +1028,20 @@ fn sp9_the_table_of_kinds_is_the_one_description() {
 fn ms1_a_node_updates_on_the_ticks_its_period_divides() {
     // Base 10 ms: the pin is read every 20 ms, the copy taken every 50 ms
     // and the output written every 100 ms.
-    let g = wiring(10, &["a=gpio1@20ms", "n=not(a)@50ms", "gpio2=n@100ms", "gpio3=a"]);
+    let g = wiring(
+        10,
+        &["a=gpio1@20ms", "n=not(a)@50ms", "gpio2=n@100ms", "gpio3=a"],
+    );
     let plan = Plan::new(&g).unwrap();
-    let every: Vec<(&str, u32)> = plan.steps.iter().map(|s| (s.id.as_str(), s.every)).collect();
-    assert_eq!(every, [("gpio1", 2), ("n.fn", 5), ("gpio2", 10), ("gpio3", 1)]);
+    let every: Vec<(&str, u32)> = plan
+        .steps
+        .iter()
+        .map(|s| (s.id.as_str(), s.every))
+        .collect();
+    assert_eq!(
+        every,
+        [("gpio1", 2), ("n.fn", 5), ("gpio2", 10), ("gpio3", 1)]
+    );
 
     let mut sim = Sim::new(&plan);
     let mut board = Board::default();
@@ -621,13 +1058,40 @@ fn ms1_a_node_updates_on_the_ticks_its_period_divides() {
     }
     assert_eq!(read_on, [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20]);
     // `a` is 1 from tick 2 and 0 from tick 12; `n` samples it on 0, 5, 10, 15, 20.
-    assert_eq!(n_seen, [1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1]);
+    assert_eq!(
+        n_seen,
+        [
+            1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1
+        ]
+    );
     // gpio2 writes on tick 0, then on 10 and 20 when the level changed;
     // gpio3 follows `a` at the base tick.
-    let gpio2: Vec<&Event> = board.events.iter().filter(|e| matches!(e, Event::Gpio(2, _))).collect();
-    assert_eq!(gpio2, [&Event::Gpio(2, true), &Event::Gpio(2, false), &Event::Gpio(2, true)]);
-    let gpio3: Vec<&Event> = board.events.iter().filter(|e| matches!(e, Event::Gpio(3, _))).collect();
-    assert_eq!(gpio3, [&Event::Gpio(3, false), &Event::Gpio(3, true), &Event::Gpio(3, false)]);
+    let gpio2: Vec<&Event> = board
+        .events
+        .iter()
+        .filter(|e| matches!(e, Event::Gpio(2, _)))
+        .collect();
+    assert_eq!(
+        gpio2,
+        [
+            &Event::Gpio(2, true),
+            &Event::Gpio(2, false),
+            &Event::Gpio(2, true)
+        ]
+    );
+    let gpio3: Vec<&Event> = board
+        .events
+        .iter()
+        .filter(|e| matches!(e, Event::Gpio(3, _)))
+        .collect();
+    assert_eq!(
+        gpio3,
+        [
+            &Event::Gpio(3, false),
+            &Event::Gpio(3, true),
+            &Event::Gpio(3, false)
+        ]
+    );
 
     // The payload does the same, tick for tick.
     let history = compare(&g, 21, |tick, board| {
@@ -661,7 +1125,11 @@ fn ms2_a_multi_rate_chain_matches_the_reference() {
     let mut samples: Vec<i32> = Vec::new();
     let history = compare(&g, 3000, |tick, board| {
         while samples.len() <= tick as usize {
-            let wave = if (samples.len() / 700).is_multiple_of(2) { 600 } else { 3400 };
+            let wave = if (samples.len() / 700).is_multiple_of(2) {
+                600
+            } else {
+                3400
+            };
             samples.push(wave + (lcg.next() % 600) as i32);
         }
         board.analog.insert(26, samples[tick as usize]);
@@ -679,19 +1147,33 @@ fn ms2_a_multi_rate_chain_matches_the_reference() {
     };
     // The decimator dumps on every tenth tick (9, 19, ...), the slower
     // blocks change only on their own ticks, and the output only on its.
-    assert!(published("avg").iter().skip(1).all(|(tick, _)| tick % 10 == 9));
+    assert!(
+        published("avg")
+            .iter()
+            .skip(1)
+            .all(|(tick, _)| tick % 10 == 9)
+    );
     assert!(published("smooth").iter().all(|(tick, _)| tick % 10 == 0));
     let hot = published("hot");
-    assert!(hot.len() >= 4 && hot.iter().all(|(tick, _)| tick % 10 == 0), "{hot:?}");
+    assert!(
+        hot.len() >= 4 && hot.iter().all(|(tick, _)| tick % 10 == 0),
+        "{hot:?}"
+    );
     let lamp: Vec<usize> = history
         .iter()
         .enumerate()
         .filter(|(_, events)| events.iter().any(|e| matches!(e, Event::Gpio(25, _))))
         .map(|(tick, _)| tick)
         .collect();
-    assert!(lamp.len() >= 3 && lamp.iter().all(|tick| tick % 100 == 0), "{lamp:?}");
+    assert!(
+        lamp.len() >= 3 && lamp.iter().all(|tick| tick % 100 == 0),
+        "{lamp:?}"
+    );
     // The first dump is the mean of the first ten samples.
-    assert_eq!(published("avg")[1], (9, samples[..10].iter().sum::<i32>() / 10));
+    assert_eq!(
+        published("avg")[1],
+        (9, samples[..10].iter().sum::<i32>() / 10)
+    );
 }
 
 #[test]
@@ -724,7 +1206,10 @@ fn ms3_random_rates_on_every_node_match_the_reference() {
         let refs: Vec<&str> = statements.iter().map(String::as_str).collect();
         let mut g = wiring(10, &refs);
         text::set_trace::<&str>(&mut g, &[]).unwrap();
-        assert_eq!(text::parse("w", 10, &text::format(&g)).unwrap().edges, g.edges);
+        assert_eq!(
+            text::parse("w", 10, &text::format(&g)).unwrap().edges,
+            g.edges
+        );
         compare(&g, 700, noise(1000 + round));
     }
 }
@@ -732,11 +1217,28 @@ fn ms3_random_rates_on_every_node_match_the_reference() {
 #[test]
 fn ms4_a_period_is_a_multiple_of_the_base_tick() {
     let e = |period: u32, statements: &[&str]| errors(&wiring(period, statements), None);
-    assert_eq!(e(10, &["a=gpio1@15ms", "gpio2=a"]), ["gpio1 updates every 15 ms; that must be a multiple of the scan period (10 ms), at most 3600000 ms"]);
-    assert_eq!(e(20, &["a=gpio1", "gpio2=a@30ms"]), ["gpio2 updates every 30 ms; that must be a multiple of the scan period (20 ms), at most 3600000 ms"]);
+    assert_eq!(
+        e(10, &["a=gpio1@15ms", "gpio2=a"]),
+        [
+            "gpio1 updates every 15 ms; that must be a multiple of the scan period (10 ms), at most 3600000 ms"
+        ]
+    );
+    assert_eq!(
+        e(20, &["a=gpio1", "gpio2=a@30ms"]),
+        [
+            "gpio2 updates every 30 ms; that must be a multiple of the scan period (20 ms), at most 3600000 ms"
+        ]
+    );
     assert_eq!(e(10, &["a=gpio1", "n=not(a)@0ms", "gpio2=n"]).len(), 1);
-    assert_eq!(e(10, &["a=gpio1", "n=not(a)@1ms", "gpio2=n"]).len(), 1, "the ABI's shortest tick is 10 ms");
-    assert_eq!(e(10, &["a=gpio1", "n=not(a)@3600010ms", "gpio2=n"]).len(), 1);
+    assert_eq!(
+        e(10, &["a=gpio1", "n=not(a)@1ms", "gpio2=n"]).len(),
+        1,
+        "the ABI's shortest tick is 10 ms"
+    );
+    assert_eq!(
+        e(10, &["a=gpio1", "n=not(a)@3600010ms", "gpio2=n"]).len(),
+        1
+    );
     assert!(e(10, &["a=gpio1", "n=not(a)@3600000ms", "gpio2=n"]).is_empty());
     assert!(e(50, &["a=gpio1@100ms", "n=not(a)@50ms", "gpio2=n@5000ms"]).is_empty());
     // The base tick is what the payload asks the runtime for.
@@ -744,15 +1246,31 @@ fn ms4_a_period_is_a_multiple_of_the_base_tick() {
     assert_eq!(load(&g, Board::default()).next_tick(), Some(50));
     // The same period on two statements of one pin, or it is an error.
     assert!(text::parse("w", 10, &["a=gpio1@20ms", "b=gpio1@20ms"]).is_ok());
-    assert!(text::parse("w", 10, &["a=gpio1@20ms", "b=gpio1"]).unwrap_err().contains("with other options"));
+    assert!(
+        text::parse("w", 10, &["a=gpio1@20ms", "b=gpio1"])
+            .unwrap_err()
+            .contains("with other options")
+    );
 }
 
 #[test]
 fn ms5_rates_that_share_no_factor_stay_in_step() {
     // Periods of 3, 7 and 11 base ticks line up only every 231 ticks.
-    let g = wiring(10, &["a=gpio1@30ms", "c=count(a)@70ms", "pwm0.0=c@110ms", "gpio2=a"]);
+    let g = wiring(
+        10,
+        &[
+            "a=gpio1@30ms",
+            "c=count(a)@70ms",
+            "pwm0.0=c@110ms",
+            "gpio2=a",
+        ],
+    );
     let history = compare(&g, 3000, noise(5));
-    let duties = history.iter().flatten().filter(|e| matches!(e, Event::Pwm(..))).count();
+    let duties = history
+        .iter()
+        .flatten()
+        .filter(|e| matches!(e, Event::Pwm(..)))
+        .count();
     assert!(duties > 20, "{duties}");
 }
 
@@ -760,12 +1278,27 @@ fn ms5_rates_that_share_no_factor_stay_in_step() {
 fn tu1_a_delay_gives_the_value_of_its_previous_update() {
     assert_eq!(response("delay(x)", &[5, 6, 7, 7, 0]), [0, 5, 6, 7, 7]);
     // Slower than its input: the value its input had at its own last update.
-    assert_eq!(response("delay(x)@30ms", &[1, 2, 3, 4, 5, 6, 7, 8]), [0, 0, 0, 1, 1, 1, 4, 4]);
+    assert_eq!(
+        response("delay(x)@30ms", &[1, 2, 3, 4, 5, 6, 7, 8]),
+        [0, 0, 0, 1, 1, 1, 4, 4]
+    );
     // The capture is at the end of the tick, so it takes this tick's value
     // even of a channel computed after the delay's place in the order.
-    let g = wiring(10, &["prev=delay(sum)", "x=adc1", "one=1", "sum=add(x,one)", "gpio2=prev"]);
+    let g = wiring(
+        10,
+        &[
+            "prev=delay(sum)",
+            "x=adc1",
+            "one=1",
+            "sum=add(x,one)",
+            "gpio2=prev",
+        ],
+    );
     let plan = Plan::new(&g).unwrap();
-    assert_eq!(plan.steps[0].id, "prev.fn", "a delay is a source in the order");
+    assert_eq!(
+        plan.steps[0].id, "prev.fn",
+        "a delay is a source in the order"
+    );
     let mut sim = Sim::new(&plan);
     let mut board = Board::default();
     let mut seen = Vec::new();
@@ -794,7 +1327,10 @@ fn tu2_a_loop_through_a_delay_is_a_divider_or_an_accumulator() {
             other => panic!("{other:?}"),
         })
         .collect();
-    assert_eq!(levels, [false, true, false, true, false, true, false, true, false]);
+    assert_eq!(
+        levels,
+        [false, true, false, true, false, true, false, true, false]
+    );
 
     // Divided again by running the loop at a third of the base rate.
     let g = wiring(10, &["q=delay(nq)@30ms", "nq=not(q)@30ms", "gpio2=q"]);
@@ -803,7 +1339,15 @@ fn tu2_a_loop_through_a_delay_is_a_divider_or_an_accumulator() {
     assert_eq!(changes, [0, 3, 6, 9, 12]);
 
     // An accumulator: acc = acc_prev + x, with pseudo-random x.
-    let mut g = wiring(10, &["x=adc26", "acc=add(acc_prev,x)", "acc_prev=delay(acc)", "pwm0.0=acc"]);
+    let mut g = wiring(
+        10,
+        &[
+            "x=adc26",
+            "acc=add(acc_prev,x)",
+            "acc_prev=delay(acc)",
+            "pwm0.0=acc",
+        ],
+    );
     text::set_trace(&mut g, &["acc"]).unwrap();
     let mut lcg = Lcg(3);
     let mut xs: Vec<i32> = Vec::new();
@@ -824,9 +1368,17 @@ fn tu2_a_loop_through_a_delay_is_a_divider_or_an_accumulator() {
 
     // A wrapping one, over the whole range, with a reset and two rates.
     let statements = [
-        "r=adc26", "step=scale(r,mul=1048583)", "rst=gpio1", "zero=0",
-        "acc=add(held,step)", "next=select(rst,zero,acc)@20ms", "held=delay(next)", "gpio5=acc",
-        "top=max(acc,peak_prev)", "peak_prev=delay(top)@50ms", "pwm0.1=top",
+        "r=adc26",
+        "step=scale(r,mul=1048583)",
+        "rst=gpio1",
+        "zero=0",
+        "acc=add(held,step)",
+        "next=select(rst,zero,acc)@20ms",
+        "held=delay(next)",
+        "gpio5=acc",
+        "top=max(acc,peak_prev)",
+        "peak_prev=delay(top)@50ms",
+        "pwm0.1=top",
     ];
     let mut g = wiring(10, &statements);
     text::set_trace::<&str>(&mut g, &[]).unwrap();
@@ -842,7 +1394,12 @@ fn tu3_a_loop_without_a_delay_is_an_error() {
         .iter()
         .filter(|i| i.severity == Severity::Error)
         .map(|i| {
-            assert!(i.message.ends_with("feeds back into itself; a loop needs a delay in it"), "{}", i.message);
+            assert!(
+                i.message
+                    .ends_with("feeds back into itself; a loop needs a delay in it"),
+                "{}",
+                i.message
+            );
             i.node.as_deref().unwrap()
         })
         .collect();
@@ -851,15 +1408,38 @@ fn tu3_a_loop_without_a_delay_is_an_error() {
     assert!(Plan::new(&g).is_err());
     assert!(build(&g, None).is_err());
     // Stateful blocks other than delay do not cut a loop.
-    for block in ["lowpass(x,shift=2)", "latch(x,a)", "diff(x)", "mean(x,n=2)", "rising(x)"] {
+    for block in [
+        "lowpass(x,shift=2)",
+        "latch(x,a)",
+        "diff(x)",
+        "mean(x,n=2)",
+        "rising(x)",
+    ] {
         let y = format!("y={block}");
         let g = wiring(10, &["a=gpio1", "x=or(a,y)", &y, "gpio2=y"]);
-        assert!(errors(&g, None).iter().any(|m| m.contains("x feeds back into itself")), "{block}");
+        assert!(
+            errors(&g, None)
+                .iter()
+                .any(|m| m.contains("x feeds back into itself")),
+            "{block}"
+        );
     }
     // The same loop with a delay anywhere in it builds.
     for statements in [
-        ["a=gpio1", "x=or(a,yd)", "y=not(x)", "yd=delay(y)", "gpio2=y"],
-        ["a=gpio1", "x=or(a,y)", "xd=delay(x)", "y=not(xd)", "gpio2=y"],
+        [
+            "a=gpio1",
+            "x=or(a,yd)",
+            "y=not(x)",
+            "yd=delay(y)",
+            "gpio2=y",
+        ],
+        [
+            "a=gpio1",
+            "x=or(a,y)",
+            "xd=delay(x)",
+            "y=not(xd)",
+            "gpio2=y",
+        ],
     ] {
         let g = wiring(10, &statements);
         assert!(errors(&g, None).is_empty());
@@ -867,9 +1447,23 @@ fn tu3_a_loop_without_a_delay_is_an_error() {
     }
     // A delay of itself is legal (and stays 0); any other function of itself is not.
     assert!(errors(&wiring(10, &["q=delay(q)", "gpio2=q"]), None).is_empty());
-    assert!(text::parse("w", 10, &["q=not(q)"]).unwrap_err().contains("cannot be its own input (a loop needs a delay in it)"));
+    assert!(
+        text::parse("w", 10, &["q=not(q)"])
+            .unwrap_err()
+            .contains("cannot be its own input (a loop needs a delay in it)")
+    );
     // Two loops through one delay each.
-    let g = wiring(10, &["a=delay(nb)", "b=delay(na)", "na=not(a)", "nb=add(b,na)", "gpio2=nb", "pwm0.0=nb"]);
+    let g = wiring(
+        10,
+        &[
+            "a=delay(nb)",
+            "b=delay(na)",
+            "na=not(a)",
+            "nb=add(b,na)",
+            "gpio2=nb",
+            "pwm0.0=nb",
+        ],
+    );
     compare(&g, 64, |_, _| {});
 }
 
@@ -877,11 +1471,25 @@ fn tu3_a_loop_without_a_delay_is_an_error() {
 fn tu4_one_order_covers_sources_functions_and_sinks() {
     // Statements in any order: every node comes after what feeds it, a
     // delay first of all, and among ready nodes the earliest stated first.
-    let g = wiring(10, &["gpio20=out", "out=add(mid,held)", "held=delay(out)", "mid=abs(raw)", "raw=adc26", "pwm0.0=mid"]);
+    let g = wiring(
+        10,
+        &[
+            "gpio20=out",
+            "out=add(mid,held)",
+            "held=delay(out)",
+            "mid=abs(raw)",
+            "raw=adc26",
+            "pwm0.0=mid",
+        ],
+    );
     let plan = Plan::new(&g).unwrap();
     let order: Vec<&str> = plan.steps.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(order, ["held.fn", "adc26", "mid.fn", "out.fn", "gpio20", "pwm0.0"]);
-    let before = |a: &str, b: &str| order.iter().position(|s| *s == a) < order.iter().position(|s| *s == b);
+    assert_eq!(
+        order,
+        ["held.fn", "adc26", "mid.fn", "out.fn", "gpio20", "pwm0.0"]
+    );
+    let before =
+        |a: &str, b: &str| order.iter().position(|s| *s == a) < order.iter().position(|s| *s == b);
     assert!(before("adc26", "mid.fn") && before("mid.fn", "out.fn") && before("out.fn", "gpio20"));
     // So within one tick a change runs from the pin to the output.
     let mut sim = Sim::new(&plan);
@@ -900,9 +1508,19 @@ fn tu4_one_order_covers_sources_functions_and_sinks() {
 fn tu5_the_largest_wiring_runs_within_one_call() {
     // 127 of at most 128 nodes: a chain of stateful blocks at mixed rates, all traced.
     let mut statements = vec!["c0=adc26".to_string()];
-    let blocks = ["lowpass(P,shift=1)", "diff(P)@20ms", "delay(P)", "abs(P)", "debounce(P,n=2)@30ms", "scale(P,mul=5,div=3)"];
+    let blocks = [
+        "lowpass(P,shift=1)",
+        "diff(P)@20ms",
+        "delay(P)",
+        "abs(P)",
+        "debounce(P,n=2)@30ms",
+        "scale(P,mul=5,div=3)",
+    ];
     for i in 1..63 {
-        statements.push(format!("c{i}={}", blocks[i % blocks.len()].replace('P', &format!("c{}", i - 1))));
+        statements.push(format!(
+            "c{i}={}",
+            blocks[i % blocks.len()].replace('P', &format!("c{}", i - 1))
+        ));
     }
     statements.push("gpio2=c62".into());
     let refs: Vec<&str> = statements.iter().map(String::as_str).collect();
@@ -917,7 +1535,10 @@ fn tr1_a_traced_channel_is_published_when_its_value_changes() {
     let mut g = wiring(10, &["x=adc26", "y=scale(x,div=100)@30ms", "gpio2=y"]);
     text::set_trace(&mut g, &["y"]).unwrap();
     assert!(g.node("y").unwrap().config.trace && !g.node("x").unwrap().config.trace);
-    assert!(g.to_json().contains(r#"{"id":"y","kind":"channel","config":{"trace":true}}"#));
+    assert!(
+        g.to_json()
+            .contains(r#"{"id":"y","kind":"channel","config":{"trace":true}}"#)
+    );
     let xs = [0, 0, 0, 250, 250, 250, 260, 299, 299, 300, 300, 300, 0];
     let history = compare(&g, xs.len() as u32, |tick, board| {
         board.analog.insert(26, xs[tick as usize]);
@@ -963,7 +1584,10 @@ fn tr1_a_traced_channel_is_published_when_its_value_changes() {
     text::set_trace(&mut g, &["v"]).unwrap();
     let (wasm, _) = build(&g, None).unwrap();
     let mut p = Payload::load(&wasm, Raw(Vec::new()), Limits::default()).unwrap();
-    assert_eq!(p.device().0, [("wire/v".to_string(), vec![0xfe, 0xff, 0xff, 0xff])]);
+    assert_eq!(
+        p.device().0,
+        [("wire/v".to_string(), vec![0xfe, 0xff, 0xff, 0xff])]
+    );
     // A refused publication is not retried while the value stays.
     p.tick(10).unwrap();
     assert_eq!(p.device().0.len(), 1);
@@ -972,9 +1596,19 @@ fn tr1_a_traced_channel_is_published_when_its_value_changes() {
 #[test]
 fn tr2_traces_of_every_channel_match_the_reference_in_order() {
     let statements = [
-        "a=gpio1", "b=gpio2@20ms", "r=adc26", "s=adc27@50ms",
-        "both=and(a,b)", "d=sub(r,s)", "f=lowpass(d,shift=2)@20ms", "m=mean(r,n=5)",
-        "e=rising(both)", "c=count(e)", "prev=delay(c)@30ms", "gpio5=prev", "pwm0.0=f",
+        "a=gpio1",
+        "b=gpio2@20ms",
+        "r=adc26",
+        "s=adc27@50ms",
+        "both=and(a,b)",
+        "d=sub(r,s)",
+        "f=lowpass(d,shift=2)@20ms",
+        "m=mean(r,n=5)",
+        "e=rising(both)",
+        "c=count(e)",
+        "prev=delay(c)@30ms",
+        "gpio5=prev",
+        "pwm0.0=f",
     ];
     let mut g = wiring(10, &statements);
     text::set_trace::<&str>(&mut g, &[]).unwrap();
@@ -988,14 +1622,27 @@ fn tr2_traces_of_every_channel_match_the_reference_in_order() {
             _ => None,
         })
         .collect();
-    assert_eq!(first, ["a", "b", "r", "s", "both", "d", "f", "m", "e", "c", "prev"]);
+    assert_eq!(
+        first,
+        ["a", "b", "r", "s", "both", "d", "f", "m", "e", "c", "prev"]
+    );
     // A channel driven at 50 ms is published on those ticks only.
     for (tick, events) in history.iter().enumerate() {
-        if events.iter().any(|e| matches!(e, Event::Publish(n, _) if n == "s")) {
+        if events
+            .iter()
+            .any(|e| matches!(e, Event::Publish(n, _) if n == "s"))
+        {
             assert_eq!(tick % 5, 0);
         }
     }
-    assert!(history.iter().flatten().filter(|e| matches!(e, Event::Publish(..))).count() > 3000);
+    assert!(
+        history
+            .iter()
+            .flatten()
+            .filter(|e| matches!(e, Event::Publish(..)))
+            .count()
+            > 3000
+    );
 
     // A traced channel nothing reads is used, and a wiring that only
     // traces is not one that does nothing.
@@ -1003,13 +1650,27 @@ fn tr2_traces_of_every_channel_match_the_reference_in_order() {
     assert_eq!(check(&g, None).len(), 2);
     text::set_trace(&mut g, &["r"]).unwrap();
     assert!(check(&g, None).is_empty());
-    assert_eq!(text::command_line(&g), "mwctl wire --name w --trace r=adc26");
-    assert!(text::set_trace(&mut g, &["nope"]).unwrap_err().contains("no channel 'nope'"));
-    assert!(text::set_trace(&mut g, &["adc26"]).unwrap_err().contains("no channel 'adc26'"));
+    assert_eq!(
+        text::command_line(&g),
+        "mwctl wire --name w --trace r=adc26"
+    );
+    assert!(
+        text::set_trace(&mut g, &["nope"])
+            .unwrap_err()
+            .contains("no channel 'nope'")
+    );
+    assert!(
+        text::set_trace(&mut g, &["adc26"])
+            .unwrap_err()
+            .contains("no channel 'adc26'")
+    );
     // Some channels: the command line names them.
     let mut g = wiring(20, &["r=adc26", "y=abs(r)@40ms", "gpio2=y"]);
     text::set_trace(&mut g, &["y"]).unwrap();
-    assert_eq!(text::command_line(&g), "mwctl wire --name w --period 20 --trace y r=adc26 'y=abs(r)@40ms' gpio2=y");
+    assert_eq!(
+        text::command_line(&g),
+        "mwctl wire --name w --period 20 --trace y r=adc26 'y=abs(r)@40ms' gpio2=y"
+    );
 }
 
 #[test]
@@ -1034,7 +1695,15 @@ fn tr3_json_wirings_with_any_node_ids_run_like_their_statements() {
     assert!(check(&g, None).is_empty(), "{:?}", check(&g, None));
     assert_eq!(
         text::format(&g),
-        ["raw=adc26@40ms", "three=3", "hot=hyst(raw,lo=1000,hi=2000)", "also=hyst(raw,lo=1000,hi=2000)", "prod=mul(hot,three)", "pwm1.1=prod,freq=500@60ms", "gpio4=also,invert"]
+        [
+            "raw=adc26@40ms",
+            "three=3",
+            "hot=hyst(raw,lo=1000,hi=2000)",
+            "also=hyst(raw,lo=1000,hi=2000)",
+            "prod=mul(hot,three)",
+            "pwm1.1=prod,freq=500@60ms",
+            "gpio4=also,invert"
+        ]
     );
     let history = compare(&g, 300, noise(31));
     assert!(history.iter().flatten().any(|e| *e == Event::Pwm(1, 1, 3)));
@@ -1044,7 +1713,12 @@ fn tr3_json_wirings_with_any_node_ids_run_like_their_statements() {
         r#"{"name":"w","nodes":[{"id":"a","kind":"const","config":{"value":2147483648}}],"edges":[]}"#,
         r#"{"name":"w","nodes":[{"id":"a","kind":"channel","config":{"trace":1}}],"edges":[]}"#,
     ] {
-        assert!(Graph::from_json(bad).unwrap_err().starts_with("wiring json:"), "{bad}");
+        assert!(
+            Graph::from_json(bad)
+                .unwrap_err()
+                .starts_with("wiring json:"),
+            "{bad}"
+        );
     }
     let _ = Node::new("a", Kind::Channel, Config::default());
 }

@@ -1360,8 +1360,10 @@ mod tests {
     const SENSOR_STREAM: &str = include_str!("../../../web/test/fixtures/sensor_stream.wat");
 
     fn i32_at(data: &[u8]) -> Vec<i32> {
-        data.chunks_exact(4)
-            .map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        data.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&b| i32::from_le_bytes(b))
             .collect()
     }
 

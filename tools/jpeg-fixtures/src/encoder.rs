@@ -374,8 +374,10 @@ pub fn encode(width: u16, height: u16, rgb: &[u8], quality: u8) -> Result<Vec<u8
         return Err(EncodeError::Size);
     }
     let planes: Vec<[i32; 3]> = rgb
-        .chunks_exact(3)
-        .map(|p| ycbcr(i32::from(p[0]), i32::from(p[1]), i32::from(p[2])))
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|&[r, g, b]| ycbcr(i32::from(r), i32::from(g), i32::from(b)))
         .collect();
     // Sample of component `c` at (x, y), edges replicated.
     let at = |c: usize, x: usize, y: usize| planes[y.min(h - 1) * w + x.min(w - 1)][c];

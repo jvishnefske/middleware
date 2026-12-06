@@ -175,7 +175,11 @@ pub fn round_sat(v: f64) -> i32 {
     }
     let t = libm::trunc(v);
     // v - t is exact: below 2^52 it has no more bits than v, above v is whole.
-    let r = if libm::fabs(v - t) >= 0.5 { t + libm::copysign(1.0, v) } else { t };
+    let r = if libm::fabs(v - t) >= 0.5 {
+        t + libm::copysign(1.0, v)
+    } else {
+        t
+    };
     fmax(fmin(r, 2_147_483_647.0), -2_147_483_648.0) as i32
 }
 
@@ -347,7 +351,12 @@ impl Program {
                 count[pool] - 1
             });
         }
-        Locals { kept, slot, conditions: count[1], reals: count[0] }
+        Locals {
+            kept,
+            slot,
+            conditions: count[1],
+            reals: count[0],
+        }
     }
 }
 
@@ -481,7 +490,10 @@ impl Builder {
         Program {
             ops,
             init,
-            stores: stores.into_iter().map(|(k, v)| (k, renamed[v as usize])).collect(),
+            stores: stores
+                .into_iter()
+                .map(|(k, v)| (k, renamed[v as usize]))
+                .collect(),
             outputs: outputs.into_iter().map(|v| renamed[v as usize]).collect(),
             faults,
         }
@@ -503,7 +515,11 @@ pub struct Helpers {
 impl Helpers {
     /// Builds the three programs.
     pub fn new() -> Self {
-        Helpers { sin: sin_program(), atan2: atan2_program(), tanh: tanh_program() }
+        Helpers {
+            sin: sin_program(),
+            atan2: atan2_program(),
+            tanh: tanh_program(),
+        }
     }
 }
 

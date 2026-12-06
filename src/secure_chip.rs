@@ -118,7 +118,10 @@ mod tests {
 
     #[test]
     fn a_chip_with_a_key_is_not_asked_to_make_one() {
-        let mut chip = Fake { key: Some([0x02; P256_KEY_LEN]), ..Fake::default() };
+        let mut chip = Fake {
+            key: Some([0x02; P256_KEY_LEN]),
+            ..Fake::default()
+        };
         ensure_key(&mut chip, Slot::DEVICE).unwrap();
         assert_eq!(chip.generated, 0);
     }

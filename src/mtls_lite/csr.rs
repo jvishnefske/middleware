@@ -64,7 +64,11 @@ pub fn point<C: SecureChip>(chip: &mut C, slot: Slot) -> Result<[u8; 65], CsrErr
 }
 
 /// The request, DER.
-pub fn der<C: SecureChip>(chip: &mut C, slot: Slot, cn: &str) -> Result<Vec<u8, MAX_DER>, CsrError<C::Error>> {
+pub fn der<C: SecureChip>(
+    chip: &mut C,
+    slot: Slot,
+    cn: &str,
+) -> Result<Vec<u8, MAX_DER>, CsrError<C::Error>> {
     if cn.is_empty() || cn.chars().count() > 64 {
         return Err(CsrError::Name);
     }
@@ -72,8 +76,10 @@ pub fn der<C: SecureChip>(chip: &mut C, slot: Slot, cn: &str) -> Result<Vec<u8, 
     // CertificationRequestInfo: version 0, subject, key, attributes [0] {}.
     let mut info: Vec<u8, MAX_DER> = Vec::new();
     der::push(&mut info, der::INTEGER, &[0])?;
-    info.extend_from_slice(&name(cn)?).map_err(|_| DerError::Full)?;
-    info.extend_from_slice(&spki(&point)?).map_err(|_| DerError::Full)?;
+    info.extend_from_slice(&name(cn)?)
+        .map_err(|_| DerError::Full)?;
+    info.extend_from_slice(&spki(&point)?)
+        .map_err(|_| DerError::Full)?;
     der::push(&mut info, 0xa0, &[])?;
     let info: Vec<u8, MAX_DER> = der::wrap(der::SEQUENCE, &info)?;
 
@@ -82,7 +88,8 @@ pub fn der<C: SecureChip>(chip: &mut C, slot: Slot, cn: &str) -> Result<Vec<u8, 
     let sig_der = sig.to_der();
     let mut bits: Vec<u8, 80> = Vec::new();
     bits.push(0).map_err(|_| DerError::Full)?;
-    bits.extend_from_slice(sig_der.as_bytes()).map_err(|_| DerError::Full)?;
+    bits.extend_from_slice(sig_der.as_bytes())
+        .map_err(|_| DerError::Full)?;
 
     let mut alg: Vec<u8, 16> = Vec::new();
     der::push(&mut alg, der::OID, OID_ECDSA_SHA256)?;
@@ -94,7 +101,12 @@ pub fn der<C: SecureChip>(chip: &mut C, slot: Slot, cn: &str) -> Result<Vec<u8, 
 }
 
 /// The request, PEM ("CERTIFICATE REQUEST"), into `out`; its length.
-pub fn pem<C: SecureChip>(chip: &mut C, slot: Slot, cn: &str, out: &mut [u8]) -> Result<usize, CsrError<C::Error>> {
+pub fn pem<C: SecureChip>(
+    chip: &mut C,
+    slot: Slot,
+    cn: &str,
+    out: &mut [u8],
+) -> Result<usize, CsrError<C::Error>> {
     let d = der(chip, slot, cn)?;
     pem::encode("CERTIFICATE REQUEST", &d, out).ok_or(CsrError::Der(DerError::Full))
 }

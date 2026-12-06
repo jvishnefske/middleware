@@ -9,8 +9,12 @@ use wasm_host::{AbiError, Device, Limits, Payload, Pull as HostPull};
 use wire_core::graph::{Config, FUNCTIONS, Graph, Kind, Node, Pull};
 use wire_core::{Plan, Severity, build, check, has_errors, text};
 
-const LAMP: [&str; 4] =
-    ["button=gpio15,pullup,invert", "armed=gpio14,pulldown", "lit=and(button,armed)", "gpio25=lit"];
+const LAMP: [&str; 4] = [
+    "button=gpio15,pullup,invert",
+    "armed=gpio14,pulldown",
+    "lit=and(button,armed)",
+    "gpio25=lit",
+];
 
 fn lamp() -> Graph {
     text::parse("lamp", 10, &LAMP).expect("the lamp statements parse")
@@ -98,7 +102,15 @@ fn wr1_statements_build_the_graph_and_format_back() {
             ("gpio25", Kind::Output),
         ]
     );
-    assert_eq!(g.node("gpio15").unwrap().config, Config { pin: Some(15), pull: Pull::Up, invert: true, ..Config::default() });
+    assert_eq!(
+        g.node("gpio15").unwrap().config,
+        Config {
+            pin: Some(15),
+            pull: Pull::Up,
+            invert: true,
+            ..Config::default()
+        }
+    );
     assert!(errors(&g, Some("rp2350")).is_empty());
     assert_eq!(text::format(&g), LAMP);
     assert_eq!(text::parse("lamp", 10, &text::format(&g)).unwrap(), g);
@@ -148,7 +160,12 @@ fn wr2_the_json_form_round_trips_and_is_strict() {
         r#"{"name":"w","nodes":[{"id":"a","kind":"input","config":{"pin":300}}],"edges":[]}"#,
         r#"{"name":"w","nodes":[],"edges":[],"extra":1}"#,
     ] {
-        assert!(Graph::from_json(bad).unwrap_err().starts_with("wiring json:"), "{bad}");
+        assert!(
+            Graph::from_json(bad)
+                .unwrap_err()
+                .starts_with("wiring json:"),
+            "{bad}"
+        );
     }
 }
 
@@ -170,7 +187,14 @@ fn wr2_layout_puts_stages_in_columns_and_keeps_set_positions() {
 #[test]
 fn wr3_connections_follow_the_three_rules() {
     let node = |id: &str, kind: Kind, pin: Option<u8>| {
-        Node::new(id, kind, Config { pin, ..Config::default() })
+        Node::new(
+            id,
+            kind,
+            Config {
+                pin,
+                ..Config::default()
+            },
+        )
     };
     let mut g = Graph::new("w");
     g.nodes = vec![
@@ -210,15 +234,22 @@ fn wr3_connections_follow_the_three_rules() {
 fn wr3_sources_pins_loops_and_names_are_checked() {
     let mut g = lamp();
     g.edges.push(("gpio14".into(), "button".into()));
-    assert!(errors(&g, None)[0].contains("channel button is driven by gpio15 and gpio14; a channel has one source"));
+    assert!(
+        errors(&g, None)[0]
+            .contains("channel button is driven by gpio15 and gpio14; a channel has one source")
+    );
 
     let mut g = lamp();
-    g.nodes.push(Node::new("x.fn", Kind::Not, Config::default()));
+    g.nodes
+        .push(Node::new("x.fn", Kind::Not, Config::default()));
     g.edges.push(("lit".into(), "x.fn".into()));
     g.edges.push(("x.fn".into(), "armed".into()));
     g.edges.retain(|(f, _)| f != "gpio14");
     let e = errors(&g, None);
-    assert!(e.iter().any(|m| m.contains("armed feeds back into itself")), "{e:#?}");
+    assert!(
+        e.iter().any(|m| m.contains("armed feeds back into itself")),
+        "{e:#?}"
+    );
     assert!(Plan::new(&g).is_err());
 
     let mut g = lamp();
@@ -234,7 +265,10 @@ fn wr3_sources_pins_loops_and_names_are_checked() {
     let e = errors(&g, None);
     assert!(e[0].contains("name must be 1 to 24"));
     assert!(e[1].contains("scan period is 5 ms; it must be 10 to 60000"));
-    assert!(e.iter().any(|m| m.contains("a channel name is a lower-case letter")));
+    assert!(
+        e.iter()
+            .any(|m| m.contains("a channel name is a lower-case letter"))
+    );
 
     assert!(errors(&Graph::new("w"), None)[0].contains("the wiring is empty"));
 
@@ -242,8 +276,16 @@ fn wr3_sources_pins_loops_and_names_are_checked() {
     let g = text::parse("w", 10, &["a=gpio1", "b=gpio2"]).unwrap();
     let issues = check(&g, None);
     assert!(!has_errors(&issues));
-    assert!(issues.iter().any(|i| i.message.contains("channel a is not used")));
-    assert!(issues.iter().any(|i| i.message.contains("no digital output")));
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.message.contains("channel a is not used"))
+    );
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.message.contains("no digital output"))
+    );
     assert!(build(&g, None).is_ok());
 }
 
@@ -276,7 +318,11 @@ fn wr5_the_payload_sets_up_the_pins_and_follows_the_inputs() {
     }
     assert_eq!(p.next_tick(), Some(10));
     p.tick(10).unwrap();
-    assert_eq!(p.device().writes.len(), 1, "an unchanged output is not written again");
+    assert_eq!(
+        p.device().writes.len(),
+        1,
+        "an unchanged output is not written again"
+    );
     p.device().levels.insert(14, true);
     p.tick(20).unwrap();
     assert_eq!(p.device().writes, [(25, false), (25, true)]);
@@ -287,9 +333,18 @@ fn wr5_the_payload_sets_up_the_pins_and_follows_the_inputs() {
 
 #[test]
 fn wr5_a_refused_pin_is_logged_and_reads_false() {
-    let board = Board { refused: vec![14], ..Board::default() };
+    let board = Board {
+        refused: vec![14],
+        ..Board::default()
+    };
     let mut p = run(&lamp(), board);
-    assert_eq!(p.device().logs, ["wire: input gpio 14 refused", "wire lamp: 2 in, 3 ch, 1 out"]);
+    assert_eq!(
+        p.device().logs,
+        [
+            "wire: input gpio 14 refused",
+            "wire lamp: 2 in, 3 ch, 1 out"
+        ]
+    );
     p.device().levels.insert(14, true);
     p.tick(10).unwrap();
     assert!(!driven(p.device())[&25]);
@@ -312,7 +367,8 @@ fn wr6_every_function_matches_the_reference_on_every_input() {
                 p.device().levels.insert(pin, bits >> pin & 1 == 1);
             }
             p.tick(u32::from(bits) * 10).unwrap();
-            let want: BTreeMap<u8, bool> = plan.eval(|pin| bits >> pin & 1 == 1).into_iter().collect();
+            let want: BTreeMap<u8, bool> =
+                plan.eval(|pin| bits >> pin & 1 == 1).into_iter().collect();
             assert_eq!(driven(p.device()), want, "{} of {bits:03b}", kind.name());
             assert_ne!(want[&10], want[&11]);
         }

@@ -180,7 +180,13 @@ impl<'a> Command<'a> {
         let Some(op) = key.as_str().strip_prefix("sys/os/") else {
             return Ok(None);
         };
-        let empty = |c| if body.is_empty() { Ok(Some(c)) } else { Err(bad) };
+        let empty = |c| {
+            if body.is_empty() {
+                Ok(Some(c))
+            } else {
+                Err(bad)
+            }
+        };
         match op {
             "info" => empty(Command::Info),
             "reboot" => Ok(Some(Command::Reboot {
@@ -198,8 +204,15 @@ impl<'a> Command<'a> {
                 }
                 let len = u32_at(body, 0).ok_or(bad)?;
                 let version = Version(u32_at(body, 4).ok_or(bad)?);
-                let sha256 = body.get(8..40).and_then(|s| <[u8; 32]>::try_from(s).ok()).ok_or(bad)?;
-                Ok(Some(Command::Begin { len, version, sha256 }))
+                let sha256 = body
+                    .get(8..40)
+                    .and_then(|s| <[u8; 32]>::try_from(s).ok())
+                    .ok_or(bad)?;
+                Ok(Some(Command::Begin {
+                    len,
+                    version,
+                    sha256,
+                }))
             }
             "chunk" => {
                 let offset = u32_at(body, 0).ok_or(bad)?;
@@ -236,7 +249,11 @@ impl<'a> Command<'a> {
     /// Writes the body into `out`; the length, or `None` if it does not fit.
     pub fn encode_body(&self, out: &mut [u8]) -> Option<usize> {
         match *self {
-            Command::Begin { len, version, sha256 } => {
+            Command::Begin {
+                len,
+                version,
+                sha256,
+            } => {
                 let out = out.get_mut(..BEGIN_LEN)?;
                 out[0..4].copy_from_slice(&len.to_le_bytes());
                 out[4..8].copy_from_slice(&version.0.to_le_bytes());
@@ -251,16 +268,16 @@ impl<'a> Command<'a> {
                 Some(n)
             }
             Command::Commit { cert: Some(c) } => c.encode(out),
-            Command::Reboot { control } | Command::Confirm { control } | Command::Abort { control } => {
-                match control {
-                    None => Some(0),
-                    Some(c) => {
-                        let b = c.encode();
-                        out.get_mut(..b.len())?.copy_from_slice(&b);
-                        Some(b.len())
-                    }
+            Command::Reboot { control }
+            | Command::Confirm { control }
+            | Command::Abort { control } => match control {
+                None => Some(0),
+                Some(c) => {
+                    let b = c.encode();
+                    out.get_mut(..b.len())?.copy_from_slice(&b);
+                    Some(b.len())
                 }
-            }
+            },
             Command::Commit { cert: None } | Command::Info => Some(0),
         }
     }
@@ -296,8 +313,15 @@ mod tests {
         let data = [9u8; 100];
         let cmds = [
             Command::Info,
-            Command::Begin { len: 1000, version: Version(0x0001_0002), sha256: [7; 32] },
-            Command::Chunk { offset: 65536, data: &data },
+            Command::Begin {
+                len: 1000,
+                version: Version(0x0001_0002),
+                sha256: [7; 32],
+            },
+            Command::Chunk {
+                offset: 65536,
+                data: &data,
+            },
             Command::Commit { cert: None },
             Command::Commit { cert: Some(cert()) },
             Command::Reboot { control: None },
@@ -312,7 +336,12 @@ mod tests {
         ];
         for cmd in cmds {
             let n = cmd.encode_body(&mut buf).unwrap();
-            assert_eq!(Command::parse(cmd.key(), &buf[..n]), Ok(Some(cmd)), "{:?}", cmd.key());
+            assert_eq!(
+                Command::parse(cmd.key(), &buf[..n]),
+                Ok(Some(cmd)),
+                "{:?}",
+                cmd.key()
+            );
         }
     }
 
@@ -320,23 +349,48 @@ mod tests {
     fn the_begin_body_matches_fw() {
         // The layout sys/fw/begin uses: [len][version][sha256], little-endian.
         let mut b = [0u8; BEGIN_LEN];
-        let n = Command::Begin { len: 0x0102_0304, version: Version(5), sha256: [1; 32] }
-            .encode_body(&mut b)
-            .unwrap();
+        let n = Command::Begin {
+            len: 0x0102_0304,
+            version: Version(5),
+            sha256: [1; 32],
+        }
+        .encode_body(&mut b)
+        .unwrap();
         assert_eq!(&b[..8], &[4, 3, 2, 1, 5, 0, 0, 0]);
         assert_eq!(n, BEGIN_LEN);
     }
 
     #[test]
     fn other_prefixes_are_not_ours_and_bad_bodies_are_refused() {
-        assert_eq!(Command::parse(Key::from_static("sys/fw/info"), &[]), Ok(None));
-        assert_eq!(Command::parse(Key::from_static("sys/os/flash"), &[]), Err(HandlerError::NotFound));
-        assert_eq!(Command::parse(Key::from_static("sys/os/info"), &[0]), Err(HandlerError::InvalidRequest));
-        assert_eq!(Command::parse(Key::from_static("sys/os/begin"), &[0; 39]), Err(HandlerError::InvalidRequest));
-        assert_eq!(Command::parse(Key::from_static("sys/os/chunk"), &[0; 4]), Err(HandlerError::InvalidRequest));
+        assert_eq!(
+            Command::parse(Key::from_static("sys/fw/info"), &[]),
+            Ok(None)
+        );
+        assert_eq!(
+            Command::parse(Key::from_static("sys/os/flash"), &[]),
+            Err(HandlerError::NotFound)
+        );
+        assert_eq!(
+            Command::parse(Key::from_static("sys/os/info"), &[0]),
+            Err(HandlerError::InvalidRequest)
+        );
+        assert_eq!(
+            Command::parse(Key::from_static("sys/os/begin"), &[0; 39]),
+            Err(HandlerError::InvalidRequest)
+        );
+        assert_eq!(
+            Command::parse(Key::from_static("sys/os/chunk"), &[0; 4]),
+            Err(HandlerError::InvalidRequest)
+        );
         let too_big = vec![0u8; 4 + CHUNK_LEN + 1];
-        assert_eq!(Command::parse(Key::from_static("sys/os/chunk"), &too_big), Err(HandlerError::InvalidRequest));
-        assert_eq!(Command::parse(Key::from_static("sys/os/commit"), &[1; 10]), Err(HandlerError::InvalidRequest));
+        assert_eq!(
+            Command::parse(Key::from_static("sys/os/chunk"), &too_big),
+            Err(HandlerError::InvalidRequest)
+        );
+        assert_eq!(
+            Command::parse(Key::from_static("sys/os/commit"), &[1; 10]),
+            Err(HandlerError::InvalidRequest)
+        );
     }
 
     #[test]

@@ -129,7 +129,7 @@ pub fn parse_client_id(value: &[u8]) -> Option<SenderId> {
         return None;
     }
     let mut id = [0u8; 8];
-    for (out, pair) in id.iter_mut().zip(value.chunks_exact(2)) {
+    for (out, pair) in id.iter_mut().zip(value.as_chunks::<2>().0) {
         let text = core::str::from_utf8(pair).ok()?;
         *out = u8::from_str_radix(text, 16).ok()?;
     }

@@ -100,7 +100,10 @@ pub fn tls_from_dir(dir: &std::path::Path) -> Result<ClientTls, Error> {
         } else {
             Err(Error::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
-                format!("{}: no {name} file (ca, cert and key are needed)", dir.display()),
+                format!(
+                    "{}: no {name} file (ca, cert and key are needed)",
+                    dir.display()
+                ),
             )))
         }
     };
@@ -343,13 +346,7 @@ mod tests {
         ];
         // A root update: everything but its info (and its commit, which
         // waits for the hash: an_os_commit_waits_for_the_slot_to_be_hashed).
-        let root = [
-            os::BEGIN,
-            os::CHUNK,
-            os::REBOOT,
-            os::CONFIRM,
-            os::ABORT,
-        ];
+        let root = [os::BEGIN, os::CHUNK, os::REBOOT, os::CONFIRM, os::ABORT];
         for key in slow.into_iter().chain(root) {
             assert_ne!(pace(key), Pace::Settle, "{}", key.as_str());
             assert_eq!(

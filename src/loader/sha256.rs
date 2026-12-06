@@ -104,15 +104,12 @@ impl ImageHash {
             compress(&mut self.state, self.block);
             self.filled = 0;
         }
-        let mut blocks = rest.chunks_exact(BLOCK);
-        for b in blocks.by_ref() {
-            if let Ok(block) = <[u8; BLOCK]>::try_from(b) {
-                compress(&mut self.state, block);
-            }
+        let (blocks, tail) = rest.as_chunks::<BLOCK>();
+        for block in blocks {
+            compress(&mut self.state, *block);
         }
         // Bytes past `filled` are kept zero, so equal inputs give equal
         // (derived `Eq`) states however they were split.
-        let tail = blocks.remainder();
         self.block = [0; BLOCK];
         if let Some(dst) = self.block.get_mut(..tail.len()) {
             dst.copy_from_slice(tail);
@@ -142,8 +139,8 @@ impl ImageHash {
         }
         compress(&mut state, block);
         let mut out = [0u8; 32];
-        for (dst, word) in out.chunks_exact_mut(4).zip(state) {
-            dst.copy_from_slice(&word.to_be_bytes());
+        for (dst, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(state) {
+            *dst = word.to_be_bytes();
         }
         out
     }

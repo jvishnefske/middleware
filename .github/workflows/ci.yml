@@ -26,6 +26,74 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  # Every workspace in the tree, not just the root one: Cargo.toml's
+  # `exclude` hides the firmware crates, the bootloader and payloads from
+  # `cargo fmt --all`, and each of those has its own [workspace]. Missing
+  # ones are skipped, so this file still works on a branch that predates
+  # them. autofmt.yml fixes what this job finds, on the PR itself.
+  format:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: rustfmt
+      - name: cargo fmt --check, every workspace
+        run: |
+          set -uo pipefail
+          status=0
+          for m in \
+            Cargo.toml \
+            bootloader-nrf52/Cargo.toml \
+            firmware/Cargo.toml \
+            firmware-esp8266/Cargo.toml \
+            firmware-imxrt/Cargo.toml \
+            firmware-imxrt/flasher/Cargo.toml \
+            firmware-nrf52/Cargo.toml \
+            firmware-rp/Cargo.toml \
+            firmware-stm32/Cargo.toml \
+            payloads/Cargo.toml \
+            scripts/verify-stack/Cargo.toml
+          do
+            [ -f "$m" ] || continue
+            echo "::group::$m"
+            cargo fmt --all --check --manifest-path "$m" || status=1
+            echo "::endgroup::"
+          done
+          exit "$status"
+
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          # The host workspace needs wasm32 for the same reason the tests
+          # do; the two thumb targets and rust-src are what the firmware-rp
+          # job builds with.
+          targets: wasm32-unknown-unknown,thumbv6m-none-eabi,thumbv8m.main-none-eabihf
+          components: clippy, rust-src
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            .
+            firmware-rp
+          key: clippy
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      # The RP firmware the way the firmware-rp job builds it: per chip, no
+      # --all-targets (its dev-dependencies do not build for thumb).
+      - id: present
+        run: echo "rp=$([ -f firmware-rp/Cargo.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - if: steps.present.outputs.rp == 'true'
+        working-directory: firmware-rp
+        run: |
+          cargo clippy --locked --release --target thumbv6m-none-eabi --features rp2040 -- -D warnings
+          cargo clippy --locked --release --target thumbv8m.main-none-eabihf --features rp2350 -- -D warnings
+
   workspace:
     name: Workspace tests
     runs-on: ubuntu-latest
@@ -90,6 +158,12 @@ jobs:
         with:
           name: coverage-cobertura
           path: cobertura.xml
+      # Last, so the table above and the XML are published even when the
+      # floor is what fails. 95.78% on main the day this was added; the
+      # floor ratchets up as coverage improves and never down -- if a PR
+      # cannot clear it, the PR is missing tests.
+      - name: Line coverage floor
+        run: cargo llvm-cov report --fail-under-lines 95
 
   no-fuse-writes:
     # NF1-NF3: nothing here may burn eFuses or OTP (design.md).

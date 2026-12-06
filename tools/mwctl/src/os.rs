@@ -16,8 +16,8 @@ use middleware::os_ab::wire::{CHUNK_LEN, Command, OsInfo, StateCode, keys};
 use middleware::transport::HandlerError;
 
 use crate::device::{Device, Progress};
-use crate::fw::ControlSigner;
 use crate::error::Error;
+use crate::fw::ControlSigner;
 use crate::link::Endpoint;
 use crate::sign::image_sha256;
 
@@ -79,9 +79,13 @@ impl<L: Endpoint> Device<L> {
             )));
         }
         if let Some(c) = &cert
-            && (c.cert.len as usize != image.len() || c.cert.sha256 != image_sha256(image) || c.cert.version != version)
+            && (c.cert.len as usize != image.len()
+                || c.cert.sha256 != image_sha256(image)
+                || c.cert.version != version)
         {
-            return Err(Error::Fw("the cert is not for this image and version".into()));
+            return Err(Error::Fw(
+                "the cert is not for this image and version".into(),
+            ));
         }
         let len = u32::try_from(image.len()).map_err(|_| Error::Fw("image too large".into()))?;
         let steps = 2 + image.len().div_ceil(CHUNK_LEN);

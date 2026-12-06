@@ -68,9 +68,9 @@ const fn hex_digit(c: u8) -> Option<u8> {
 fn hex_bytes<const N: usize>(s: &[u8], at: usize) -> Option<[u8; N]> {
     let digits = s.get(at..at.checked_add(2 * N)?)?;
     let mut out = [0u8; N];
-    for (byte, pair) in out.iter_mut().zip(digits.chunks_exact(2)) {
-        let hi = hex_digit(*pair.first()?)?;
-        let lo = hex_digit(*pair.get(1)?)?;
+    for (byte, pair) in out.iter_mut().zip(digits.as_chunks::<2>().0) {
+        let hi = hex_digit(pair[0])?;
+        let lo = hex_digit(pair[1])?;
         *byte = (hi << 4) | lo;
     }
     Some(out)
@@ -78,11 +78,9 @@ fn hex_bytes<const N: usize>(s: &[u8], at: usize) -> Option<[u8; N]> {
 
 /// Writes `bytes` as lowercase hex into `out` (which is twice as long).
 fn write_hex(out: &mut [u8], bytes: &[u8]) {
-    for (pair, b) in out.chunks_exact_mut(2).zip(bytes) {
-        if let [hi, lo] = pair {
-            *hi = HEX[usize::from(b >> 4)];
-            *lo = HEX[usize::from(b & 0x0f)];
-        }
+    for (pair, b) in out.as_chunks_mut::<2>().0.iter_mut().zip(bytes) {
+        pair[0] = HEX[usize::from(b >> 4)];
+        pair[1] = HEX[usize::from(b & 0x0f)];
     }
 }
 

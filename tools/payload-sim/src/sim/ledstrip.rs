@@ -132,13 +132,11 @@ impl LedStrips {
 /// per whole LED (a trailing partial LED is ignored).
 pub fn render_rgb(grb: &[u8]) -> String {
     let mut out = String::with_capacity(grb.len() / BYTES_PER_LED * 8);
-    for led in grb.chunks_exact(BYTES_PER_LED) {
-        if let [g, r, b] = *led {
-            if !out.is_empty() {
-                out.push(' ');
-            }
-            let _ = write!(out, "#{r:02x}{g:02x}{b:02x}");
+    for &[g, r, b] in grb.as_chunks::<BYTES_PER_LED>().0 {
+        if !out.is_empty() {
+            out.push(' ');
         }
+        let _ = write!(out, "#{r:02x}{g:02x}{b:02x}");
     }
     out
 }

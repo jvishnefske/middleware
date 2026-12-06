@@ -17,9 +17,16 @@ pub fn encode(label: &str, data: &[u8], out: &mut [u8]) -> Option<usize> {
     put(b"-----\n")?;
     let mut col = 0;
     for chunk in data.chunks(3) {
-        let v = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        let v = (chunk[0] as u32) << 16
+            | (*chunk.get(1).unwrap_or(&0) as u32) << 8
+            | *chunk.get(2).unwrap_or(&0) as u32;
         let c = |i: u32| ALPHABET[(v >> (18 - 6 * i) & 63) as usize];
-        let quad = [c(0), c(1), if chunk.len() > 1 { c(2) } else { b'=' }, if chunk.len() > 2 { c(3) } else { b'=' }];
+        let quad = [
+            c(0),
+            c(1),
+            if chunk.len() > 1 { c(2) } else { b'=' },
+            if chunk.len() > 2 { c(3) } else { b'=' },
+        ];
         put(&quad)?;
         col += 4;
         if col == 64 {
@@ -112,7 +119,13 @@ mod tests {
 
     #[test]
     fn encodes_and_decodes_with_rfc4648_vectors() {
-        for (plain, enc) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foobar", "Zm9vYmFy")] {
+        for (plain, enc) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foobar", "Zm9vYmFy"),
+        ] {
             let mut out = [0u8; 16];
             let n = decode_base64(enc.as_bytes(), &mut out).unwrap();
             assert_eq!(&out[..n], plain.as_bytes());
@@ -121,7 +134,9 @@ mod tests {
         let mut pem = [0u8; 300];
         let n = encode("TEST", &data, &mut pem).unwrap();
         let text = core::str::from_utf8(&pem[..n]).unwrap();
-        assert!(text.starts_with("-----BEGIN TEST-----\n") && text.ends_with("-----END TEST-----\n"));
+        assert!(
+            text.starts_with("-----BEGIN TEST-----\n") && text.ends_with("-----END TEST-----\n")
+        );
         assert!(text.lines().all(|l| l.len() <= 64));
         let b: heapless::Vec<&[u8], 2> = blocks(&pem[..n], "TEST").collect();
         let mut back = [0u8; 120];

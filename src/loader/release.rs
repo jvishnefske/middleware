@@ -408,8 +408,14 @@ mod tests {
         };
         assert!(os.is_for("linux-aarch64"));
         assert!(!os.is_for("linux-x86_64"));
-        let os_any = SoftwareCert { target: ANY_TARGET, ..os };
-        assert!(!os_any.is_for("linux-aarch64"), "a Linux root is never for any chip");
+        let os_any = SoftwareCert {
+            target: ANY_TARGET,
+            ..os
+        };
+        assert!(
+            !os_any.is_for("linux-aarch64"),
+            "a Linux root is never for any chip"
+        );
     }
 
     #[test]
@@ -419,7 +425,11 @@ mod tests {
         assert_eq!(CertKind::Os as u8, 3);
         assert_eq!(CertKind::Os.name(), "os");
         assert_eq!(CertKind::from_name("os"), Some(CertKind::Os));
-        let c = SoftwareCert { kind: CertKind::Os, target: "linux-aarch64", ..cert() };
+        let c = SoftwareCert {
+            kind: CertKind::Os,
+            target: "linux-aarch64",
+            ..cert()
+        };
         let mut out = [0u8; CERT_MAX];
         let n = c.encode(&mut out).unwrap();
         assert_eq!(out[0], 3);

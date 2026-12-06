@@ -232,7 +232,7 @@ impl PublicKey {
         const DIGITS: &[u8; 16] = b"0123456789abcdef";
         let digest = crate::loader::sha256::ImageHash::digest(self.as_bytes());
         let mut out = [0u8; FINGERPRINT_LEN];
-        for (pair, byte) in out.chunks_exact_mut(2).zip(digest) {
+        for (pair, byte) in out.as_chunks_mut::<2>().0.iter_mut().zip(digest) {
             pair[0] = DIGITS[usize::from(byte >> 4)];
             pair[1] = DIGITS[usize::from(byte & 0x0f)];
         }

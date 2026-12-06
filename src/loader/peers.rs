@@ -60,7 +60,7 @@ pub fn forwardable(key: Key<'_>, own: SenderId) -> Option<(SenderId, Key<'static
     let (hex, what) = rest.split_at_checked(16)?;
     let what = what.strip_prefix('/')?;
     let mut id = [0u8; 8];
-    for (byte, pair) in id.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
+    for (byte, pair) in id.iter_mut().zip(hex.as_bytes().as_chunks::<2>().0) {
         let digit = |c: u8| match c {
             b'0'..=b'9' => Some(c - b'0'),
             b'a'..=b'f' => Some(c - b'a' + 10),
@@ -127,8 +127,8 @@ impl PeerSet {
         let len = 1 + 8 * self.n;
         let dst = out.get_mut(..len)?;
         dst[0] = self.n as u8;
-        for (chunk, id) in dst[1..].chunks_exact_mut(8).zip(self.iter()) {
-            chunk.copy_from_slice(&id.0);
+        for (chunk, id) in dst[1..].as_chunks_mut::<8>().0.iter_mut().zip(self.iter()) {
+            *chunk = id.0;
         }
         Some(len)
     }
@@ -140,11 +140,7 @@ pub fn decode(bytes: &[u8]) -> Option<impl Iterator<Item = SenderId> + '_> {
     if usize::from(n) > MAX_PEERS || rest.len() != 8 * usize::from(n) {
         return None;
     }
-    Some(rest.chunks_exact(8).map(|c| {
-        let mut id = [0u8; 8];
-        id.copy_from_slice(c);
-        SenderId(id)
-    }))
+    Some(rest.as_chunks::<8>().0.iter().map(|c| SenderId(*c)))
 }
 
 #[cfg(test)]

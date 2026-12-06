@@ -165,7 +165,10 @@ struct Text<'a> {
 impl fmt::Write for Text<'_> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         let end = self.at + s.len();
-        self.buf.get_mut(self.at..end).ok_or(fmt::Error)?.copy_from_slice(s.as_bytes());
+        self.buf
+            .get_mut(self.at..end)
+            .ok_or(fmt::Error)?
+            .copy_from_slice(s.as_bytes());
         self.at = end;
         Ok(())
     }
@@ -175,7 +178,10 @@ pub fn encode(s: &BootState) -> [u8; SECTOR] {
     let mut out = [0u8; SECTOR];
     {
         // Sorted by name, as `env export` writes them.
-        let mut w = Text { buf: &mut out[4..], at: 0 };
+        let mut w = Text {
+            buf: &mut out[4..],
+            at: 0,
+        };
         let try_text = s.try_slot.map(Slot::as_str).unwrap_or("-");
         let written = fmt::Write::write_fmt(
             &mut w,
@@ -245,7 +251,9 @@ pub fn decode(sector: &[u8]) -> Result<BootState, Refused> {
         return Err(Refused::Magic);
     }
     let seq = seq.and_then(hex_u32).ok_or(Refused::Field("ab_seq"))?;
-    let active = active.and_then(Slot::parse).ok_or(Refused::Field("ab_active"))?;
+    let active = active
+        .and_then(Slot::parse)
+        .ok_or(Refused::Field("ab_active"))?;
     let try_slot = match try_slot.ok_or(Refused::Field("ab_try"))? {
         "-" => None,
         s => Some(Slot::parse(s).ok_or(Refused::Field("ab_try"))?),
@@ -299,7 +307,10 @@ pub struct Boot {
 /// slot A and writes nothing.
 pub fn choose_boot(copies: [&[u8]; 2]) -> Boot {
     let Some((_, s)) = newest(copies) else {
-        return Boot { slot: Slot::A, wrote: None };
+        return Boot {
+            slot: Slot::A,
+            wrote: None,
+        };
     };
     match s.pending_try() {
         Some(try_slot) => {
@@ -307,9 +318,15 @@ pub fn choose_boot(copies: [&[u8]; 2]) -> Boot {
                 tries: s.tries - 1,
                 ..s
             };
-            Boot { slot: try_slot, wrote: Some(next) }
+            Boot {
+                slot: try_slot,
+                wrote: Some(next),
+            }
         }
-        None => Boot { slot: s.active, wrote: None },
+        None => Boot {
+            slot: s.active,
+            wrote: None,
+        },
     }
 }
 
@@ -346,7 +363,9 @@ mod tests {
     #[test]
     fn the_layout_u_boot_sees() {
         let e = encode(&st(0x1f, Slot::A, Some(Slot::B), 1));
-        let text = core::str::from_utf8(&e[4..]).unwrap().trim_end_matches('\0');
+        let text = core::str::from_utf8(&e[4..])
+            .unwrap()
+            .trim_end_matches('\0');
         assert_eq!(
             text,
             "ab_active=a\nab_magic=mw-ab-1\nab_seq=1f\nab_tries=1\nab_try=b\n"
@@ -358,8 +377,13 @@ mod tests {
     fn the_initial_card_matches_the_ab_nix_text() {
         // the KD240 card image (kd240/nix/ab.nix) writes exactly this text as copy 0 of a fresh card.
         let e = encode(&BootState::initial());
-        let text = core::str::from_utf8(&e[4..]).unwrap().trim_end_matches('\0');
-        assert_eq!(text, "ab_active=a\nab_magic=mw-ab-1\nab_seq=1\nab_tries=0\nab_try=-\n");
+        let text = core::str::from_utf8(&e[4..])
+            .unwrap()
+            .trim_end_matches('\0');
+        assert_eq!(
+            text,
+            "ab_active=a\nab_magic=mw-ab-1\nab_seq=1\nab_tries=0\nab_try=-\n"
+        );
     }
 
     #[test]
@@ -379,7 +403,10 @@ mod tests {
         let mut flipped = good;
         flipped[10] ^= 1;
         assert_eq!(decode(&flipped), Err(Refused::Crc));
-        assert!(decode(&[0u8; SECTOR]).is_err(), "all zero: CRC of zeros is not 0");
+        assert!(
+            decode(&[0u8; SECTOR]).is_err(),
+            "all zero: CRC of zeros is not 0"
+        );
         assert!(decode(&[0xffu8; SECTOR]).is_err());
         assert!(decode(&good[..100]).is_err());
 
@@ -399,7 +426,11 @@ mod tests {
             b"ab_active=a\nab_magic=mw-ab-1\nab_seq=zz\nab_tries=0\nab_try=-\n",
             b"ab_active=a\nab_magic=mw-ab-1\nab_seq=1\nab_tries=0\nab_try=-\n\0junk",
         ] {
-            assert!(decode(&with(bad)).is_err(), "{}", core::str::from_utf8(bad).unwrap());
+            assert!(
+                decode(&with(bad)).is_err(),
+                "{}",
+                core::str::from_utf8(bad).unwrap()
+            );
         }
     }
 
@@ -407,7 +438,10 @@ mod tests {
     fn newest_valid_copy_wins() {
         let old = encode(&st(5, Slot::A, None, 0));
         let new = encode(&st(6, Slot::A, Some(Slot::B), 1));
-        assert_eq!(newest([&old, &new]), Some((1, st(6, Slot::A, Some(Slot::B), 1))));
+        assert_eq!(
+            newest([&old, &new]),
+            Some((1, st(6, Slot::A, Some(Slot::B), 1)))
+        );
         assert_eq!(newest([&new, &old]).unwrap().0, 0);
         let torn = [0x55u8; SECTOR];
         assert_eq!(newest([&torn, &old]), Some((1, st(5, Slot::A, None, 0))));
@@ -467,7 +501,9 @@ mod tests {
         let trial = encode(&st(6, Slot::A, Some(Slot::B), 1));
         let boot = choose_boot([&a, &trial]);
         assert_eq!(boot.slot, Slot::B);
-        let wrote = boot.wrote.expect("the count goes down before the trial boots");
+        let wrote = boot
+            .wrote
+            .expect("the count goes down before the trial boots");
         assert_eq!((wrote.tries, wrote.try_slot), (0, Some(Slot::B)));
         // Next reset, B never confirmed (tries 0): A boots again.
         // The write goes to the copy that is not newest (copy 0), seq 7.
@@ -486,6 +522,12 @@ mod tests {
         assert_eq!(BootState::initial().with_trial(Slot::B).tries, 1);
         // No valid copy: slot A, nothing written.
         let z = [0u8; SECTOR];
-        assert_eq!(choose_boot([&z, &z]), Boot { slot: Slot::A, wrote: None });
+        assert_eq!(
+            choose_boot([&z, &z]),
+            Boot {
+                slot: Slot::A,
+                wrote: None
+            }
+        );
     }
 }

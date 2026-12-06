@@ -110,16 +110,29 @@ impl Problems {
         }
     }
 
-    fn numbers(&mut self, config: &Config, name: &str, count: usize, default: f64, least: f64) -> Option<Vec<f64>> {
-        let Some(text) = config.get_text(name) else { return Some(vec![default; count]) };
+    fn numbers(
+        &mut self,
+        config: &Config,
+        name: &str,
+        count: usize,
+        default: f64,
+        least: f64,
+    ) -> Option<Vec<f64>> {
+        let Some(text) = config.get_text(name) else {
+            return Some(vec![default; count]);
+        };
         match expr::parse_numbers(text) {
             Ok(list) if list.len() != count => {
-                self.0.push(format!("has {} number(s) in {name}; it needs {count}, separated by ;", list.len()));
+                self.0.push(format!(
+                    "has {} number(s) in {name}; it needs {count}, separated by ;",
+                    list.len()
+                ));
                 None
             }
             Ok(list) => {
                 if let Some(bad) = list.iter().find(|v| **v < least) {
-                    self.0.push(format!("has {bad} in {name}; a variance is not negative"));
+                    self.0
+                        .push(format!("has {bad} in {name}; a variance is not negative"));
                     return None;
                 }
                 Some(list)
@@ -133,7 +146,9 @@ impl Problems {
 
     fn count(&mut self, name: &str, what: &str, have: usize, want: usize) -> bool {
         if have != want {
-            self.0.push(format!("has {have} expression(s) in {name}; it needs {want}, {what}, separated by ;"));
+            self.0.push(format!(
+                "has {have} expression(s) in {name}; it needs {want}, {what}, separated by ;"
+            ));
         }
         have == want
     }
@@ -203,8 +218,10 @@ fn cholesky(b: &mut Builder, m: &[Vec<Val>]) -> (Vec<Vec<Val>>, Val) {
 #[allow(clippy::needless_range_loop)]
 fn sigma_points(b: &mut Builder, c: Val, x: &[Val], p: &[Vec<Val>]) -> (Vec<Vec<Val>>, Val) {
     let n = x.len();
-    let scaled: Vec<Vec<Val>> =
-        p.iter().map(|row| row.iter().map(|&v| b.mul(c, v)).collect()).collect();
+    let scaled: Vec<Vec<Val>> = p
+        .iter()
+        .map(|row| row.iter().map(|&v| b.mul(c, v)).collect())
+        .collect();
     let (l, sound) = cholesky(b, &scaled);
     let mut points: Vec<Vec<Val>> = vec![x.to_vec()];
     for sign in [1, -1] {
@@ -235,10 +252,20 @@ fn weighted(b: &mut Builder, w0: Val, w: Val, terms: &[Val]) -> Val {
 fn ukf(config: &Config, shape: &Shape, problems: &mut Problems) -> Option<Program> {
     let n = config.n.filter(|n| (1..=4).contains(n))? as usize;
     // The measurement model first: its length says how many inputs are controls.
-    let h = problems.exprs(config, "h", &Vars { states: n, controls: 0, dt: false });
+    let h = problems.exprs(
+        config,
+        "h",
+        &Vars {
+            states: n,
+            controls: 0,
+            dt: false,
+        },
+    );
     let m = h.as_ref().map(Vec::len);
     if let Some(m) = m.filter(|m| !(1..=4).contains(m)) {
-        problems.0.push(format!("has {m} expression(s) in h; it needs 1 to 4, one per measurement"));
+        problems.0.push(format!(
+            "has {m} expression(s) in h; it needs 1 to 4, one per measurement"
+        ));
     }
     let controls = m.map(|m| shape.inputs.saturating_sub(m));
     if let Some(m) = m.filter(|m| (1..=4).contains(m))
@@ -250,7 +277,11 @@ fn ukf(config: &Config, shape: &Shape, problems: &mut Problems) -> Option<Progra
         ));
     }
     // Without a known control count, any control parses; the count is reported above.
-    let vars = Vars { states: n, controls: controls.map_or(4, |c| c.min(4)), dt: true };
+    let vars = Vars {
+        states: n,
+        controls: controls.map_or(4, |c| c.min(4)),
+        dt: true,
+    };
     let f = problems.exprs(config, "f", &vars);
     if let Some(f) = &f {
         problems.count("f", "one per state", f.len(), n);
@@ -264,7 +295,9 @@ fn ukf(config: &Config, shape: &Shape, problems: &mut Problems) -> Option<Progra
     let kappa = config.kappa.unwrap_or(0.0);
     let c = alpha * alpha * (n as f64 + kappa);
     if !(c > 0.0 && c.is_finite()) {
-        problems.0.push(format!("has kappa {kappa}; n + kappa must be greater than 0"));
+        problems.0.push(format!(
+            "has kappa {kappa}; n + kappa must be greater than 0"
+        ));
     }
     if shape.outputs != n && shape.outputs != 2 * n {
         problems.0.push(format!(
@@ -300,8 +333,9 @@ fn ukf(config: &Config, shape: &Shape, problems: &mut Problems) -> Option<Progra
     }
     init.push(0.0);
     let x: Vec<Val> = (0..n).map(|i| b.op(Op::State(i as u32))).collect();
-    let p: Vec<Vec<Val>> =
-        (0..n).map(|i| (0..=i).map(|j| b.op(Op::State(tri(i, j)))).collect()).collect();
+    let p: Vec<Vec<Val>> = (0..n)
+        .map(|i| (0..=i).map(|j| b.op(Op::State(tri(i, j)))).collect())
+        .collect();
 
     let lambda = c - n as f64;
     let wm0 = b.num(lambda / c);
@@ -312,17 +346,27 @@ fn ukf(config: &Config, shape: &Shape, problems: &mut Problems) -> Option<Progra
     // 1. Sigma points.
     let (points, sound_p) = sigma_points(&mut b, c, &x, &p);
     // 2. Through the transition; predicted mean and covariance.
-    let moved: Vec<Vec<Val>> =
-        points.iter().map(|point| f.iter().map(|e| e.lower(&mut b, point, &u, dt)).collect()).collect();
+    let moved: Vec<Vec<Val>> = points
+        .iter()
+        .map(|point| f.iter().map(|e| e.lower(&mut b, point, &u, dt)).collect())
+        .collect();
     let column = |rows: &[Vec<Val>], i: usize| rows.iter().map(|row| row[i]).collect::<Vec<Val>>();
-    let xp: Vec<Val> = (0..n).map(|i| weighted(&mut b, wm0, w, &column(&moved, i))).collect();
-    let dx: Vec<Vec<Val>> =
-        moved.iter().map(|row| (0..n).map(|i| b.sub(row[i], xp[i])).collect()).collect();
-    let covariance = |b: &mut Builder, left: &[Vec<Val>], i: usize, right: &[Vec<Val>], j: usize| {
-        let products: Vec<Val> =
-            left.iter().zip(right).map(|(l, r)| b.mul(l[i], r[j])).collect();
-        weighted(b, wc0, w, &products)
-    };
+    let xp: Vec<Val> = (0..n)
+        .map(|i| weighted(&mut b, wm0, w, &column(&moved, i)))
+        .collect();
+    let dx: Vec<Vec<Val>> = moved
+        .iter()
+        .map(|row| (0..n).map(|i| b.sub(row[i], xp[i])).collect())
+        .collect();
+    let covariance =
+        |b: &mut Builder, left: &[Vec<Val>], i: usize, right: &[Vec<Val>], j: usize| {
+            let products: Vec<Val> = left
+                .iter()
+                .zip(right)
+                .map(|(l, r)| b.mul(l[i], r[j]))
+                .collect();
+            weighted(b, wc0, w, &products)
+        };
     let mut pp: Vec<Vec<Val>> = Vec::new();
     for i in 0..n {
         let mut row = Vec::new();
@@ -338,13 +382,21 @@ fn ukf(config: &Config, shape: &Shape, problems: &mut Problems) -> Option<Progra
     }
     // 3. New sigma points of the prediction, through the measurement model.
     let (again, sound_pp) = sigma_points(&mut b, c, &xp, &pp);
-    let dx: Vec<Vec<Val>> =
-        again.iter().map(|row| (0..n).map(|i| b.sub(row[i], xp[i])).collect()).collect();
-    let seen: Vec<Vec<Val>> =
-        again.iter().map(|point| h.iter().map(|e| e.lower(&mut b, point, &[], dt)).collect()).collect();
-    let zp: Vec<Val> = (0..m).map(|a| weighted(&mut b, wm0, w, &column(&seen, a))).collect();
-    let dz: Vec<Vec<Val>> =
-        seen.iter().map(|row| (0..m).map(|a| b.sub(row[a], zp[a])).collect()).collect();
+    let dx: Vec<Vec<Val>> = again
+        .iter()
+        .map(|row| (0..n).map(|i| b.sub(row[i], xp[i])).collect())
+        .collect();
+    let seen: Vec<Vec<Val>> = again
+        .iter()
+        .map(|point| h.iter().map(|e| e.lower(&mut b, point, &[], dt)).collect())
+        .collect();
+    let zp: Vec<Val> = (0..m)
+        .map(|a| weighted(&mut b, wm0, w, &column(&seen, a)))
+        .collect();
+    let dz: Vec<Vec<Val>> = seen
+        .iter()
+        .map(|row| (0..m).map(|a| b.sub(row[a], zp[a])).collect())
+        .collect();
     let mut s: Vec<Vec<Val>> = Vec::new();
     for i in 0..m {
         let mut row = Vec::new();
@@ -358,8 +410,9 @@ fn ukf(config: &Config, shape: &Shape, problems: &mut Problems) -> Option<Progra
         }
         s.push(row);
     }
-    let cross: Vec<Vec<Val>> =
-        (0..n).map(|i| (0..m).map(|a| covariance(&mut b, &dx, i, &dz, a)).collect()).collect();
+    let cross: Vec<Vec<Val>> = (0..n)
+        .map(|i| (0..m).map(|a| covariance(&mut b, &dx, i, &dz, a)).collect())
+        .collect();
     // 4. Y = C Ls^-T (rows by forward substitution), K = Y Ls^-1 (back substitution).
     let (ls, sound_s) = cholesky(&mut b, &s);
     let mut y: Vec<Vec<Val>> = Vec::new();
@@ -448,7 +501,11 @@ fn ukf(config: &Config, shape: &Shape, problems: &mut Problems) -> Option<Progra
 
 fn cbf(config: &Config, shape: &Shape, problems: &mut Problems) -> Option<Program> {
     let n = config.n.filter(|n| (1..=4).contains(n))? as usize;
-    let vars = Vars { states: n, controls: 0, dt: false };
+    let vars = Vars {
+        states: n,
+        controls: 0,
+        dt: false,
+    };
     let m = shape.inputs.checked_sub(n).filter(|m| (1..=2).contains(m));
     if m.is_none() {
         problems.0.push(format!(
@@ -466,7 +523,12 @@ fn cbf(config: &Config, shape: &Shape, problems: &mut Problems) -> Option<Progra
     }
     let g = problems.exprs(config, "g", &vars);
     if let (Some(g), Some(m)) = (&g, m) {
-        problems.count("g", "a row per state with one entry per control", g.len(), n * m);
+        problems.count(
+            "g",
+            "a row per state with one entry per control",
+            g.len(),
+            n * m,
+        );
     }
     if let Some(m) = m
         && shape.outputs != m
@@ -481,7 +543,9 @@ fn cbf(config: &Config, shape: &Shape, problems: &mut Problems) -> Option<Progra
     if let (Some(lo), Some(hi)) = (config.umin, config.umax)
         && lo > hi
     {
-        problems.0.push(format!("has umin {lo} above umax {hi}; umin must not exceed umax"));
+        problems.0.push(format!(
+            "has umin {lo} above umax {hi}; umin must not exceed umax"
+        ));
     }
     let (h, f, g, m) = (h?, f?, g?, m?);
     if !problems.0.is_empty() {
