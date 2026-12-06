@@ -34,7 +34,9 @@ pub fn run_once(graph_json: &str, event_json: &str) -> Result<Vec<Outcome>, Erro
     let runner = Runner::new(&spec, &registry())?;
     match poll_ready(runner.run(event)) {
         Some(result) => result,
-        None => Err(Error::Backend("a node is not ready: micro nodes must finish on their first poll".into())),
+        None => Err(Error::Backend(
+            "a node is not ready: micro nodes must finish on their first poll".into(),
+        )),
     }
 }
 

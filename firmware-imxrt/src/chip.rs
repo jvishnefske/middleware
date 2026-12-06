@@ -202,7 +202,12 @@ impl Profile {
     /// i.MX RT boot mode comes from eFuses and the BOOT_MODE switch, not a
     /// header pin, so there are no strapping pins. The console UART is
     /// LPUART1, logical pins 23 (TXD) and 24 (RXD).
-    pub const fn board_info(&self, abi_version: u16, runtime: bool, max_image: u32) -> BoardInfo<'static> {
+    pub const fn board_info(
+        &self,
+        abi_version: u16,
+        runtime: bool,
+        max_image: u32,
+    ) -> BoardInfo<'static> {
         BoardInfo {
             abi_version,
             max_image,

@@ -296,8 +296,8 @@ pub fn parse_peer_id(room: &str, id: &str) -> Option<SenderId> {
         _ => None,
     };
     let mut node = [0u8; 8];
-    for (byte, pair) in node.iter_mut().zip(hex.chunks_exact(2)) {
-        *byte = (digit(pair[0])? << 4) | digit(pair[1])?;
+    for (byte, &[hi, lo]) in node.iter_mut().zip(hex.as_chunks::<2>().0) {
+        *byte = (digit(hi)? << 4) | digit(lo)?;
     }
     Some(SenderId(node))
 }

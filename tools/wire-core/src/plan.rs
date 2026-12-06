@@ -68,7 +68,13 @@ pub struct Step {
 impl Step {
     /// A numeric setting, or the table's default when the node has none.
     pub fn param(&self, name: &str) -> i32 {
-        let default = || self.kind.spec().param(name).and_then(|p| p.default).unwrap_or(0);
+        let default = || {
+            self.kind
+                .spec()
+                .param(name)
+                .and_then(|p| p.default)
+                .unwrap_or(0)
+        };
         self.config.get(name).unwrap_or_else(default) as i32
     }
 
@@ -100,8 +106,12 @@ impl Plan {
             return Err(issues);
         }
         let n = graph.nodes.len();
-        let index: BTreeMap<&str, usize> =
-            graph.nodes.iter().enumerate().map(|(i, node)| (node.id.as_str(), i)).collect();
+        let index: BTreeMap<&str, usize> = graph
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, node)| (node.id.as_str(), i))
+            .collect();
         let mut into: Vec<Vec<usize>> = vec![Vec::new(); n];
         let mut out: Vec<Vec<usize>> = vec![Vec::new(); n];
         for (from, to) in &graph.edges {
@@ -115,7 +125,10 @@ impl Plan {
         for (i, node) in graph.nodes.iter().enumerate() {
             if node.kind == Kind::Channel {
                 channel_of[i] = channels.len();
-                channels.push(Channel { name: node.id.clone(), trace: node.config.trace });
+                channels.push(Channel {
+                    name: node.id.clone(),
+                    trace: node.config.trace,
+                });
             }
         }
         let kinds: Vec<Kind> = graph.nodes.iter().map(|node| node.kind).collect();
@@ -127,10 +140,15 @@ impl Plan {
             .map(|i| {
                 let node = &graph.nodes[i];
                 let period_ms = node.config.period_ms.unwrap_or(base);
-                let shape = Shape { inputs: into[i].len(), outputs: out[i].len(), period_ms };
+                let shape = Shape {
+                    inputs: into[i].len(),
+                    outputs: out[i].len(),
+                    period_ms,
+                };
                 // The check built the same program, so it has no problems.
-                let program =
-                    is_model(node.kind).then(|| model::program(node.kind, &node.config, &shape).ok()).flatten();
+                let program = is_model(node.kind)
+                    .then(|| model::program(node.kind, &node.config, &shape).ok())
+                    .flatten();
                 Step {
                     id: node.id.clone(),
                     node: i,
@@ -144,7 +162,12 @@ impl Plan {
                 }
             })
             .collect();
-        Ok(Plan { name: graph.name.clone(), period_ms: graph.period_ms, channels, steps })
+        Ok(Plan {
+            name: graph.name.clone(),
+            period_ms: graph.period_ms,
+            channels,
+            steps,
+        })
     }
 
     /// The steps in node order (the order `init` configures pins in).
@@ -162,7 +185,10 @@ impl Plan {
     /// Every channel's value after the first tick, in [`Plan::channels`]
     /// order, for the pin levels `read` reports (analog pins read 0).
     pub fn channel_values(&self, read: impl FnMut(u8) -> bool) -> Vec<i32> {
-        let mut io = FirstScan { read, writes: Vec::new() };
+        let mut io = FirstScan {
+            read,
+            writes: Vec::new(),
+        };
         let mut sim = Sim::new(self);
         sim.step(&mut io);
         sim.channels().to_vec()
@@ -172,7 +198,10 @@ impl Plan {
     /// update order, for the pin levels `read` reports. For a wiring
     /// without state or rates this is what every tick computes.
     pub fn eval(&self, read: impl FnMut(u8) -> bool) -> Vec<(u8, bool)> {
-        let mut io = FirstScan { read, writes: Vec::new() };
+        let mut io = FirstScan {
+            read,
+            writes: Vec::new(),
+        };
         Sim::new(self).step(&mut io);
         io.writes
     }
@@ -280,7 +309,11 @@ impl<'a> Sim<'a> {
     /// The real state of the `ukf` node called `id`: the `n` estimates,
     /// the lower triangle of `P` by rows, then the fault count.
     pub fn reals(&self, id: &str) -> Option<&[f64]> {
-        let i = self.plan.steps.iter().position(|s| s.id == id && s.program.is_some())?;
+        let i = self
+            .plan
+            .steps
+            .iter()
+            .position(|s| s.id == id && s.program.is_some())?;
         Some(&self.real[i])
     }
 
@@ -504,8 +537,16 @@ impl<'a> Sim<'a> {
 /// How many of a plan's steps are pin sources and how many are sinks: the
 /// `N in` and `K out` of the payload's log line.
 pub fn pin_counts(plan: &Plan) -> (usize, usize) {
-    let pins = plan.steps.iter().filter(|s| matches!(s.kind, Kind::Input | Kind::Analog)).count();
-    let sinks = plan.steps.iter().filter(|s| s.kind.class() == Class::Sink).count();
+    let pins = plan
+        .steps
+        .iter()
+        .filter(|s| matches!(s.kind, Kind::Input | Kind::Analog))
+        .count();
+    let sinks = plan
+        .steps
+        .iter()
+        .filter(|s| s.kind.class() == Class::Sink)
+        .count();
     (pins, sinks)
 }
 

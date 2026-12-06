@@ -129,12 +129,10 @@ impl Retry {
         } else {
             self.timeout_ms
         };
-        let fit = if timeout_ms == 0 {
-            1
-        } else {
-            budget / timeout_ms
+        let fit = match budget.checked_div(timeout_ms) {
+            Some(0) | None => 1,
+            Some(n) => n,
         };
-        let fit = if fit == 0 { 1 } else { fit };
         let attempts = if (self.attempts as u32) < fit {
             self.attempts
         } else {

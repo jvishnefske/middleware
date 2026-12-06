@@ -13,7 +13,7 @@ use board_pins::{AdcError, Direction, PinError, PinMap};
 use serde::Serialize;
 
 use crate::graph::{
-    Class, DEFAULT_PWM_HZ, Graph, Kind, MAX_EDGES, MAX_ID, MAX_NODES, MAX_NODE_PERIOD_MS,
+    Class, DEFAULT_PWM_HZ, Graph, Kind, MAX_EDGES, MAX_ID, MAX_NODE_PERIOD_MS, MAX_NODES,
     MAX_PERIOD_MS, MIN_PERIOD_MS, adc_pin, gpio_pin, is_channel_name, is_id,
 };
 use crate::model::{Shape, is_model};
@@ -53,10 +53,20 @@ struct Report(Vec<Issue>);
 
 impl Report {
     fn graph(&mut self, message: String) {
-        self.0.push(Issue { severity: Severity::Error, node: None, edge: None, message });
+        self.0.push(Issue {
+            severity: Severity::Error,
+            node: None,
+            edge: None,
+            message,
+        });
     }
     fn node(&mut self, id: &str, message: String) {
-        self.0.push(Issue { severity: Severity::Error, node: Some(id.into()), edge: None, message });
+        self.0.push(Issue {
+            severity: Severity::Error,
+            node: Some(id.into()),
+            edge: None,
+            message,
+        });
     }
     fn warn(&mut self, id: &str, message: String) {
         self.0.push(Issue {
@@ -90,7 +100,9 @@ pub fn check(graph: &Graph, pins: Option<&PinMap>) -> Vec<Issue> {
     let n = graph.nodes.len();
 
     if graph.name.is_empty() || graph.name.len() > MAX_ID {
-        r.graph(format!("the wiring's name must be 1 to {MAX_ID} characters"));
+        r.graph(format!(
+            "the wiring's name must be 1 to {MAX_ID} characters"
+        ));
     } else if !graph.name.bytes().all(|b| b.is_ascii_graphic()) {
         r.graph("the wiring's name must be printable ASCII without spaces".into());
     }
@@ -155,9 +167,14 @@ pub fn check(graph: &Graph, pins: Option<&PinMap>) -> Vec<Issue> {
             }
             match field {
                 "pull" if node.kind == Kind::Output => {
-                    r.node(id, format!("{id} is an output; a pull resistor applies to inputs only"));
+                    r.node(
+                        id,
+                        format!("{id} is an output; a pull resistor applies to inputs only"),
+                    );
                 }
-                "pin" | "pull" | "invert" if matches!(spec.class, Class::Channel | Class::Function) => {
+                "pin" | "pull" | "invert"
+                    if matches!(spec.class, Class::Channel | Class::Function) =>
+                {
                     if !core::mem::replace(&mut pin_settings, true) {
                         r.node(id, format!("{id} is {a} and takes no pin settings"));
                     }
@@ -166,7 +183,10 @@ pub fn check(graph: &Graph, pins: Option<&PinMap>) -> Vec<Issue> {
                     id,
                     format!("{id} is a channel and has no period: it holds the last value written"),
                 ),
-                _ => r.node(id, format!("{id} is {a} ({name}) and takes no '{field}' setting")),
+                _ => r.node(
+                    id,
+                    format!("{id} is {a} ({name}) and takes no '{field}' setting"),
+                ),
             }
         }
         for p in spec.params {
@@ -177,13 +197,27 @@ pub fn check(graph: &Graph, pins: Option<&PinMap>) -> Vec<Issue> {
                         Some(v) if !(v >= min && v <= max) => r.node(
                             id,
                             match (min.is_finite(), max.is_finite()) {
-                                (true, true) => format!("{id} ({name}) has {} {v}; it must be {min} to {max}", p.name),
-                                (true, false) => format!("{id} ({name}) has {} {v}; it must be at least {min}", p.name),
-                                (false, true) => format!("{id} ({name}) has {} {v}; it must be at most {max}", p.name),
-                                (false, false) => format!("{id} ({name}) has {} {v}; it must be a finite number", p.name),
+                                (true, true) => format!(
+                                    "{id} ({name}) has {} {v}; it must be {min} to {max}",
+                                    p.name
+                                ),
+                                (true, false) => format!(
+                                    "{id} ({name}) has {} {v}; it must be at least {min}",
+                                    p.name
+                                ),
+                                (false, true) => format!(
+                                    "{id} ({name}) has {} {v}; it must be at most {max}",
+                                    p.name
+                                ),
+                                (false, false) => format!(
+                                    "{id} ({name}) has {} {v}; it must be a finite number",
+                                    p.name
+                                ),
                             },
                         ),
-                        None if p.required => r.node(id, format!("{id} ({name}) has no {}: set it", p.name)),
+                        None if p.required => {
+                            r.node(id, format!("{id} ({name}) has no {}: set it", p.name))
+                        }
                         _ => {}
                     }
                     continue;
@@ -192,7 +226,10 @@ pub fn check(graph: &Graph, pins: Option<&PinMap>) -> Vec<Issue> {
                     if p.required && node.config.get_text(p.name).is_none() {
                         r.node(
                             id,
-                            format!("{id} ({name}) has no {}: write it, such as {}=\"{}\"", p.name, p.name, p.hint),
+                            format!(
+                                "{id} ({name}) has no {}: write it, such as {}=\"{}\"",
+                                p.name, p.name, p.hint
+                            ),
                         );
                     }
                     continue;
@@ -204,7 +241,13 @@ pub fn check(graph: &Graph, pins: Option<&PinMap>) -> Vec<Issue> {
                     r.node(id, format!("{id} has no pin: choose its GPIO number"));
                 }
                 None if p.required => {
-                    r.node(id, format!("{id} ({name}) has no {}: set it ({} to {})", p.name, p.min, p.max));
+                    r.node(
+                        id,
+                        format!(
+                            "{id} ({name}) has no {}: set it ({} to {})",
+                            p.name, p.min, p.max
+                        ),
+                    );
                 }
                 None => {}
                 Some(period) if p.name == "period_ms" => {
@@ -224,7 +267,10 @@ pub fn check(graph: &Graph, pins: Option<&PinMap>) -> Vec<Issue> {
                 }
                 Some(v) if v < p.min || v > p.max => r.node(
                     id,
-                    format!("{id} ({name}) has {} {v}; it must be {} to {}", p.name, p.min, p.max),
+                    format!(
+                        "{id} ({name}) has {} {v}; it must be {} to {}",
+                        p.name, p.min, p.max
+                    ),
                 ),
                 Some(_) => {}
             }
@@ -235,10 +281,16 @@ pub fn check(graph: &Graph, pins: Option<&PinMap>) -> Vec<Issue> {
         if let (Some(lo), Some(hi)) = (node.config.lo, node.config.hi) {
             match node.kind {
                 Kind::Clamp if lo > hi => {
-                    r.node(id, format!("{id} (clamp) has lo {lo} above hi {hi}; lo must not exceed hi"));
+                    r.node(
+                        id,
+                        format!("{id} (clamp) has lo {lo} above hi {hi}; lo must not exceed hi"),
+                    );
                 }
                 Kind::Hyst if lo >= hi => {
-                    r.node(id, format!("{id} (hyst) has lo {lo} and hi {hi}; lo must be below hi"));
+                    r.node(
+                        id,
+                        format!("{id} (hyst) has lo {lo} and hi {hi}; lo must be below hi"),
+                    );
                 }
                 _ => {}
             }
@@ -256,7 +308,10 @@ pub fn check(graph: &Graph, pins: Option<&PinMap>) -> Vec<Issue> {
         };
         let Some(pin) = node.config.pin else { continue };
         if let Some(other) = used.insert(pin, id) {
-            r.node(id, format!("GPIO {pin} is already used by {other}; one node per pin"));
+            r.node(
+                id,
+                format!("GPIO {pin} is already used by {other}; one node per pin"),
+            );
             continue;
         }
         let Some(map) = pins else { continue };
@@ -267,11 +322,14 @@ pub fn check(graph: &Graph, pins: Option<&PinMap>) -> Vec<Issue> {
                 Ok(_) => {}
                 Err(AdcError::NoSuchPin) => r.node(id, format!("this board has no GPIO {pin}")),
                 Err(AdcError::NotAnalog) => {
-                    let analog: Vec<String> = map.adc_pins().iter().map(|p| format!("{p}")).collect();
+                    let analog: Vec<String> =
+                        map.adc_pins().iter().map(|p| format!("{p}")).collect();
                     r.node(
                         id,
                         if analog.is_empty() {
-                            format!("GPIO {pin} has no analog input: this board gives payloads none")
+                            format!(
+                                "GPIO {pin} has no analog input: this board gives payloads none"
+                            )
                         } else {
                             format!(
                                 "GPIO {pin} has no analog input on this board (analog pins: {})",
@@ -296,7 +354,10 @@ pub fn check(graph: &Graph, pins: Option<&PinMap>) -> Vec<Issue> {
                 },
             ),
             Err(PinError::InputOnly) => {
-                r.node(id, format!("GPIO {pin} is input-only on this board; it cannot be an output"));
+                r.node(
+                    id,
+                    format!("GPIO {pin} is input-only on this board; it cannot be an output"),
+                );
             }
         }
     }
@@ -306,12 +367,17 @@ pub fn check(graph: &Graph, pins: Option<&PinMap>) -> Vec<Issue> {
     let mut pwm: Vec<(u8, u8, u32, &str)> = Vec::new();
     for node in graph.nodes.iter().filter(|n| n.kind == Kind::Pwm) {
         let id = node.id.as_str();
-        let (Some(timer), Some(output)) = (node.config.timer, node.config.channel) else { continue };
+        let (Some(timer), Some(output)) = (node.config.timer, node.config.channel) else {
+            continue;
+        };
         let freq = node.config.freq_hz.unwrap_or(DEFAULT_PWM_HZ);
         if let Some(other) = pwm.iter().find(|p| (p.0, p.1) == (timer, output)) {
             r.node(
                 id,
-                format!("PWM output {timer}.{output} is already used by {}; one node per output", other.3),
+                format!(
+                    "PWM output {timer}.{output} is already used by {}; one node per output",
+                    other.3
+                ),
             );
             continue;
         }
@@ -348,12 +414,24 @@ pub fn check(graph: &Graph, pins: Option<&PinMap>) -> Vec<Issue> {
     let mut out: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (k, (from, to)) in graph.edges.iter().enumerate() {
         let (Some(&f), Some(&t)) = (index.get(from.as_str()), index.get(to.as_str())) else {
-            let missing = if index.contains_key(from.as_str()) { to } else { from };
-            r.edge(from, to, format!("the connection {from} -> {to} names {missing}, which does not exist"));
+            let missing = if index.contains_key(from.as_str()) {
+                to
+            } else {
+                from
+            };
+            r.edge(
+                from,
+                to,
+                format!("the connection {from} -> {to} names {missing}, which does not exist"),
+            );
             continue;
         };
         if graph.edges[..k].contains(&(from.clone(), to.clone())) {
-            r.edge(from, to, format!("{from} -> {to} is connected twice; remove one"));
+            r.edge(
+                from,
+                to,
+                format!("{from} -> {to} is connected twice; remove one"),
+            );
             continue;
         }
         let (a, b) = (graph.nodes[f].kind.class(), graph.nodes[t].kind.class());
@@ -371,13 +449,22 @@ pub fn check(graph: &Graph, pins: Option<&PinMap>) -> Vec<Issue> {
                     "a function drives a channel; put a channel between them".to_string()
                 }
                 (Class::Channel, Class::Channel) => {
-                    "a channel is driven by an input or a function, not by another channel".to_string()
+                    "a channel is driven by an input or a function, not by another channel"
+                        .to_string()
                 }
                 (_, Class::Source) => format!("nothing connects into {}", to_kind.a()),
                 (Class::Sink, _) => format!("nothing connects out of {}", from_kind.a()),
                 _ => "that connection is not allowed".to_string(),
             };
-            r.edge(from, to, format!("{from} is {} and {to} is {}: {hint}", from_kind.a(), to_kind.a()));
+            r.edge(
+                from,
+                to,
+                format!(
+                    "{from} is {} and {to} is {}: {hint}",
+                    from_kind.a(),
+                    to_kind.a()
+                ),
+            );
             continue;
         }
         into[t].push(f);
@@ -387,7 +474,10 @@ pub fn check(graph: &Graph, pins: Option<&PinMap>) -> Vec<Issue> {
     // Per node: who drives it and what it drives.
     for (i, node) in graph.nodes.iter().enumerate() {
         let id = node.id.as_str();
-        let sources: Vec<&str> = into[i].iter().map(|&f| graph.nodes[f].id.as_str()).collect();
+        let sources: Vec<&str> = into[i]
+            .iter()
+            .map(|&f| graph.nodes[f].id.as_str())
+            .collect();
         match node.kind.class() {
             Class::Source => {
                 if out[i].is_empty() {
@@ -478,7 +568,10 @@ pub fn check(graph: &Graph, pins: Option<&PinMap>) -> Vec<Issue> {
             }
             if loops {
                 let id = graph.nodes[start].id.as_str();
-                r.node(id, format!("{id} feeds back into itself; a loop needs a delay in it"));
+                r.node(
+                    id,
+                    format!("{id} feeds back into itself; a loop needs a delay in it"),
+                );
             }
         }
     }

@@ -293,14 +293,27 @@ impl Layout {
         };
         let tick = take(I32, 0, 1);
         let channel = take(I32, 0, plan.channels.len() as u32);
-        let state = plan.steps.iter().map(|s| take(I32, 0, state_words(s.kind))).collect();
+        let state = plan
+            .steps
+            .iter()
+            .map(|s| take(I32, 0, state_words(s.kind)))
+            .collect();
         let written = plan
             .steps
             .iter()
-            .map(|s| take(I32, -1, u32::from(matches!(s.kind, Kind::Output | Kind::Pwm))))
+            .map(|s| {
+                take(
+                    I32,
+                    -1,
+                    u32::from(matches!(s.kind, Kind::Output | Kind::Pwm)),
+                )
+            })
             .collect();
-        let published =
-            plan.channels.iter().map(|c| take(I64, 1 << 32, u32::from(c.trace))).collect();
+        let published = plan
+            .channels
+            .iter()
+            .map(|c| take(I64, 1 << 32, u32::from(c.trace)))
+            .collect();
         let real = plan
             .steps
             .iter()
@@ -313,8 +326,11 @@ impl Layout {
                 at
             })
             .collect();
-        let locals: Vec<Option<Locals>> =
-            plan.steps.iter().map(|s| s.program.as_ref().map(Program::locals)).collect();
+        let locals: Vec<Option<Locals>> = plan
+            .steps
+            .iter()
+            .map(|s| s.program.as_ref().map(Program::locals))
+            .collect();
         let most = |pick: fn(&Locals) -> u32| locals.iter().flatten().map(pick).max().unwrap_or(0);
         let (conditions, reals) = (most(|l| l.conditions), most(|l| l.reals));
         let imports = imports(plan);
@@ -344,7 +360,10 @@ impl Layout {
     }
 
     fn import(&self, wanted: &str) -> u32 {
-        self.imports.iter().position(|(n, _)| *n == wanted).unwrap_or(0) as u32
+        self.imports
+            .iter()
+            .position(|(n, _)| *n == wanted)
+            .unwrap_or(0) as u32
     }
 }
 
@@ -356,7 +375,10 @@ fn value_code(c: &mut Code, l: &Layout, i: usize, step: &Step) {
     let pin = i32::from(step.config.pin.unwrap_or(0));
     match step.kind {
         Kind::Input => {
-            c.constant(pin).index(CALL, l.import("gpio_read")).constant(0).op(I32_GT_S);
+            c.constant(pin)
+                .index(CALL, l.import("gpio_read"))
+                .constant(0)
+                .op(I32_GT_S);
             if step.config.invert {
                 c.op(I32_EQZ);
             }
@@ -393,7 +415,11 @@ fn value_code(c: &mut Code, l: &Layout, i: usize, step: &Step) {
             }
         }
         Kind::And | Kind::Nand | Kind::Xor | Kind::Xnor => {
-            let fold = if matches!(step.kind, Kind::And | Kind::Nand) { I32_AND } else { I32_XOR };
+            let fold = if matches!(step.kind, Kind::And | Kind::Nand) {
+                I32_AND
+            } else {
+                I32_XOR
+            };
             for k in 0..step.args.len() {
                 c.get(ch(k)).constant(0).op(I32_NE);
                 if k > 0 {
@@ -426,16 +452,33 @@ fn value_code(c: &mut Code, l: &Layout, i: usize, step: &Step) {
             c.get(ch(0)).get(ch(1)).op(op);
         }
         Kind::Min | Kind::Max => {
-            let keep = if step.kind == Kind::Min { I32_LT_S } else { I32_GT_S };
+            let keep = if step.kind == Kind::Min {
+                I32_LT_S
+            } else {
+                I32_GT_S
+            };
             c.get(ch(0)).index(LOCAL_SET, A);
             for k in 1..step.args.len() {
                 c.get(ch(k)).index(LOCAL_SET, B);
-                c.local(A).local(B).local(A).local(B).op(keep).op(SELECT).index(LOCAL_SET, A);
+                c.local(A)
+                    .local(B)
+                    .local(A)
+                    .local(B)
+                    .op(keep)
+                    .op(SELECT)
+                    .index(LOCAL_SET, A);
             }
             c.local(A);
         }
         Kind::Abs => {
-            c.constant(0).get(ch(0)).op(I32_SUB).get(ch(0)).get(ch(0)).constant(0).op(I32_LT_S).op(SELECT);
+            c.constant(0)
+                .get(ch(0))
+                .op(I32_SUB)
+                .get(ch(0))
+                .get(ch(0))
+                .constant(0)
+                .op(I32_LT_S)
+                .op(SELECT);
         }
         Kind::Select => {
             c.get(ch(1)).get(ch(2)).get(ch(0)).op(SELECT);
@@ -451,15 +494,33 @@ fn value_code(c: &mut Code, l: &Layout, i: usize, step: &Step) {
         }
         Kind::Clamp => {
             let (lo, hi) = (step.param("lo"), step.param("hi"));
-            c.get(ch(0)).constant(hi).get(ch(0)).constant(hi).op(I32_LT_S).op(SELECT).index(LOCAL_SET, A);
-            c.local(A).constant(lo).local(A).constant(lo).op(I32_GT_S).op(SELECT);
+            c.get(ch(0))
+                .constant(hi)
+                .get(ch(0))
+                .constant(hi)
+                .op(I32_LT_S)
+                .op(SELECT)
+                .index(LOCAL_SET, A);
+            c.local(A)
+                .constant(lo)
+                .local(A)
+                .constant(lo)
+                .op(I32_GT_S)
+                .op(SELECT);
         }
         Kind::Delay => {
             c.get(s0);
         }
         Kind::Lowpass => {
             let shift = step.param("shift");
-            c.get(s0).get(ch(0)).get(s0).constant(shift).op(I32_SHR_S).op(I32_SUB).op(I32_ADD).set(s0);
+            c.get(s0)
+                .get(ch(0))
+                .get(s0)
+                .constant(shift)
+                .op(I32_SHR_S)
+                .op(I32_SUB)
+                .op(I32_ADD)
+                .set(s0);
             c.get(s0).constant(shift).op(I32_SHR_S);
         }
         Kind::Diff => {
@@ -468,8 +529,14 @@ fn value_code(c: &mut Code, l: &Layout, i: usize, step: &Step) {
         Kind::Hyst => {
             // s0 = x >= hi ? 1 : (x <= lo ? 0 : s0)
             c.constant(1).constant(0).get(s0);
-            c.get(ch(0)).constant(step.param("lo")).op(I32_LE_S).op(SELECT);
-            c.get(ch(0)).constant(step.param("hi")).op(I32_GE_S).op(SELECT);
+            c.get(ch(0))
+                .constant(step.param("lo"))
+                .op(I32_LE_S)
+                .op(SELECT);
+            c.get(ch(0))
+                .constant(step.param("hi"))
+                .op(I32_GE_S)
+                .op(SELECT);
             c.set(s0).get(s0);
         }
         Kind::Debounce => {
@@ -494,7 +561,12 @@ fn value_code(c: &mut Code, l: &Layout, i: usize, step: &Step) {
         Kind::Count => {
             c.get(ch(0)).constant(0).op(I32_NE).index(LOCAL_SET, A);
             // The count goes up by (clock now and not before).
-            c.get(s1).local(A).get(s0).op(I32_EQZ).op(I32_AND).op(I32_ADD);
+            c.get(s1)
+                .local(A)
+                .get(s0)
+                .op(I32_EQZ)
+                .op(I32_AND)
+                .op(I32_ADD);
             if step.args.len() > 1 {
                 c.constant(0).get(ch(1)).op(I32_EQZ).op(SELECT);
             }
@@ -502,12 +574,27 @@ fn value_code(c: &mut Code, l: &Layout, i: usize, step: &Step) {
         }
         Kind::Latch => {
             // s0 = reset ? 0 : (set ? 1 : s0)
-            c.constant(0).constant(1).get(s0).get(ch(0)).op(SELECT).get(ch(1)).op(SELECT).set(s0).get(s0);
+            c.constant(0)
+                .constant(1)
+                .get(s0)
+                .get(ch(0))
+                .op(SELECT)
+                .get(ch(1))
+                .op(SELECT)
+                .set(s0)
+                .get(s0);
         }
         Kind::Ton => {
             let wait = step.ton_updates();
             // s0 = x ? s0 + (s0 < wait) : 0
-            c.get(s0).get(s0).constant(wait).op(I32_LT_S).op(I32_ADD).constant(0).get(ch(0)).op(SELECT);
+            c.get(s0)
+                .get(s0)
+                .constant(wait)
+                .op(I32_LT_S)
+                .op(I32_ADD)
+                .constant(0)
+                .get(ch(0))
+                .op(SELECT);
             c.set(s0).get(s0).constant(wait).op(I32_GE_S);
         }
         Kind::Mean | Kind::Channel | Kind::Output | Kind::Pwm | Kind::Ukf | Kind::Cbf => {
@@ -556,7 +643,8 @@ impl Frame<'_> {
                 c.real(value);
             }
             Op::Chan(k) => {
-                c.get(self.channels.get(k as usize).copied().unwrap_or(0)).op(F64_CONVERT_I32_S);
+                c.get(self.channels.get(k as usize).copied().unwrap_or(0))
+                    .op(F64_CONVERT_I32_S);
             }
             Op::State(k) => {
                 c.get(self.state + k);
@@ -643,13 +731,29 @@ fn round_body() -> Vec<u8> {
     let mut c = Code(Vec::new());
     locals_header(&mut c.0, &[(1, F64)]);
     // NaN is 0.
-    c.local(0).local(0).op(F64_NE).op(IF).op(I32).constant(0).op(ELSE);
+    c.local(0)
+        .local(0)
+        .op(F64_NE)
+        .op(IF)
+        .op(I32)
+        .constant(0)
+        .op(ELSE);
     // t = trunc(v); r = |v - t| >= 0.5 ? t + copysign(1, v) : t
     c.local(0).op(F64_TRUNC).index(LOCAL_SET, 1);
     c.local(1).real(1.0).local(0).op(F64_COPYSIGN).op(F64_ADD);
     c.local(1);
-    c.local(0).local(1).op(F64_SUB).op(F64_ABS).real(0.5).op(F64_GE).op(SELECT);
-    c.real(2_147_483_647.0).op(F64_MIN).real(-2_147_483_648.0).op(F64_MAX).op(I32_TRUNC_F64_S);
+    c.local(0)
+        .local(1)
+        .op(F64_SUB)
+        .op(F64_ABS)
+        .real(0.5)
+        .op(F64_GE)
+        .op(SELECT);
+    c.real(2_147_483_647.0)
+        .op(F64_MIN)
+        .real(-2_147_483_648.0)
+        .op(F64_MAX)
+        .op(I32_TRUNC_F64_S);
     c.op(END).op(END);
     c.0
 }
@@ -683,7 +787,9 @@ fn step_code(c: &mut Code, l: &Layout, plan: &Plan, i: usize, step: &Step) {
             c.local(frame.local(v)).set(l.real[i] + word);
         }
         for (&out, &v) in step.outs.iter().zip(&program.outputs) {
-            c.local(frame.local(v)).index(CALL, l.round_fn).set(l.channel + out as u32);
+            c.local(frame.local(v))
+                .index(CALL, l.round_fn)
+                .set(l.channel + out as u32);
         }
     }
     match step.kind {
@@ -691,16 +797,32 @@ fn step_code(c: &mut Code, l: &Layout, plan: &Plan, i: usize, step: &Step) {
         Kind::Output | Kind::Pwm => {
             if step.kind == Kind::Pwm {
                 // The duty: the channel limited to 0..=65535.
-                c.get(from).constant(PWM_FULL).get(from).constant(PWM_FULL).op(I32_LT_S).op(SELECT);
+                c.get(from)
+                    .constant(PWM_FULL)
+                    .get(from)
+                    .constant(PWM_FULL)
+                    .op(I32_LT_S)
+                    .op(SELECT);
                 c.index(LOCAL_SET, A);
-                c.local(A).constant(0).local(A).constant(0).op(I32_GT_S).op(SELECT);
+                c.local(A)
+                    .constant(0)
+                    .local(A)
+                    .constant(0)
+                    .op(I32_GT_S)
+                    .op(SELECT);
             } else if step.config.invert {
                 c.get(from).op(I32_EQZ);
             } else {
                 c.get(from).constant(0).op(I32_NE);
             }
             let written = l.written[i];
-            c.index(LOCAL_SET, V).local(V).get(written).op(I32_NE).when().local(V).set(written);
+            c.index(LOCAL_SET, V)
+                .local(V)
+                .get(written)
+                .op(I32_NE)
+                .when()
+                .local(V)
+                .set(written);
             if step.kind == Kind::Pwm {
                 c.constant(i32::from(step.config.timer.unwrap_or(0)))
                     .constant(i32::from(step.config.channel.unwrap_or(0)))
@@ -736,23 +858,46 @@ fn step_code(c: &mut Code, l: &Layout, plan: &Plan, i: usize, step: &Step) {
         }
         let (value, published) = (l.channel + out as u32, l.published[out]);
         let (key_at, key_len) = l.keys[out];
-        c.get(value).op(I64_EXTEND_I32_S).get(published).op(I64_NE).when();
+        c.get(value)
+            .op(I64_EXTEND_I32_S)
+            .get(published)
+            .op(I64_NE)
+            .when();
         c.get(value).op(I64_EXTEND_I32_S).set(published);
-        c.constant(SCRATCH).get(value).op(I32_STORE).op(0x02).op(0x00);
-        c.constant(key_at).constant(key_len).constant(SCRATCH).constant(4);
+        c.constant(SCRATCH)
+            .get(value)
+            .op(I32_STORE)
+            .op(0x02)
+            .op(0x00);
+        c.constant(key_at)
+            .constant(key_len)
+            .constant(SCRATCH)
+            .constant(4);
         c.index(CALL, l.import("publish")).op(DROP).op(END);
     }
 }
 
 /// Emits `body` for each run of consecutive steps with one rate, inside
 /// `if tick % every == 0` when the run is slower than the base tick.
-fn at_rate(c: &mut Code, l: &Layout, steps: &[(usize, &Step)], mut body: impl FnMut(&mut Code, usize, &Step)) {
+fn at_rate(
+    c: &mut Code,
+    l: &Layout,
+    steps: &[(usize, &Step)],
+    mut body: impl FnMut(&mut Code, usize, &Step),
+) {
     let mut at = 0;
     while at < steps.len() {
         let every = steps[at].1.every;
-        let run = steps[at..].iter().take_while(|(_, s)| s.every == every).count();
+        let run = steps[at..]
+            .iter()
+            .take_while(|(_, s)| s.every == every)
+            .count();
         if every > 1 {
-            c.get(l.tick).constant(every as i32).op(I32_REM_U).op(I32_EQZ).when();
+            c.get(l.tick)
+                .constant(every as i32)
+                .op(I32_REM_U)
+                .op(I32_EQZ)
+                .when();
         }
         for (i, step) in &steps[at..at + run] {
             body(c, *i, step);
@@ -789,8 +934,11 @@ pub fn compile(plan: &Plan) -> Vec<u8> {
         (at as i32, text.len() as i32)
     };
     let (pins, sinks) = pin_counts(plan);
-    let summary =
-        text(format!("wire {}: {pins} in, {} ch, {sinks} out", plan.name, plan.channels.len()));
+    let summary = text(format!(
+        "wire {}: {pins} in, {} ch, {sinks} out",
+        plan.name,
+        plan.channels.len()
+    ));
     let by_node = plan.steps_by_node();
     // What init sets up, in node order: inputs, then outputs, then each
     // PWM timer once.
@@ -798,12 +946,22 @@ pub fn compile(plan: &Plan) -> Vec<u8> {
     for step in by_node.iter().filter(|s| s.kind == Kind::Input) {
         let pin = i32::from(step.config.pin.unwrap_or(0));
         let line = text(format!("wire: input gpio {pin} refused"));
-        setup.push(Setup { import: "gpio_input", args: [pin, step.config.pull.code()], count: 2, line });
+        setup.push(Setup {
+            import: "gpio_input",
+            args: [pin, step.config.pull.code()],
+            count: 2,
+            line,
+        });
     }
     for step in by_node.iter().filter(|s| s.kind == Kind::Output) {
         let pin = i32::from(step.config.pin.unwrap_or(0));
         let line = text(format!("wire: output gpio {pin} refused"));
-        setup.push(Setup { import: "gpio_output", args: [pin, 0], count: 1, line });
+        setup.push(Setup {
+            import: "gpio_output",
+            args: [pin, 0],
+            count: 1,
+            line,
+        });
     }
     let mut timers: Vec<i32> = Vec::new();
     for step in by_node.iter().filter(|s| s.kind == Kind::Pwm) {
@@ -811,24 +969,41 @@ pub fn compile(plan: &Plan) -> Vec<u8> {
         if !timers.contains(&timer) {
             timers.push(timer);
             let line = text(format!("wire: pwm timer {timer} refused"));
-            setup.push(Setup { import: "pwm_open", args: [timer, pwm_freq(step) as i32], count: 2, line });
+            setup.push(Setup {
+                import: "pwm_open",
+                args: [timer, pwm_freq(step) as i32],
+                count: 2,
+                line,
+            });
         }
     }
     l.keys = plan
         .channels
         .iter()
-        .map(|c| if c.trace { text(format!("wire/{}", c.name)) } else { (0, 0) })
+        .map(|c| {
+            if c.trace {
+                text(format!("wire/{}", c.name))
+            } else {
+                (0, 0)
+            }
+        })
         .collect();
 
     // scan: one base tick.
     let steps: Vec<(usize, &Step)> = plan.steps.iter().enumerate().collect();
     let mut scan = Code(Vec::new());
     locals_header(&mut scan.0, &[(3 + l.pools[0].1, I32), (l.pools[1].1, F64)]);
-    at_rate(&mut scan, &l, &steps, |c, i, step| step_code(c, &l, plan, i, step));
-    let delays: Vec<(usize, &Step)> =
-        steps.iter().copied().filter(|(_, s)| s.kind == Kind::Delay).collect();
+    at_rate(&mut scan, &l, &steps, |c, i, step| {
+        step_code(c, &l, plan, i, step)
+    });
+    let delays: Vec<(usize, &Step)> = steps
+        .iter()
+        .copied()
+        .filter(|(_, s)| s.kind == Kind::Delay)
+        .collect();
     at_rate(&mut scan, &l, &delays, |c, i, step| {
-        c.get(l.channel + step.args.first().copied().unwrap_or(0) as u32).set(l.state[i]);
+        c.get(l.channel + step.args.first().copied().unwrap_or(0) as u32)
+            .set(l.state[i]);
     });
     scan.get(l.tick).constant(1).op(I32_ADD).set(l.tick).op(END);
 

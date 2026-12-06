@@ -47,6 +47,8 @@ fn network_kinds_are_rejected_at_validation() {
 
 #[test]
 fn bad_event_json_is_reported() {
-    let err = run_once(FILTERED_QUERY, "{not json").unwrap_err().to_string();
+    let err = run_once(FILTERED_QUERY, "{not json")
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("event json"), "{err}");
 }

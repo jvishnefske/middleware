@@ -703,9 +703,11 @@ fn parse_wire_or_probe(word: &str, args: Vec<String>) -> Result<Parsed, String> 
                     .map(|name| name.trim().to_string())
                     .collect();
                 if names.iter().any(String::is_empty) {
-                    return Err("--trace takes channel names such as a,b (or nothing: every \
+                    return Err(
+                        "--trace takes channel names such as a,b (or nothing: every \
                                 channel)"
-                        .into());
+                            .into(),
+                    );
                 }
                 // Every channel, once asked for, stays asked for.
                 match &mut request.trace {
@@ -719,10 +721,13 @@ fn parse_wire_or_probe(word: &str, args: Vec<String>) -> Result<Parsed, String> 
                 request.out = Some(PathBuf::from(args.next().ok_or("--out needs a file")?));
             }
             "--emit" if wire => {
-                let v = args.next().ok_or("--emit needs statements, json or report")?;
-                request.emit = Some(crate::wire::Emit::parse(&v).ok_or_else(|| {
-                    format!("--emit: '{v}' is not statements, json or report")
-                })?);
+                let v = args
+                    .next()
+                    .ok_or("--emit needs statements, json or report")?;
+                request.emit =
+                    Some(crate::wire::Emit::parse(&v).ok_or_else(|| {
+                        format!("--emit: '{v}' is not statements, json or report")
+                    })?);
             }
             "--no-start" if wire => start = false,
             "--key" if wire => {
@@ -733,7 +738,8 @@ fn parse_wire_or_probe(word: &str, args: Vec<String>) -> Result<Parsed, String> 
             }
             "--pkcs11" if wire => {
                 key = Some(KeySpec::Pkcs11(
-                    args.next().ok_or("--pkcs11 needs a key label, e.g. mw-release")?,
+                    args.next()
+                        .ok_or("--pkcs11 needs a key label, e.g. mw-release")?,
                 ));
                 key_flags += 1;
             }
@@ -772,20 +778,26 @@ fn parse_wire_or_probe(word: &str, args: Vec<String>) -> Result<Parsed, String> 
         return Err("give statements or --json <FILE>, not both".into());
     }
     if request.json.is_none() && request.statements.is_empty() {
-        return Err("wire needs statements such as button=gpio15,pullup 'lit=not(button)' \
+        return Err(
+            "wire needs statements such as button=gpio15,pullup 'lit=not(button)' \
                     gpio25=lit, or --json <FILE>"
-            .into());
+                .into(),
+        );
     }
     if port.is_none() {
         if request.out.is_none() && request.emit.is_none() {
-            return Err("wire needs somewhere to put the payload: --port <PATH> (write it to \
+            return Err(
+                "wire needs somewhere to put the payload: --port <PATH> (write it to \
                         the board), -o <FILE.wasm> or --emit statements|json|report"
-                .into());
+                    .into(),
+            );
         }
         if key.is_some() || version.is_some() || !start {
-            return Err("--key, --pkcs11, --version and --no-start apply when writing to a \
+            return Err(
+                "--key, --pkcs11, --version and --no-start apply when writing to a \
                         board (--port)"
-                .into());
+                    .into(),
+            );
         }
     }
     Ok(Parsed::Wire(WireCli {
@@ -818,14 +830,22 @@ fn parse_auth(rest: &[String]) -> Result<Parsed, String> {
     let sub = match rest {
         [s] => s.as_str(),
         [] => return Err("auth needs a subcommand: login, token, logout or status".into()),
-        [_, extra, ..] => return Err(format!("unexpected argument '{extra}' (auth takes no flags)")),
+        [_, extra, ..] => {
+            return Err(format!(
+                "unexpected argument '{extra}' (auth takes no flags)"
+            ));
+        }
     };
     Ok(Parsed::Auth(match sub {
         "login" => AuthCmd::Login,
         "token" => AuthCmd::Token,
         "logout" => AuthCmd::Logout,
         "status" => AuthCmd::Status,
-        other => return Err(format!("unknown auth subcommand '{other}': login, token, logout or status")),
+        other => {
+            return Err(format!(
+                "unknown auth subcommand '{other}': login, token, logout or status"
+            ));
+        }
     }))
 }
 
@@ -965,9 +985,10 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
                 zroutes += 1;
             }
             "--zenoh-tls-dir" => {
-                ztls_dir = Some(std::path::PathBuf::from(args.next().ok_or(
-                    "--zenoh-tls-dir needs a directory with ca, cert and key",
-                )?));
+                ztls_dir = Some(std::path::PathBuf::from(
+                    args.next()
+                        .ok_or("--zenoh-tls-dir needs a directory with ca, cert and key")?,
+                ));
             }
             "--zenoh-listen" => {
                 zroute = Some(ZenohRoute::Listen(
@@ -1021,7 +1042,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
         return Err("give one of --zenoh <ENDPOINT> or --zenoh-listen <ENDPOINT>".into());
     }
     if ztls_dir.is_some() && !matches!(zroute, Some(ZenohRoute::Connect(_))) {
-        return Err("--zenoh-tls-dir applies only with --zenoh (a connection to a TLS router)".into());
+        return Err(
+            "--zenoh-tls-dir applies only with --zenoh (a connection to a TLS router)".into(),
+        );
     }
     let zenoh = match (zroute, node) {
         (Some(route), Some(node)) => Some(ZenohTarget {
@@ -1162,7 +1185,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
         _ => None,
     };
     let version: Option<u32> = match (version, name.as_str()) {
-        (Some(v), "upload" | "bind" | "reflash" | "os update") => Some(number("--version", Some(v))?),
+        (Some(v), "upload" | "bind" | "reflash" | "os update") => {
+            Some(number("--version", Some(v))?)
+        }
         _ => None,
     };
     let os_version = version;
@@ -1203,7 +1228,10 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
             ));
         }
     }
-    if version.is_some() && key.is_none() && !matches!(name.as_str(), "bind" | "reflash" | "os update") {
+    if version.is_some()
+        && key.is_none()
+        && !matches!(name.as_str(), "bind" | "reflash" | "os update")
+    {
         return Err("--version needs --key (only signed commits carry a version)".into());
     }
     if counter.is_some() && key.is_none() {
@@ -1455,8 +1483,16 @@ mod tests {
         assert_eq!(p("auth logout"), Ok(Parsed::Auth(AuthCmd::Logout)));
         assert_eq!(p("auth status"), Ok(Parsed::Auth(AuthCmd::Status)));
         assert!(p("auth").unwrap_err().contains("needs a subcommand"));
-        assert!(p("auth sudo").unwrap_err().contains("unknown auth subcommand"));
-        assert!(p("auth login --port /dev/x").unwrap_err().contains("no flags"));
+        assert!(
+            p("auth sudo")
+                .unwrap_err()
+                .contains("unknown auth subcommand")
+        );
+        assert!(
+            p("auth login --port /dev/x")
+                .unwrap_err()
+                .contains("no flags")
+        );
         assert!(HELP.contains("auth login"));
     }
 
@@ -1529,7 +1565,10 @@ mod tests {
         for (s, command) in [
             ("--json key pub k.key", "key pub"),
             ("scout --json", "scout"),
-            ("--json --zenoh tcp/h:7447 --node 0102030405060708 info", "info"),
+            (
+                "--json --zenoh tcp/h:7447 --node 0102030405060708 info",
+                "info",
+            ),
         ] {
             assert_eq!(
                 p(s),
@@ -1625,12 +1664,17 @@ mod tests {
 
     #[test]
     fn zenoh_tls_dir_is_a_connect_option() {
-        let c = run("--zenoh tls/mesh.updates.example:443 --node 310441d265f82484 --zenoh-tls-dir /etc/mesh/tls info");
+        let c = run(
+            "--zenoh tls/mesh.updates.example:443 --node 310441d265f82484 --zenoh-tls-dir /etc/mesh/tls info",
+        );
         assert_eq!(
             c.zenoh.as_ref().and_then(|z| z.tls_dir.clone()),
             Some("/etc/mesh/tls".into())
         );
-        assert!(p("--zenoh-listen tcp/0.0.0.0:7447 --node 310441d265f82484 --zenoh-tls-dir /x info").is_err());
+        assert!(
+            p("--zenoh-listen tcp/0.0.0.0:7447 --node 310441d265f82484 --zenoh-tls-dir /x info")
+                .is_err()
+        );
         assert!(p("--port p --zenoh-tls-dir /x info").is_err());
     }
 
@@ -1719,12 +1763,30 @@ mod tests {
         // Signed os controls over Zenoh: a claimed node takes them only so
         // (design.md OS5a).
         for (cmd, want) in [
-            ("os reboot", Cmd::OsReboot { key: Some(KeySpec::File("k".into())) }),
-            ("os confirm", Cmd::OsConfirm { key: Some(KeySpec::File("k".into())) }),
-            ("os abort", Cmd::OsAbort { key: Some(KeySpec::File("k".into())) }),
+            (
+                "os reboot",
+                Cmd::OsReboot {
+                    key: Some(KeySpec::File("k".into())),
+                },
+            ),
+            (
+                "os confirm",
+                Cmd::OsConfirm {
+                    key: Some(KeySpec::File("k".into())),
+                },
+            ),
+            (
+                "os abort",
+                Cmd::OsAbort {
+                    key: Some(KeySpec::File("k".into())),
+                },
+            ),
         ] {
             assert_eq!(
-                run(&format!("--zenoh tcp/h:7447 --node 310441d265f82484 {cmd} --key k")).cmd,
+                run(&format!(
+                    "--zenoh tcp/h:7447 --node 310441d265f82484 {cmd} --key k"
+                ))
+                .cmd,
                 want,
                 "{cmd}"
             );
@@ -2179,23 +2241,37 @@ mod tests {
     #[test]
     fn wr9_wire_takes_statements_or_json_and_somewhere_to_put_the_payload() {
         let w = wire("wire button=gpio15,pullup lit=not(button) gpio25=lit -o lamp.wasm");
-        assert_eq!(w.request.statements, ["button=gpio15,pullup", "lit=not(button)", "gpio25=lit"]);
+        assert_eq!(
+            w.request.statements,
+            ["button=gpio15,pullup", "lit=not(button)", "gpio25=lit"]
+        );
         assert_eq!(w.request.out, Some(PathBuf::from("lamp.wasm")));
         assert_eq!((w.port, w.start, w.baud), (None, true, DEFAULT_BAUD));
 
-        let w = wire("--port /dev/ttyACM0 --timeout 250 wire --json lamp.json --name lamp --period 20 --no-start");
+        let w = wire(
+            "--port /dev/ttyACM0 --timeout 250 wire --json lamp.json --name lamp --period 20 --no-start",
+        );
         assert_eq!(w.port.as_deref(), Some("/dev/ttyACM0"));
         assert_eq!(w.timeout, Duration::from_millis(250));
         assert_eq!(w.request.json, Some(PathBuf::from("lamp.json")));
-        assert_eq!((w.request.name.as_deref(), w.request.period_ms), (Some("lamp"), Some(20)));
+        assert_eq!(
+            (w.request.name.as_deref(), w.request.period_ms),
+            (Some("lamp"), Some(20))
+        );
         assert!(!w.start && w.request.statements.is_empty());
 
         let w = wire("wire --json - --chip rp2350 --emit report");
         assert_eq!(w.request.json, Some(PathBuf::from("-")));
         assert_eq!(w.request.chip.as_deref(), Some("rp2350"));
         assert_eq!(w.request.emit, Some(crate::wire::Emit::Report));
-        assert_eq!(wire("wire a=gpio1 --emit statements").request.emit, Some(crate::wire::Emit::Statements));
-        assert_eq!(wire("wire a=gpio1 --emit json").request.emit, Some(crate::wire::Emit::Json));
+        assert_eq!(
+            wire("wire a=gpio1 --emit statements").request.emit,
+            Some(crate::wire::Emit::Statements)
+        );
+        assert_eq!(
+            wire("wire a=gpio1 --emit json").request.emit,
+            Some(crate::wire::Emit::Json)
+        );
 
         let w = wire("--port p wire a=gpio1 gpio2=a --key k.key --version 7");
         assert_eq!(w.key, Some(KeySpec::File(PathBuf::from("k.key"))));
@@ -2222,26 +2298,56 @@ mod tests {
         let all = Some(Vec::new());
         assert_eq!(wire("wire a=gpio1 --trace -o x").request.trace, all);
         let w = wire("wire --trace a=gpio1 gpio2=a -o x");
-        assert_eq!((w.request.trace, w.request.statements.len()), (all.clone(), 2));
+        assert_eq!(
+            (w.request.trace, w.request.statements.len()),
+            (all.clone(), 2)
+        );
         let w = wire("wire --trace y=lowpass(x,shift=4)@100ms x=adc26 -o x");
-        assert_eq!((w.request.trace, w.request.statements.len()), (all.clone(), 2));
+        assert_eq!(
+            (w.request.trace, w.request.statements.len()),
+            (all.clone(), 2)
+        );
         assert_eq!(wire("wire a=gpio1 -o x --trace").request.trace, all);
         // A word without '=' is the list.
         let w = wire("wire --trace a,lit a=gpio1 lit=not(a) -o x");
-        assert_eq!(w.request.trace, Some(vec!["a".to_string(), "lit".to_string()]));
+        assert_eq!(
+            w.request.trace,
+            Some(vec!["a".to_string(), "lit".to_string()])
+        );
         assert_eq!(w.request.statements, ["a=gpio1", "lit=not(a)"]);
-        assert_eq!(wire("wire a=gpio1 -o x --trace a").request.trace, Some(vec!["a".to_string()]));
+        assert_eq!(
+            wire("wire a=gpio1 -o x --trace a").request.trace,
+            Some(vec!["a".to_string()])
+        );
         // Given twice, the lists add up; every channel stays every channel.
-        assert_eq!(wire("wire --trace a --trace b a=gpio1 b=gpio2 -o x").request.trace, Some(vec!["a".to_string(), "b".to_string()]));
-        assert_eq!(wire("wire --trace --trace b b=gpio2 -o x").request.trace, all);
-        assert_eq!(wire("wire --trace b --trace b=gpio2 -o x").request.trace, all);
+        assert_eq!(
+            wire("wire --trace a --trace b a=gpio1 b=gpio2 -o x")
+                .request
+                .trace,
+            Some(vec!["a".to_string(), "b".to_string()])
+        );
+        assert_eq!(
+            wire("wire --trace --trace b b=gpio2 -o x").request.trace,
+            all
+        );
+        assert_eq!(
+            wire("wire --trace b --trace b=gpio2 -o x").request.trace,
+            all
+        );
         let err = |s: &str| p(s).unwrap_err();
         assert!(err("wire --trace a,,b a=gpio1 -o x").contains("--trace takes channel names"));
         assert!(err("--port p probe --trace").contains("unknown option '--trace' for probe"));
         // Statements with rates and settings pass through as they are.
         let w = wire("wire raw=adc26@100ms pwm0.1=raw,freq=2000 k=-7 --emit report");
-        assert_eq!(w.request.statements, ["raw=adc26@100ms", "pwm0.1=raw,freq=2000", "k=-7"]);
-        assert!(HELP.contains("--trace [A,B]") && HELP.contains("@<N>ms") && HELP.contains("pwm0.1=level"));
+        assert_eq!(
+            w.request.statements,
+            ["raw=adc26@100ms", "pwm0.1=raw,freq=2000", "k=-7"]
+        );
+        assert!(
+            HELP.contains("--trace [A,B]")
+                && HELP.contains("@<N>ms")
+                && HELP.contains("pwm0.1=level")
+        );
     }
 
     #[test]
@@ -2250,13 +2356,30 @@ mod tests {
         // spaces, '=' and ';' inside are the statement's own.
         let ukf = "pos,vel=ukf(z,n=2,f=\"x0+dt*x1; x1\",h=\"x0\",q=\"1e-6;1e-4\",r=\"0.01\")@20ms";
         let cbf = "u,flag=cbf(push,pos,n=1,h=\"2 - x0\",f=\"0\",g=\"1\",alpha=2.5)";
-        let args = ["wire", "--trace", ukf, "z=adc26", "push=500", cbf, "--emit", "statements"];
+        let args = [
+            "wire",
+            "--trace",
+            ukf,
+            "z=adc26",
+            "push=500",
+            cbf,
+            "--emit",
+            "statements",
+        ];
         let Ok(Parsed::Wire(w)) = parse(args.iter().map(|a| a.to_string())) else {
             panic!("the arguments parse");
         };
         assert_eq!(w.request.statements, [ukf, "z=adc26", "push=500", cbf]);
-        assert_eq!(w.request.trace, Some(Vec::new()), "a statement after --trace is not its list");
-        assert!(HELP.contains("pos,vel=ukf(z,n=2") && HELP.contains("u,flag=cbf(unom,x,n=1") && HELP.contains("relative degree"));
+        assert_eq!(
+            w.request.trace,
+            Some(Vec::new()),
+            "a statement after --trace is not its list"
+        );
+        assert!(
+            HELP.contains("pos,vel=ukf(z,n=2")
+                && HELP.contains("u,flag=cbf(unom,x,n=1")
+                && HELP.contains("relative degree")
+        );
     }
 
     #[test]
@@ -2264,11 +2387,19 @@ mod tests {
         let c = run("--port /dev/ttyUSB0 probe --usb 10c4:ea60");
         assert_eq!(
             c.cmd,
-            Cmd::Probe { usb: Some(crate::ready::UsbId { vid: 0x10c4, pid: 0xea60 }) }
+            Cmd::Probe {
+                usb: Some(crate::ready::UsbId {
+                    vid: 0x10c4,
+                    pid: 0xea60
+                })
+            }
         );
         assert_eq!(c.timeout, PROBE_TIMEOUT);
         let c = run("probe --port web --timeout 200");
-        assert_eq!((c.cmd, c.timeout), (Cmd::Probe { usb: None }, Duration::from_millis(200)));
+        assert_eq!(
+            (c.cmd, c.timeout),
+            (Cmd::Probe { usb: None }, Duration::from_millis(200))
+        );
         let err = |s: &str| p(s).unwrap_err();
         assert!(err("probe").contains("probe needs --port"));
         assert!(err("--port p probe --usb cp2102").contains("is not VID:PID"));

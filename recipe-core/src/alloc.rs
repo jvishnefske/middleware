@@ -139,8 +139,8 @@ fn fits(
     step: usize,
     phase: &UnitPhase<'_>,
 ) -> Result<(), Reject> {
-    for pi in 0..class.params.len().min(MAX_PARAMS) {
-        let value = sfc.args[step][pi];
+    let params = class.params.len().min(MAX_PARAMS);
+    for (pi, &value) in sfc.args[step].iter().take(params).enumerate() {
         let (min, max) = phase.ranges.get(pi).copied().unwrap_or((1, 0));
         if value < min || value > max {
             return Err(Reject::OutOfRange {

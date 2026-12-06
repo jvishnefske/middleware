@@ -72,8 +72,8 @@ pub mod ecp5;
 pub mod error;
 pub mod ev;
 pub mod fw;
-pub mod os;
 pub mod link;
+pub mod os;
 #[cfg(not(target_family = "wasm"))]
 pub mod pkcs11;
 pub mod plan;

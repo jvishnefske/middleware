@@ -27,14 +27,14 @@ use rcgen::{
     DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyUsagePurpose, PublicKeyData, SanType,
     SerialNumber, SignatureAlgorithm, SigningKey,
 };
-use x509_parser::certification_request::X509CertificationRequest;
-use x509_parser::oid_registry::{OID_EC_P256, OID_KEY_TYPE_EC_PUBLIC_KEY};
-use x509_parser::prelude::{FromDer, X509Certificate};
-use x509_parser::x509::SubjectPublicKeyInfo;
 use std::cell::RefCell;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use x509_parser::certification_request::X509CertificationRequest;
+use x509_parser::oid_registry::{OID_EC_P256, OID_KEY_TYPE_EC_PUBLIC_KEY};
+use x509_parser::prelude::{FromDer, X509Certificate};
+use x509_parser::x509::SubjectPublicKeyInfo;
 
 /// The PIN variable `mw-pki` reads unless `--pin-env` names another.
 const PIN_VAR: &str = "MW_PKI_PIN";
@@ -66,7 +66,10 @@ where
             .to_encoded_point(false)
             .as_bytes()
             .to_vec();
-        Ok(ChipKey { chip: RefCell::new(chip), point })
+        Ok(ChipKey {
+            chip: RefCell::new(chip),
+            point,
+        })
     }
 }
 
@@ -179,7 +182,10 @@ fn issue<C: SecureChip>(
 fn client_cn_ok(cn: &str) -> bool {
     let lower_alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
     if let Some(id) = cn.strip_prefix("kd240-") {
-        return id.len() == 16 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        return id.len() == 16
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
     }
     if let Some(id) = cn.strip_prefix("tool-") {
         let b = id.as_bytes();
@@ -225,17 +231,22 @@ fn csr_key_is_p256(csr_pem: &str) -> Result<(), String> {
     let (_, req) = X509CertificationRequest::from_der(&der).map_err(|e| format!("the CSR: {e}"))?;
     p256_key(&req.certification_request_info.subject_pki)
         .map(|_| ())
-        .ok_or_else(|| "the CSR's key is not a P-256 key (the mesh's devices make P-256 keys)".into())
+        .ok_or_else(|| {
+            "the CSR's key is not a P-256 key (the mesh's devices make P-256 keys)".into()
+        })
 }
 
 /// `ca_pem` is the certificate of the key whose uncompressed point is `point`.
 fn ca_holds_key(ca_pem: &str, point: &[u8]) -> Result<(), String> {
     let der = pem_der(ca_pem, "the CA certificate")?;
-    let (_, ca) = X509Certificate::from_der(&der).map_err(|e| format!("the CA certificate: {e}"))?;
+    let (_, ca) =
+        X509Certificate::from_der(&der).map_err(|e| format!("the CA certificate: {e}"))?;
     let chip = p256::PublicKey::from_sec1_bytes(point).map_err(|e| e.to_string())?;
     match p256_key(ca.public_key()) {
         Some(k) if k == chip => Ok(()),
-        _ => Err("the CA certificate is not for the token's key (wrong CA.crt or wrong --key)".into()),
+        _ => Err(
+            "the CA certificate is not for the token's key (wrong CA.crt or wrong --key)".into(),
+        ),
     }
 }
 
@@ -321,7 +332,10 @@ fn run(argv: &[String]) -> Result<String, String> {
     if let Some(m) = &a.module {
         loc.module = m.clone();
     }
-    let key_label = a.key.clone().ok_or("--key is required: the token's key label")?;
+    let key_label = a
+        .key
+        .clone()
+        .ok_or("--key is required: the token's key label")?;
     let p = a.positional.clone();
     match cmd.as_str() {
         "ca" => {
@@ -333,7 +347,10 @@ fn run(argv: &[String]) -> Result<String, String> {
             let pem = ca_cert(&key, &cn)?;
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             write_pem(&out.join("ca.crt"), &pem)?;
-            Ok(format!("CA {cn}: {}/ca.crt (key on the token, label {key_label})", out.display()))
+            Ok(format!(
+                "CA {cn}: {}/ca.crt (key on the token, label {key_label})",
+                out.display()
+            ))
         }
         "client" | "server" => {
             // client: CA.crt CSR CN OUT      server: CA.crt CSR OUT SAN...
@@ -342,17 +359,33 @@ fn run(argv: &[String]) -> Result<String, String> {
                 if p.len() < 3 || a.san.is_empty() {
                     return Err(usage());
                 }
-                (p[0].clone(), p[1].clone(), PathBuf::from(&p[2]), a.san[0].clone(), Role::Server(a.san.clone()))
+                (
+                    p[0].clone(),
+                    p[1].clone(),
+                    PathBuf::from(&p[2]),
+                    a.san[0].clone(),
+                    Role::Server(a.san.clone()),
+                )
             } else {
                 if p.len() != 4 {
                     return Err(usage());
                 }
-                (p[0].clone(), p[1].clone(), PathBuf::from(&p[3]), p[2].clone(), Role::Client)
+                (
+                    p[0].clone(),
+                    p[1].clone(),
+                    PathBuf::from(&p[3]),
+                    p[2].clone(),
+                    Role::Client,
+                )
             };
             let key = token_key(&loc, &key_label, &a.pin_var)?;
             let pem = issue(&key, &read(&ca_path)?, &read(&csr_path)?, &cn, &role)?;
             write_pem(&out, &pem)?;
-            Ok(format!("issued {cn} ({}) to {}", if is_server { "router" } else { "client" }, out.display()))
+            Ok(format!(
+                "issued {cn} ({}) to {}",
+                if is_server { "router" } else { "client" },
+                out.display()
+            ))
         }
         _ => Err(usage()),
     }
@@ -437,19 +470,46 @@ mod tests {
         let key = ca_key();
         let ca_pem = ca_cert(&key, "mw-test-ca").unwrap();
         let device = KeyPair::generate().unwrap();
-        let pem = issue(&key, &ca_pem, &greedy_csr(&device), "kd240-0a1b2c3d4e5f6071", &Role::Client).unwrap();
+        let pem = issue(
+            &key,
+            &ca_pem,
+            &greedy_csr(&device),
+            "kd240-0a1b2c3d4e5f6071",
+            &Role::Client,
+        )
+        .unwrap();
 
         let leaf_der = der(&pem);
         let ca_der = der(&ca_pem);
         let (_, leaf) = X509Certificate::from_der(&leaf_der).unwrap();
         let (_, ca) = X509Certificate::from_der(&ca_der).unwrap();
-        leaf.verify_signature(Some(ca.public_key())).expect("signed by the chip's CA key");
-        assert_eq!(leaf.public_key().raw, device.subject_public_key_info().as_slice(), "the CSR's key");
-        let cn: Vec<_> = leaf.subject().iter_common_name().map(|a| a.as_str().unwrap()).collect();
-        assert_eq!(cn, ["kd240-0a1b2c3d4e5f6071"], "one CN, the one mw-pki was given");
+        leaf.verify_signature(Some(ca.public_key()))
+            .expect("signed by the chip's CA key");
+        assert_eq!(
+            leaf.public_key().raw,
+            device.subject_public_key_info().as_slice(),
+            "the CSR's key"
+        );
+        let cn: Vec<_> = leaf
+            .subject()
+            .iter_common_name()
+            .map(|a| a.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            cn,
+            ["kd240-0a1b2c3d4e5f6071"],
+            "one CN, the one mw-pki was given"
+        );
         let bc = leaf.basic_constraints().unwrap().map(|b| b.value.ca);
-        assert_eq!(bc, Some(false), "explicitly not a CA, whatever the CSR asked");
-        assert!(leaf.subject_alternative_name().unwrap().is_none(), "the CSR's SANs are dropped");
+        assert_eq!(
+            bc,
+            Some(false),
+            "explicitly not a CA, whatever the CSR asked"
+        );
+        assert!(
+            leaf.subject_alternative_name().unwrap().is_none(),
+            "the CSR's SANs are dropped"
+        );
         let eku = leaf.extended_key_usage().unwrap().unwrap().value;
         assert!(eku.client_auth && !eku.server_auth);
     }
@@ -457,7 +517,13 @@ mod tests {
     #[test]
     fn client_names_are_role_dash_id() {
         let tool63 = format!("tool-{}", "a".repeat(63));
-        for ok in ["kd240-0a1b2c3d4e5f6071", "tool-laptop", "tool-a-1", "tool-7", tool63.as_str()] {
+        for ok in [
+            "kd240-0a1b2c3d4e5f6071",
+            "tool-laptop",
+            "tool-a-1",
+            "tool-7",
+            tool63.as_str(),
+        ] {
             assert!(client_cn_ok(ok), "{ok}");
         }
         let tool64 = format!("tool-{}", "a".repeat(64));
@@ -499,7 +565,13 @@ mod tests {
         let pem = issue(&key, &ca_pem, &csr, "mesh.example", &role).unwrap();
         let leaf_der = der(&pem);
         let (_, leaf) = X509Certificate::from_der(&leaf_der).unwrap();
-        let sans = leaf.subject_alternative_name().unwrap().unwrap().value.general_names.len();
+        let sans = leaf
+            .subject_alternative_name()
+            .unwrap()
+            .unwrap()
+            .value
+            .general_names
+            .len();
         assert_eq!(sans, 2, "exactly the SANs given, not the CSR's");
         let eku = leaf.extended_key_usage().unwrap().unwrap().value;
         assert!(eku.server_auth && !eku.client_auth);
@@ -507,21 +579,32 @@ mod tests {
 
     fn serial(pem: &str) -> Vec<u8> {
         let d = der(pem);
-        X509Certificate::from_der(&d).unwrap().1.raw_serial().to_vec()
+        X509Certificate::from_der(&d)
+            .unwrap()
+            .1
+            .raw_serial()
+            .to_vec()
     }
 
     #[test]
     fn every_certificate_gets_its_own_random_serial() {
         let key = ca_key();
         let ca_pem = ca_cert(&key, "mw-test-ca").unwrap();
-        assert_ne!(serial(&ca_pem), serial(&ca_cert(&key, "mw-test-ca").unwrap()), "CA certificates too");
+        assert_ne!(
+            serial(&ca_pem),
+            serial(&ca_cert(&key, "mw-test-ca").unwrap()),
+            "CA certificates too"
+        );
         let csr = greedy_csr(&KeyPair::generate().unwrap());
         let cn = "kd240-0a1b2c3d4e5f6071";
         let a = serial(&issue(&key, &ca_pem, &csr, cn, &Role::Client).unwrap());
         let b = serial(&issue(&key, &ca_pem, &csr, cn, &Role::Client).unwrap());
         assert_ne!(a, b, "two certificates for one CSR");
         for s in [&a, &b] {
-            assert!(s.len() <= 21 && s.len() >= 16, "about 20 random bytes: {s:?}");
+            assert!(
+                s.len() <= 21 && s.len() >= 16,
+                "about 20 random bytes: {s:?}"
+            );
             assert_eq!(s[0] & 0x80, 0, "positive");
         }
     }
@@ -532,10 +615,24 @@ mod tests {
         let ca_pem = ca_cert(&key, "mw-test-ca").unwrap();
         for alg in [&rcgen::PKCS_ED25519, &rcgen::PKCS_ECDSA_P384_SHA384] {
             let device = KeyPair::generate_for(alg).unwrap();
-            let e = issue(&key, &ca_pem, &greedy_csr(&device), "kd240-0a1b2c3d4e5f6071", &Role::Client).unwrap_err();
+            let e = issue(
+                &key,
+                &ca_pem,
+                &greedy_csr(&device),
+                "kd240-0a1b2c3d4e5f6071",
+                &Role::Client,
+            )
+            .unwrap_err();
             assert!(e.contains("P-256"), "{e}");
         }
-        let e = issue(&key, &ca_pem, "not a csr", "kd240-0a1b2c3d4e5f6071", &Role::Client).unwrap_err();
+        let e = issue(
+            &key,
+            &ca_pem,
+            "not a csr",
+            "kd240-0a1b2c3d4e5f6071",
+            &Role::Client,
+        )
+        .unwrap_err();
         assert!(e.contains("CSR"), "{e}");
     }
 
@@ -543,16 +640,41 @@ mod tests {
     fn the_ca_certificate_must_be_the_chips_own() {
         let key = ca_key();
         let other = ChipKey::open(
-            SoftChip(Some(p256::ecdsa::SigningKey::from_bytes(&[0x24; 32].into()).unwrap())),
+            SoftChip(Some(
+                p256::ecdsa::SigningKey::from_bytes(&[0x24; 32].into()).unwrap(),
+            )),
             "other-ca",
         )
         .unwrap();
         let other_ca = ca_cert(&other, "mw-test-ca").unwrap();
         let csr = greedy_csr(&KeyPair::generate().unwrap());
-        let e = issue(&key, &other_ca, &csr, "kd240-0a1b2c3d4e5f6071", &Role::Client).unwrap_err();
+        let e = issue(
+            &key,
+            &other_ca,
+            &csr,
+            "kd240-0a1b2c3d4e5f6071",
+            &Role::Client,
+        )
+        .unwrap_err();
         assert!(e.contains("not for the token's key"), "{e}");
-        let e = issue(&key, "garbage", &csr, "kd240-0a1b2c3d4e5f6071", &Role::Client).unwrap_err();
+        let e = issue(
+            &key,
+            "garbage",
+            &csr,
+            "kd240-0a1b2c3d4e5f6071",
+            &Role::Client,
+        )
+        .unwrap_err();
         assert!(e.contains("CA certificate"), "{e}");
-        assert!(issue(&key, &ca_cert(&key, "mw-test-ca").unwrap(), &csr, "kd240-0a1b2c3d4e5f6071", &Role::Client).is_ok());
+        assert!(
+            issue(
+                &key,
+                &ca_cert(&key, "mw-test-ca").unwrap(),
+                &csr,
+                "kd240-0a1b2c3d4e5f6071",
+                &Role::Client
+            )
+            .is_ok()
+        );
     }
 }

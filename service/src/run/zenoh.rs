@@ -143,7 +143,10 @@ pub fn client_config(
         Some(t) => middleware::zenoh::tls_endpoint(router, t)?,
         None => router.to_owned(),
     };
-    config.insert_json5("connect/endpoints", &format!("[{}]", json_string(&endpoint)?))?;
+    config.insert_json5(
+        "connect/endpoints",
+        &format!("[{}]", json_string(&endpoint)?),
+    )?;
     config.insert_json5("connect/timeout_ms", &CONNECT_TIMEOUT_MS.to_string())?;
     if let Some(c) = credentials {
         config.insert_json5("transport/auth/usrpwd/user", &json_string(&c.user)?)?;

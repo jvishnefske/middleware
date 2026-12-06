@@ -186,7 +186,10 @@ fn rt12_info_reports_the_rt1050_chip_firmware_runtime_and_node_id() {
     let b = middleware::loader::BoardInfo::decode(&body).unwrap();
     assert_eq!(b.gpio, crate::chip::RT1050.pins().gpio_mask());
     assert_eq!((b.max_memory, b.flags), (0, 0));
-    assert_eq!((b.uart_tx, b.uart_rx), (crate::chip::CONSOLE_TX, crate::chip::CONSOLE_RX));
+    assert_eq!(
+        (b.uart_tx, b.uart_rx),
+        (crate::chip::CONSOLE_TX, crate::chip::CONSOLE_RX)
+    );
 }
 
 #[test]

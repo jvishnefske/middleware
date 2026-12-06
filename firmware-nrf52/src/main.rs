@@ -10,17 +10,17 @@
 use embassy_executor::Spawner;
 use embassy_futures::join::join;
 use embassy_nrf::gpio::{Level, Output, OutputDrive};
-use embassy_nrf::{bind_interrupts, peripherals::UARTE0};
 use embassy_nrf::uarte::{self, Uarte, UarteRxWithIdle};
+use embassy_nrf::{bind_interrupts, peripherals::UARTE0};
 use embassy_time::Timer;
+use middleware::loader::manifest::{Link, LinkKind, Manifest};
+use middleware::loader::BoardInfo;
 use middleware::loader::{DeviceInfo, PayloadStatus};
 use middleware::serial::frame::Frame;
-use middleware::transport::reqrep::HandlerError;
 use middleware::serial::link::{Duplex, SerialLink, RECV_BUF_LEN};
+use middleware::transport::reqrep::HandlerError;
 use middleware::wasm_abi::ABI_VERSION;
-use middleware::loader::BoardInfo;
 use middleware::SenderId;
-use middleware::loader::manifest::{Link, LinkKind, Manifest};
 use panic_halt as _;
 
 bind_interrupts!(struct Irqs {
@@ -84,7 +84,10 @@ fn node_id() -> SenderId {
 /// `sys/manifest`: no payload runtime, one serial link (the VCOM).
 const MANIFEST: Manifest = Manifest::new(ABI_VERSION)
     .without_runtime()
-    .with_link(Link { id: 0, kind: LinkKind::SERIAL });
+    .with_link(Link {
+        id: 0,
+        kind: LinkKind::SERIAL,
+    });
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {

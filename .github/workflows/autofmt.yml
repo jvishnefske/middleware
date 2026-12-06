@@ -1,0 +1,46 @@
+# Formatting is a merge gate (ci.yml's Format job), and a gate that only
+# says "no" costs a round trip. This runs the formatter on the PR head
+# instead: it amends the head commit with the result and re-runs the gates
+# on it, so a PR is never red for whitespace alone.
+#
+# The amend keeps the commit the author's -- same author, same message, one
+# `Formatted-by: autofix` trailer -- and is force-pushed under a lease, so a
+# push that lands while this runs is never clobbered.
+#
+# cargo-manifests is every workspace in the tree, because the root
+# `cargo fmt --all` cannot see the ones Cargo.toml excludes: the firmware
+# crates, the bootloader and payloads each have their own [workspace], and
+# `exclude` in the root manifest hides them.
+name: Autofmt
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: write
+  actions: write
+  pull-requests: read
+
+concurrency:
+  group: autofmt-${{ github.head_ref }}
+  cancel-in-progress: true
+
+jobs:
+  autofmt:
+    uses: jvishnefske/.github/.github/workflows/autofix.yml@e57e66a77606573045553d73381f7fd171db50e7 # v1
+    with:
+      formatters: cargo-fmt
+      cargo-manifests: >-
+        Cargo.toml
+        bootloader-nrf52/Cargo.toml
+        firmware/Cargo.toml
+        firmware-esp8266/Cargo.toml
+        firmware-imxrt/Cargo.toml
+        firmware-imxrt/flasher/Cargo.toml
+        firmware-nrf52/Cargo.toml
+        firmware-rp/Cargo.toml
+        firmware-stm32/Cargo.toml
+        payloads/Cargo.toml
+        scripts/verify-stack/Cargo.toml
+      ci-workflows: ci.yml

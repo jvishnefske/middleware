@@ -87,32 +87,69 @@ const I32_MAX: i64 = i32::MAX as i64;
 const NO_REAL: (f64, f64, Option<f64>) = (f64::NEG_INFINITY, f64::INFINITY, None);
 
 const fn required(name: &'static str, min: i64, max: i64) -> Param {
-    Param { name, ty: ParamType::Int, min, max, default: None, required: true, real: NO_REAL, hint: "" }
+    Param {
+        name,
+        ty: ParamType::Int,
+        min,
+        max,
+        default: None,
+        required: true,
+        real: NO_REAL,
+        hint: "",
+    }
 }
 
 const fn optional(name: &'static str, min: i64, max: i64, default: i64) -> Param {
-    Param { default: Some(default), required: false, ..required(name, min, max) }
+    Param {
+        default: Some(default),
+        required: false,
+        ..required(name, min, max)
+    }
 }
 
 const fn flag(name: &'static str) -> Param {
-    Param { ty: ParamType::Bool, ..optional(name, 0, 1, 0) }
+    Param {
+        ty: ParamType::Bool,
+        ..optional(name, 0, 1, 0)
+    }
 }
 
 /// A real setting; an infinite limit is no limit.
 const fn real(name: &'static str, min: f64, max: f64, default: Option<f64>) -> Param {
-    Param { ty: ParamType::Real, real: (min, max, default), default: None, ..optional(name, 0, 0, 0) }
+    Param {
+        ty: ParamType::Real,
+        real: (min, max, default),
+        default: None,
+        ..optional(name, 0, 0, 0)
+    }
 }
 
 const fn text(name: &'static str, required: bool, hint: &'static str) -> Param {
-    Param { ty: ParamType::Text, required, hint, default: None, ..optional(name, 0, 0, 0) }
+    Param {
+        ty: ParamType::Text,
+        required,
+        hint,
+        default: None,
+        ..optional(name, 0, 0, 0)
+    }
 }
 
 const PIN: Param = required("pin", 0, 255);
-const PULL: Param = Param { ty: ParamType::Pull, ..optional("pull", 0, 2, 0) };
+const PULL: Param = Param {
+    ty: ParamType::Pull,
+    ..optional("pull", 0, 2, 0)
+};
 const INVERT: Param = flag("invert");
 /// Every source, function and sink may update slower than the wiring.
-const PERIOD: Param =
-    Param { default: None, ..optional("period_ms", MIN_PERIOD_MS as i64, MAX_NODE_PERIOD_MS as i64, 0) };
+const PERIOD: Param = Param {
+    default: None,
+    ..optional(
+        "period_ms",
+        MIN_PERIOD_MS as i64,
+        MAX_NODE_PERIOD_MS as i64,
+        0,
+    )
+};
 /// Channel units per 1.0 inside a model-based block.
 const SCALE_UNITS: Param = optional("scale", 1, 1_000_000, crate::model::DEFAULT_SCALE as i64);
 const LO: Param = required("lo", I32_MIN, I32_MAX);
@@ -130,8 +167,11 @@ const PWM: &[Param] = &[
     optional("freq_hz", 1, 40_000_000, DEFAULT_PWM_HZ as i64),
     PERIOD,
 ];
-const SCALE: &[Param] =
-    &[optional("mul", I32_MIN, I32_MAX, 1), optional("div", I32_MIN, I32_MAX, 1), PERIOD];
+const SCALE: &[Param] = &[
+    optional("mul", I32_MIN, I32_MAX, 1),
+    optional("div", I32_MIN, I32_MAX, 1),
+    PERIOD,
+];
 const RANGE: &[Param] = &[LO, HI, PERIOD];
 const LOWPASS: &[Param] = &[required("shift", 1, 16), PERIOD];
 const MEAN: &[Param] = &[required("n", 2, 4096), PERIOD];
@@ -172,15 +212,39 @@ const fn function(
     stateful: bool,
     params: &'static [Param],
 ) -> Spec {
-    Spec { kind, name, class: Class::Function, inputs, outputs: (1, 1), stateful, params }
+    Spec {
+        kind,
+        name,
+        class: Class::Function,
+        inputs,
+        outputs: (1, 1),
+        stateful,
+        params,
+    }
 }
 
 const fn source(kind: Kind, name: &'static str, params: &'static [Param]) -> Spec {
-    Spec { kind, name, class: Class::Source, inputs: (0, 0), outputs: (1, 1), stateful: false, params }
+    Spec {
+        kind,
+        name,
+        class: Class::Source,
+        inputs: (0, 0),
+        outputs: (1, 1),
+        stateful: false,
+        params,
+    }
 }
 
 const fn sink(kind: Kind, name: &'static str, params: &'static [Param]) -> Spec {
-    Spec { kind, name, class: Class::Sink, inputs: (1, 1), outputs: (0, 0), stateful: false, params }
+    Spec {
+        kind,
+        name,
+        class: Class::Sink,
+        inputs: (1, 1),
+        outputs: (0, 0),
+        stateful: false,
+        params,
+    }
 }
 
 /// Every kind, in the order palettes list them: sources, the channel,
@@ -279,8 +343,14 @@ impl Kind {
             Kind::Count => function(self, "count", (1, 2), true, RATE_ONLY),
             Kind::Latch => function(self, "latch", (2, 2), true, RATE_ONLY),
             Kind::Ton => function(self, "ton", (1, 1), true, TON),
-            Kind::Ukf => Spec { outputs: (1, 8), ..function(self, "ukf", (1, 8), true, UKF) },
-            Kind::Cbf => Spec { outputs: (1, 3), ..function(self, "cbf", (2, 6), false, CBF) },
+            Kind::Ukf => Spec {
+                outputs: (1, 8),
+                ..function(self, "ukf", (1, 8), true, UKF)
+            },
+            Kind::Cbf => Spec {
+                outputs: (1, 3),
+                ..function(self, "cbf", (2, 6), false, CBF)
+            },
             Kind::Output => sink(self, "output", OUTPUT),
             Kind::Pwm => sink(self, "pwm", PWM),
         }

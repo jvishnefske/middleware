@@ -172,7 +172,9 @@ async fn run(args: &[String]) -> Result<(), String> {
                 .and_then(CertKind::from_name)
                 .ok_or("--kind fw|payload|os")?;
             let path = a.file.clone().ok_or("the image file is required")?;
-            let file = tokio::fs::read(&path).await.map_err(|e| format!("{path}: {e}"))?;
+            let file = tokio::fs::read(&path)
+                .await
+                .map_err(|e| format!("{path}: {e}"))?;
             let version = match &a.version {
                 None => None,
                 Some(v) => Some(

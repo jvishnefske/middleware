@@ -89,7 +89,7 @@ use crate::discovery::ServiceKind;
 use crate::key::{Key, MAX_KEY_LEN};
 use crate::transport::{HandlerError, RequestId, SampleMeta, SenderId, Target, TraceParent};
 
-const MAGIC: [u8; 2] = [b'm', b'w'];
+const MAGIC: [u8; 2] = *b"mw";
 const KIND_PUB_V1: u8 = 1;
 const KIND_PUB: u8 = 2;
 const KIND_PUB_TRACED: u8 = 3;
@@ -401,7 +401,7 @@ fn strip_header(bytes: &[u8]) -> Option<(u8, &[u8])> {
 pub fn zid16_hex(id: SenderId) -> [u8; 16] {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = [0u8; 16];
-    for (pair, byte) in out.chunks_exact_mut(2).zip(id.0) {
+    for (pair, byte) in out.as_chunks_mut::<2>().0.iter_mut().zip(id.0) {
         pair[0] = HEX[usize::from(byte >> 4)];
         pair[1] = HEX[usize::from(byte & 0x0f)];
     }
@@ -429,9 +429,9 @@ pub fn parse_node_key(expr: &str) -> Option<(SenderId, Key<'_>)> {
     let (hex, key) = rest.split_at_checked(16)?;
     let key = key.strip_prefix('/')?;
     let mut id = [0u8; 8];
-    for (byte, pair) in id.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
-        let hi = hex_digit(*pair.first()?)?;
-        let lo = hex_digit(*pair.get(1)?)?;
+    for (byte, pair) in id.iter_mut().zip(hex.as_bytes().as_chunks::<2>().0) {
+        let hi = hex_digit(pair[0])?;
+        let lo = hex_digit(pair[1])?;
         *byte = (hi << 4) | lo;
     }
     Some((SenderId(id), Key::new(key).ok()?))

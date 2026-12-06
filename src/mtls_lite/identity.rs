@@ -58,7 +58,9 @@ pub fn tls_endpoint(locator: &str) -> Result<(&str, u16), IdentityError> {
     let port: u16 = port.parse().map_err(|_| IdentityError::Router)?;
     let host_ok = !host.is_empty()
         && host.len() <= 63 * 4
-        && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
     if !host_ok || port == 0 {
         return Err(IdentityError::Router);
     }
@@ -77,7 +79,10 @@ impl Identity {
     pub fn install(body: &[u8], cn: &str, point: &[u8; 65]) -> Result<Identity, IdentityError> {
         let text = core::str::from_utf8(body).map_err(|_| IdentityError::Format)?;
         let (first, chain) = text.split_once('\n').ok_or(IdentityError::Format)?;
-        let router = first.trim_end_matches('\r').strip_prefix("router=").ok_or(IdentityError::Format)?;
+        let router = first
+            .trim_end_matches('\r')
+            .strip_prefix("router=")
+            .ok_or(IdentityError::Format)?;
         tls_endpoint(router)?;
         let mut blocks = pem::blocks(chain.as_bytes(), "CERTIFICATE");
         let (Some(leaf), Some(ca), None) = (blocks.next(), blocks.next(), blocks.next()) else {
@@ -158,7 +163,8 @@ impl Identity {
             return Err(bad);
         }
         Ok(Identity {
-            router: String::try_from(core::str::from_utf8(router).map_err(|_| bad)?).map_err(|_| bad)?,
+            router: String::try_from(core::str::from_utf8(router).map_err(|_| bad)?)
+                .map_err(|_| bad)?,
             ca: Vec::from_slice(ca).map_err(|_| bad)?,
             cert: Vec::from_slice(cert).map_err(|_| bad)?,
         })
@@ -171,9 +177,21 @@ mod tests {
 
     #[test]
     fn locators_are_tls_host_port() {
-        assert_eq!(tls_endpoint("tls/mesh.example:443"), Ok(("mesh.example", 443)));
+        assert_eq!(
+            tls_endpoint("tls/mesh.example:443"),
+            Ok(("mesh.example", 443))
+        );
         assert_eq!(tls_endpoint("tls/10.0.0.2:7447"), Ok(("10.0.0.2", 7447)));
-        for bad in ["tcp/h:1", "tls/h", "tls/:1", "tls/h:0", "tls/h:99999", "tls/h#x:1", "tls/a b:1", "tls/h:1;x"] {
+        for bad in [
+            "tcp/h:1",
+            "tls/h",
+            "tls/:1",
+            "tls/h:0",
+            "tls/h:99999",
+            "tls/h#x:1",
+            "tls/a b:1",
+            "tls/h:1;x",
+        ] {
             assert_eq!(tls_endpoint(bad), Err(IdentityError::Router), "{bad}");
         }
     }
@@ -193,7 +211,15 @@ mod tests {
             b[i] ^= 0x01;
             assert!(Identity::decode(&b[..n]).is_err(), "flip at {i}");
         }
-        assert_eq!(Identity::decode(&[0xff; 64]), Err(IdentityError::Record), "erased flash");
-        assert_eq!(Identity::decode(&buf[..n - 1]), Err(IdentityError::Record), "torn");
+        assert_eq!(
+            Identity::decode(&[0xff; 64]),
+            Err(IdentityError::Record),
+            "erased flash"
+        );
+        assert_eq!(
+            Identity::decode(&buf[..n - 1]),
+            Err(IdentityError::Record),
+            "torn"
+        );
     }
 }

@@ -633,9 +633,9 @@ pub fn compile(recipe: &Recipe<'_>, classes: &[PhaseClass<'_>]) -> Result<Sfc, C
     for _ in 0..sfc.steps {
         for t in 0..sfc.transitions {
             let mut done_first = from[t];
-            for s in 0..sfc.steps {
+            for (s, &before) in sfc.before[..sfc.steps].iter().enumerate() {
                 if from[t] & bit(s) != 0 {
-                    done_first |= sfc.before[s];
+                    done_first |= before;
                 }
             }
             for s in 0..sfc.steps {

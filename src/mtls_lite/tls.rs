@@ -25,8 +25,8 @@ use super::x509;
 use crate::secure_chip::{SecureChip, Slot};
 use embedded_tls::pki::CertVerifier;
 use embedded_tls::{
-    Aes128GcmSha256, Certificate, CertificateEntryRef, CertificateRef, CertificateVerifyRef, CryptoProvider,
-    SignatureScheme, TlsClock, TlsError, TlsVerifier,
+    Aes128GcmSha256, Certificate, CertificateEntryRef, CertificateRef, CertificateVerifyRef,
+    CryptoProvider, SignatureScheme, TlsClock, TlsError, TlsVerifier,
 };
 use heapless::Vec;
 use rand_core::CryptoRngCore;
@@ -90,7 +90,10 @@ pub struct ChipSigner<'a, K: SecureChip> {
 
 impl<K: SecureChip> signature::SignerMut<Vec<u8, 72>> for ChipSigner<'_, K> {
     fn try_sign(&mut self, msg: &[u8]) -> Result<Vec<u8, 72>, signature::Error> {
-        let raw = self.chip.sign(Slot::DEVICE, msg).map_err(|_| signature::Error::new())?;
+        let raw = self
+            .chip
+            .sign(Slot::DEVICE, msg)
+            .map_err(|_| signature::Error::new())?;
         let sig = p256::ecdsa::Signature::from_slice(&raw).map_err(|_| signature::Error::new())?;
         Vec::from_slice(sig.to_der().as_bytes()).map_err(|_| signature::Error::new())
     }
@@ -131,8 +134,15 @@ impl<K: SecureChip, R: CryptoRngCore, C: TlsClock> CryptoProvider for MeshProvid
         Ok(&mut self.verifier)
     }
 
-    fn signer(&mut self) -> Result<(impl signature::SignerMut<Vec<u8, 72>>, SignatureScheme), TlsError> {
-        Ok((ChipSigner { chip: &mut *self.chip }, SignatureScheme::EcdsaSecp256r1Sha256))
+    fn signer(
+        &mut self,
+    ) -> Result<(impl signature::SignerMut<Vec<u8, 72>>, SignatureScheme), TlsError> {
+        Ok((
+            ChipSigner {
+                chip: &mut *self.chip,
+            },
+            SignatureScheme::EcdsaSecp256r1Sha256,
+        ))
     }
 
     fn client_cert(&mut self) -> Option<Certificate<impl AsRef<[u8]>>> {

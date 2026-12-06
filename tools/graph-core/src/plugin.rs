@@ -70,16 +70,31 @@ pub struct ConfigField {
 
 impl ConfigField {
     pub fn required(key: &str, ty: FieldType) -> Self {
-        ConfigField { key: key.into(), ty, required: true, default: None }
+        ConfigField {
+            key: key.into(),
+            ty,
+            required: true,
+            default: None,
+        }
     }
 
     /// Optional with no default: absent from the normalized config.
     pub fn optional(key: &str, ty: FieldType) -> Self {
-        ConfigField { key: key.into(), ty, required: false, default: None }
+        ConfigField {
+            key: key.into(),
+            ty,
+            required: false,
+            default: None,
+        }
     }
 
     pub fn with_default(key: &str, ty: FieldType, default: Value) -> Self {
-        ConfigField { key: key.into(), ty, required: false, default: Some(default) }
+        ConfigField {
+            key: key.into(),
+            ty,
+            required: false,
+            default: Some(default),
+        }
     }
 }
 
@@ -118,7 +133,12 @@ pub fn normalize_config(schema: &[ConfigField], raw: &Value) -> Result<Value, Ve
     let map = match raw {
         Value::Null => &empty,
         Value::Object(m) => m,
-        other => return Err(alloc::vec![format!("config must be an object, got {}", json_kind(other))]),
+        other => {
+            return Err(alloc::vec![format!(
+                "config must be an object, got {}",
+                json_kind(other)
+            )]);
+        }
     };
     let mut problems = Vec::new();
     let mut out = Map::new();
@@ -127,7 +147,12 @@ pub fn normalize_config(schema: &[ConfigField], raw: &Value) -> Result<Value, Ve
             Some(v) if f.ty.accepts(v) => {
                 out.insert(f.key.clone(), v.clone());
             }
-            Some(v) => problems.push(format!("`{}` must be {}, got {}", f.key, f.ty.name(), json_kind(v))),
+            Some(v) => problems.push(format!(
+                "`{}` must be {}, got {}",
+                f.key,
+                f.ty.name(),
+                json_kind(v)
+            )),
             None if f.required => problems.push(format!("missing required `{}`", f.key)),
             None => {
                 if let Some(d) = &f.default {
@@ -141,7 +166,11 @@ pub fn normalize_config(schema: &[ConfigField], raw: &Value) -> Result<Value, Ve
             problems.push(format!("unknown config key `{k}`"));
         }
     }
-    if problems.is_empty() { Ok(Value::Object(out)) } else { Err(problems) }
+    if problems.is_empty() {
+        Ok(Value::Object(out))
+    } else {
+        Err(problems)
+    }
 }
 
 /// Plugins by kind. Kinds are unique: registering a second one is an error.
@@ -158,7 +187,9 @@ impl Registry {
     pub fn register(&mut self, plugin: Box<dyn Plugin>) -> Result<(), Error> {
         let kind = plugin.kind().to_string();
         if self.plugins.contains_key(&kind) {
-            return Err(Error::Invalid(format!("plugin kind `{kind}` is already registered")));
+            return Err(Error::Invalid(format!(
+                "plugin kind `{kind}` is already registered"
+            )));
         }
         self.plugins.insert(kind, plugin);
         Ok(())
@@ -195,11 +226,24 @@ mod tests {
 
     #[test]
     fn reports_every_config_fault_at_once() {
-        let problems = normalize_config(&schema(), &json!({"max": "many", "bogus": 1})).unwrap_err();
+        let problems =
+            normalize_config(&schema(), &json!({"max": "many", "bogus": 1})).unwrap_err();
         assert_eq!(problems.len(), 3, "{problems:?}");
-        assert!(problems.iter().any(|p| p.contains("missing required `url`")));
-        assert!(problems.iter().any(|p| p.contains("`max` must be a non-negative integer")));
-        assert!(problems.iter().any(|p| p.contains("unknown config key `bogus`")));
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("missing required `url`"))
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("`max` must be a non-negative integer"))
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("unknown config key `bogus`"))
+        );
     }
 
     #[test]

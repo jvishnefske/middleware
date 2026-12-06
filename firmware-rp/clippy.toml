@@ -2,7 +2,14 @@
 # written. embassy-rp's writers are safe functions, so forbid(unsafe_code)
 # does not stop them; scripts/check-no-fuse-writes.sh is the CI gate, this
 # makes clippy say so too.
+#
+# allow-invalid: `embassy_rp::otp` exists only for the RP2350, so on an
+# rp2040 build the paths resolve to nothing and clippy warns about the
+# entry itself -- which `-D warnings` would turn into a failure of the
+# chip that has no OTP to burn. check-no-fuse-writes.sh greps the source
+# either way, so a path that silently stops resolving cannot let a write
+# through unnoticed.
 disallowed-methods = [
-  { path = "embassy_rp::otp::write_raw_word", reason = "burns RP2350 OTP (NF2)" },
-  { path = "embassy_rp::otp::write_ecc_word", reason = "burns RP2350 OTP (NF2)" },
+  { path = "embassy_rp::otp::write_raw_word", reason = "burns RP2350 OTP (NF2)", allow-invalid = true },
+  { path = "embassy_rp::otp::write_ecc_word", reason = "burns RP2350 OTP (NF2)", allow-invalid = true },
 ]

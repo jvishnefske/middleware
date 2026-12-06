@@ -120,8 +120,8 @@ pub mod fw_ota;
 pub mod key;
 pub mod kv;
 pub mod loader;
-pub mod os_ab;
 pub mod mdns;
+pub mod os_ab;
 pub mod rpc;
 pub mod secure_chip;
 pub mod serial;
@@ -138,14 +138,14 @@ pub mod ble;
 pub mod espnow;
 #[cfg(feature = "grpc")]
 pub mod grpc;
+#[cfg(feature = "mtls-lite")]
+pub mod mtls_lite;
 #[cfg(feature = "smbus")]
 pub mod smbus;
 #[cfg(feature = "zenoh")]
 pub mod zenoh;
 #[cfg(feature = "zenoh-lite")]
 pub mod zenoh_lite;
-#[cfg(feature = "mtls-lite")]
-pub mod mtls_lite;
 
 pub use codec::Codec;
 pub use key::{AsKey, Filter, Key, KeyBuf, KeyError, KeyFilter, KeyFilterBuf};

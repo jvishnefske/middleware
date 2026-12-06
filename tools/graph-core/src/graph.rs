@@ -68,10 +68,15 @@ impl GraphSpec {
                 Some(p) => {
                     match normalize_config(&p.config_schema(), &node.config) {
                         Ok(cfg) => {
-                            problems.extend(p.check(&cfg).into_iter().map(|m| format!("node `{}`: {m}", node.id)));
+                            problems.extend(
+                                p.check(&cfg)
+                                    .into_iter()
+                                    .map(|m| format!("node `{}`: {m}", node.id)),
+                            );
                             configs[i] = cfg;
                         }
-                        Err(ps) => problems.extend(ps.into_iter().map(|m| format!("node `{}`: {m}", node.id))),
+                        Err(ps) => problems
+                            .extend(ps.into_iter().map(|m| format!("node `{}`: {m}", node.id))),
                     }
                     plugins.push(Some(p));
                 }
@@ -167,9 +172,16 @@ impl GraphSpec {
                 let flowing = if roots.contains(&i) {
                     REDFISH_EVENT.to_string()
                 } else {
-                    preds[i].first().and_then(|&f| resolved[f].clone()).unwrap_or_else(|| ANY.into())
+                    preds[i]
+                        .first()
+                        .and_then(|&f| resolved[f].clone())
+                        .unwrap_or_else(|| ANY.into())
                 };
-                resolved[i] = Some(if p.output() == SAME { flowing } else { p.output().to_string() });
+                resolved[i] = Some(if p.output() == SAME {
+                    flowing
+                } else {
+                    p.output().to_string()
+                });
             }
         }
 
@@ -177,7 +189,14 @@ impl GraphSpec {
             return Err(Error::Invalid(problems.join("; ")));
         }
         let sinks: Vec<usize> = (0..n).filter(|&i| succ[i].is_empty()).collect();
-        Ok(Validated { spec: self.clone(), configs, order, roots, sinks, succ })
+        Ok(Validated {
+            spec: self.clone(),
+            configs,
+            order,
+            roots,
+            sinks,
+            succ,
+        })
     }
 }
 
@@ -236,11 +255,31 @@ mod tests {
     fn registry() -> Registry {
         let mut r = Registry::new();
         let probes = [
-            Probe { kind: "event", input: REDFISH_EVENT, output: TEXT },
-            Probe { kind: "text.step", input: TEXT, output: TEXT },
-            Probe { kind: "vector.step", input: VECTOR, output: HITS },
-            Probe { kind: "any.sink", input: ANY, output: NOTICE },
-            Probe { kind: "passthrough", input: ANY, output: SAME },
+            Probe {
+                kind: "event",
+                input: REDFISH_EVENT,
+                output: TEXT,
+            },
+            Probe {
+                kind: "text.step",
+                input: TEXT,
+                output: TEXT,
+            },
+            Probe {
+                kind: "vector.step",
+                input: VECTOR,
+                output: HITS,
+            },
+            Probe {
+                kind: "any.sink",
+                input: ANY,
+                output: NOTICE,
+            },
+            Probe {
+                kind: "passthrough",
+                input: ANY,
+                output: SAME,
+            },
         ];
         for p in probes {
             r.register(Box::new(p)).unwrap();
@@ -253,9 +292,16 @@ mod tests {
             name: "t".into(),
             nodes: nodes
                 .iter()
-                .map(|(id, k)| NodeSpec { id: (*id).into(), kind: (*k).into(), config: Value::Null })
+                .map(|(id, k)| NodeSpec {
+                    id: (*id).into(),
+                    kind: (*k).into(),
+                    config: Value::Null,
+                })
                 .collect(),
-            edges: edges.iter().map(|(a, b)| ((*a).into(), (*b).into())).collect(),
+            edges: edges
+                .iter()
+                .map(|(a, b)| ((*a).into(), (*b).into()))
+                .collect(),
         }
     }
 
@@ -276,7 +322,10 @@ mod tests {
         // event emits text; vector.step needs a vector.
         let g = spec(&[("ev", "event"), ("s", "vector.step")], &[("ev", "s")]);
         let err = g.validate(&registry()).unwrap_err().to_string();
-        assert!(err.contains("edge ev -> s: type mismatch, `text` into `vector`"), "{err}");
+        assert!(
+            err.contains("edge ev -> s: type mismatch, `text` into `vector`"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -322,7 +371,10 @@ mod tests {
             &[("ev", "p"), ("p", "v")],
         );
         let err = g.validate(&registry()).unwrap_err().to_string();
-        assert!(err.contains("edge p -> v: type mismatch, `text` into `vector`"), "{err}");
+        assert!(
+            err.contains("edge p -> v: type mismatch, `text` into `vector`"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -340,9 +392,15 @@ mod tests {
     fn config_defaults_are_recorded_and_unknown_keys_rejected() {
         let mut g = spec(&[("ev", "event")], &[]);
         g.nodes[0].config = json!({"note": "hi"});
-        assert_eq!(g.validate(&registry()).unwrap().configs[0], json!({"note": "hi"}));
+        assert_eq!(
+            g.validate(&registry()).unwrap().configs[0],
+            json!({"note": "hi"})
+        );
         g.nodes[0].config = json!({"bogus": 1});
         let err = g.validate(&registry()).unwrap_err().to_string();
-        assert!(err.contains("node `ev`: unknown config key `bogus`"), "{err}");
+        assert!(
+            err.contains("node `ev`: unknown config key `bogus`"),
+            "{err}"
+        );
     }
 }

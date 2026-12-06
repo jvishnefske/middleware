@@ -34,7 +34,10 @@ fn version() -> Result<image::FwVersion, String> {
         Some(v) => v,
         None => {
             let part = |k: &str| -> Result<u32, String> {
-                env::var(k).unwrap_or_default().parse().map_err(|_| format!("{k} is not a number"))
+                env::var(k)
+                    .unwrap_or_default()
+                    .parse()
+                    .map_err(|_| format!("{k} is not a number"))
             };
             let (major, minor, patch) = (
                 part("CARGO_PKG_VERSION_MAJOR")?,

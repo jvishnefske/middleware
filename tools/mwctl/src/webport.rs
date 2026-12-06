@@ -43,10 +43,17 @@ fn check(what: &str, code: i32) -> io::Result<usize> {
         n if n >= 0 => Ok(n as usize),
         -1 => Err(io::Error::new(
             io::ErrorKind::NotFound,
-            format!("{what}: no such port (in a browser the port is `web`, the one the page was granted)"),
+            format!(
+                "{what}: no such port (in a browser the port is `web`, the one the page was granted)"
+            ),
         )),
-        -2 => Err(io::Error::new(io::ErrorKind::NotConnected, format!("{what}: the port went away"))),
-        _ => Err(io::Error::other(format!("{what}: the browser's serial port failed"))),
+        -2 => Err(io::Error::new(
+            io::ErrorKind::NotConnected,
+            format!("{what}: the port went away"),
+        )),
+        _ => Err(io::Error::other(format!(
+            "{what}: the browser's serial port failed"
+        ))),
     }
 }
 
@@ -78,7 +85,9 @@ impl Transport for SerialTransport {
     }
 
     fn read(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
-        let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX).max(1);
+        let ms = u32::try_from(timeout.as_millis())
+            .unwrap_or(u32::MAX)
+            .max(1);
         // SAFETY: the pointer and capacity are those of `buf`, alive and
         // exclusively borrowed for the call; the host writes at most `cap`.
         let n = check("read", unsafe { read(buf.as_mut_ptr(), buf.len(), ms) })?;

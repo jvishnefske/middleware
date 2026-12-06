@@ -391,11 +391,21 @@ impl SessionConfig {
     /// Produces the Zenoh configuration.
     pub fn build(&self) -> Result<::zenoh::Config, ZenohError> {
         let mut config = ::zenoh::Config::default();
-        config.insert_json5("mode", if self.client_mode { r#""client""# } else { r#""peer""# })?;
+        config.insert_json5(
+            "mode",
+            if self.client_mode {
+                r#""client""#
+            } else {
+                r#""peer""#
+            },
+        )?;
         if self.answer_scouts {
             config.insert_json5("scouting/multicast/enabled", "true")?;
             // Answer scouts, never act on them: an empty autoconnect set.
-            config.insert_json5("scouting/multicast/autoconnect", r#"{ router: [], peer: [], client: [] }"#)?;
+            config.insert_json5(
+                "scouting/multicast/autoconnect",
+                r#"{ router: [], peer: [], client: [] }"#,
+            )?;
         } else {
             config.insert_json5("scouting/multicast/enabled", "false")?;
         }
@@ -925,19 +935,35 @@ mod client_tls_tests {
     fn a_client_session_is_in_client_mode_and_the_default_is_a_peer() {
         let peer = SessionConfig::new().build().unwrap();
         assert_eq!(peer.get_json("mode").unwrap(), r#""peer""#);
-        let client = SessionConfig::new().client().connect("tls/10.0.0.1:7447").build().unwrap();
+        let client = SessionConfig::new()
+            .client()
+            .connect("tls/10.0.0.1:7447")
+            .build()
+            .unwrap();
         assert_eq!(client.get_json("mode").unwrap(), r#""client""#);
-        assert!(client.get_json("connect/endpoints").unwrap().contains("10.0.0.1:7447"));
+        assert!(
+            client
+                .get_json("connect/endpoints")
+                .unwrap()
+                .contains("10.0.0.1:7447")
+        );
     }
 
     #[test]
     fn answering_scouts_enables_multicast_without_autoconnect() {
         let off = SessionConfig::new().build().unwrap();
         assert_eq!(off.get_json("scouting/multicast/enabled").unwrap(), "false");
-        let on = SessionConfig::new().listen("tcp/0.0.0.0:7447").answer_scouts().build().unwrap();
+        let on = SessionConfig::new()
+            .listen("tcp/0.0.0.0:7447")
+            .answer_scouts()
+            .build()
+            .unwrap();
         assert_eq!(on.get_json("scouting/multicast/enabled").unwrap(), "true");
         let auto = on.get_json("scouting/multicast/autoconnect").unwrap();
-        assert!(!auto.contains("router|") && !auto.contains("peer|"), "{auto}");
+        assert!(
+            !auto.contains("router|") && !auto.contains("peer|"),
+            "{auto}"
+        );
         assert_eq!(on.get_json("scouting/gossip/enabled").unwrap(), "false");
     }
 
@@ -956,23 +982,49 @@ mod client_tls_tests {
         // The tls/ connect endpoint carries the parameters its link reads.
         let eps = c.get_json("connect/endpoints").unwrap();
         assert!(eps.contains("tls/mesh.updates.example:443#"), "{eps}");
-        assert!(eps.contains("root_ca_certificate_file=/etc/mesh/tls/ca"), "{eps}");
-        assert!(eps.contains("connect_certificate_file=/etc/mesh/tls/cert"), "{eps}");
-        assert!(eps.contains("connect_private_key_file=/etc/mesh/tls/key"), "{eps}");
+        assert!(
+            eps.contains("root_ca_certificate_file=/etc/mesh/tls/ca"),
+            "{eps}"
+        );
+        assert!(
+            eps.contains("connect_certificate_file=/etc/mesh/tls/cert"),
+            "{eps}"
+        );
+        assert!(
+            eps.contains("connect_private_key_file=/etc/mesh/tls/key"),
+            "{eps}"
+        );
         assert!(eps.contains("enable_mtls=true"), "{eps}");
     }
 
     #[test]
     fn no_client_tls_leaves_the_defaults_alone() {
-        let c = SessionConfig::new().connect("tcp/127.0.0.1:7447").build().unwrap();
-        assert_ne!(c.get_json("transport/link/tls/enable_mtls").unwrap(), "true");
+        let c = SessionConfig::new()
+            .connect("tcp/127.0.0.1:7447")
+            .build()
+            .unwrap();
+        assert_ne!(
+            c.get_json("transport/link/tls/enable_mtls").unwrap(),
+            "true"
+        );
     }
 
     #[test]
     fn tcp_endpoints_get_no_tls_parameters() {
-        let tls = ClientTls { ca: "/a".into(), cert: "/c".into(), key: "/k".into() };
-        let c = SessionConfig::new().connect("tcp/127.0.0.1:7447").client_tls(tls).build().unwrap();
-        assert_eq!(c.get_json("connect/endpoints").unwrap(), "[\"tcp/127.0.0.1:7447\"]");
+        let tls = ClientTls {
+            ca: "/a".into(),
+            cert: "/c".into(),
+            key: "/k".into(),
+        };
+        let c = SessionConfig::new()
+            .connect("tcp/127.0.0.1:7447")
+            .client_tls(tls)
+            .build()
+            .unwrap();
+        assert_eq!(
+            c.get_json("connect/endpoints").unwrap(),
+            "[\"tcp/127.0.0.1:7447\"]"
+        );
     }
 
     #[test]

@@ -283,8 +283,10 @@ impl<'a> Batch<'a> {
         } else {
             &[]
         };
-        data.chunks_exact(2)
-            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        data.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b))
     }
 
     /// The `(rms, peak)` pairs in wire order (block by block, channel by
@@ -295,7 +297,7 @@ impl<'a> Batch<'a> {
         } else {
             &[]
         };
-        data.chunks_exact(4).map(|b| {
+        data.as_chunks::<4>().0.iter().map(|b| {
             (
                 u16::from_le_bytes([b[0], b[1]]),
                 u16::from_le_bytes([b[2], b[3]]),
@@ -361,8 +363,8 @@ pub fn encode_i16(
     let dst = out.get_mut(..len).ok_or(BatchError::BufferTooSmall)?;
     let (h, d) = dst.split_at_mut(HEADER_LEN);
     h.copy_from_slice(&head);
-    for (b, v) in d.chunks_exact_mut(2).zip(values) {
-        b.copy_from_slice(&v.to_le_bytes());
+    for (b, v) in d.as_chunks_mut::<2>().0.iter_mut().zip(values) {
+        *b = v.to_le_bytes();
     }
     Ok(len)
 }

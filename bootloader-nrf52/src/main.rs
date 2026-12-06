@@ -91,7 +91,11 @@ fn app_vectors() -> (u32, u32) {
 
 /// The GPIO port block and pin number for a PSEL value (`port * 32 + pin`).
 fn gpio_of(psel: u32) -> (usize, u32) {
-    if psel >= 32 { (P1, psel - 32) } else { (P0, psel) }
+    if psel >= 32 {
+        (P1, psel - 32)
+    } else {
+        (P0, psel)
+    }
 }
 
 /// The pin configuration register address of a PSEL pin.
@@ -239,7 +243,12 @@ struct Transfer {
 
 impl Transfer {
     fn new(header: Header) -> Self {
-        Transfer { header, stager: WordStager::new(), head: [0xFFFF_FFFF; 2], received: 0 }
+        Transfer {
+            header,
+            stager: WordStager::new(),
+            head: [0xFFFF_FFFF; 2],
+            received: 0,
+        }
     }
 
     /// The held-back vector words as image bytes (little endian).
@@ -270,7 +279,10 @@ fn finish_image(t: &Transfer) -> u8 {
     let head_bytes = t.head_bytes();
     let head_len = len.min(8);
     let tail = unsafe {
-        slice::from_raw_parts((APP_BASE + head_len) as *const u8, (len - head_len) as usize)
+        slice::from_raw_parts(
+            (APP_BASE + head_len) as *const u8,
+            (len - head_len) as usize,
+        )
     };
     if !digest_matches(&t.header.sha256, &[&head_bytes[..head_len as usize], tail]) {
         erase_page(APP_BASE);
@@ -296,7 +308,11 @@ fn reflash() -> ! {
     let mut transfer: Option<Transfer> = None;
 
     loop {
-        let spins = if parser.in_frame() { Some(RX_SPINS) } else { None };
+        let spins = if parser.in_frame() {
+            Some(RX_SPINS)
+        } else {
+            None
+        };
         let step = match rx_byte(spins) {
             Some(byte) => parser.push(byte),
             None => parser.timeout(),

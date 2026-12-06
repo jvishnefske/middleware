@@ -133,9 +133,7 @@ pub const fn in_app(addr: u32, len: u32) -> bool {
 /// counts, since a stack pointer starts one past its last word), and the reset
 /// vector has the Thumb bit set and points inside the application.
 pub const fn vector_table_valid(sp: u32, reset: u32) -> bool {
-    sp >= RAM_START && sp <= RAM_END && sp % 4 == 0
-        && reset & 1 == 1
-        && in_app(reset & !1, 1)
+    sp >= RAM_START && sp <= RAM_END && sp % 4 == 0 && reset & 1 == 1 && in_app(reset & !1, 1)
 }
 
 /// Number of erase pages needed for an image of `len` bytes.
@@ -166,7 +164,11 @@ impl Crc32 {
             crc ^= data[i] as u32;
             let mut bit = 0;
             while bit < 8 {
-                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
                 bit += 1;
             }
             i += 1;
@@ -262,7 +264,9 @@ pub struct Parser {
 
 impl Parser {
     pub const fn new() -> Self {
-        Parser { state: State::Hunt { window: 0 } }
+        Parser {
+            state: State::Hunt { window: 0 },
+        }
     }
 
     /// True between the magic and the end of the image (or an abort).
@@ -306,7 +310,9 @@ impl Parser {
                 self.state = if last {
                     State::Hunt { window: 0 }
                 } else {
-                    State::Body { remaining: remaining - 1 }
+                    State::Body {
+                        remaining: remaining - 1,
+                    }
                 };
                 Step::Body { byte, last }
             }
@@ -355,7 +361,11 @@ pub struct WordStager {
 
 impl WordStager {
     pub const fn new() -> Self {
-        WordStager { buf: [0; 4], n: 0, index: 0 }
+        WordStager {
+            buf: [0; 4],
+            n: 0,
+            index: 0,
+        }
     }
 
     /// Adds one byte. Returns the word once four bytes are gathered.
@@ -384,7 +394,10 @@ impl WordStager {
     }
 
     fn emit(&mut self) -> Word {
-        let word = Word { index: self.index, value: u32::from_le_bytes(self.buf) };
+        let word = Word {
+            index: self.index,
+            value: u32::from_le_bytes(self.buf),
+        };
         self.index += 1;
         word
     }
@@ -429,7 +442,13 @@ pub struct Board {
 }
 
 /// The micro:bit v2 (nRF52833): button A P0.14, VCOM TX P0.06, RX P1.08.
-pub const MICROBIT_V2: Board = Board { id: 1, name: "micro:bit v2", button: 14, tx: 6, rx: 40 };
+pub const MICROBIT_V2: Board = Board {
+    id: 1,
+    name: "micro:bit v2",
+    button: 14,
+    tx: 6,
+    rx: 40,
+};
 
 /// Every board this bootloader binary runs on. Adding one is a table entry,
 /// not a new binary.
@@ -461,7 +480,9 @@ pub fn board_for(id: u8) -> Option<Board> {
 /// [`DEFAULT_BOARD`] if the record is blank, invalid or names an unknown
 /// board.
 pub fn select_board(config: &[u8; CONFIG_LEN]) -> Board {
-    parse_config(config).and_then(board_for).unwrap_or(DEFAULT_BOARD)
+    parse_config(config)
+        .and_then(board_for)
+        .unwrap_or(DEFAULT_BOARD)
 }
 
 #[cfg(test)]
@@ -702,17 +723,17 @@ mod tests {
         assert_eq!(
             sha256(&[b"abc"]),
             [
-                0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d,
-                0xae, 0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10,
-                0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
+                0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae,
+                0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61,
+                0xf2, 0x00, 0x15, 0xad,
             ]
         );
         assert_eq!(
             sha256(&[b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"]),
             [
-                0x24, 0x8d, 0x6a, 0x61, 0xd2, 0x06, 0x38, 0xb8, 0xe5, 0xc0, 0x26, 0x93, 0x0c,
-                0x3e, 0x60, 0x39, 0xa3, 0x3c, 0xe4, 0x59, 0x64, 0xff, 0x21, 0x67, 0xf6, 0xec,
-                0xed, 0xd4, 0x19, 0xdb, 0x06, 0xc1,
+                0x24, 0x8d, 0x6a, 0x61, 0xd2, 0x06, 0x38, 0xb8, 0xe5, 0xc0, 0x26, 0x93, 0x0c, 0x3e,
+                0x60, 0x39, 0xa3, 0x3c, 0xe4, 0x59, 0x64, 0xff, 0x21, 0x67, 0xf6, 0xec, 0xed, 0xd4,
+                0x19, 0xdb, 0x06, 0xc1,
             ]
         );
     }
@@ -740,10 +761,31 @@ mod tests {
         let steps = run(&mut p, &bytes);
         // Pending through the header, Header on its last byte.
         assert!(steps[..59].iter().all(|s| *s == Step::Pending));
-        assert_eq!(steps[59], Step::Header(parse_header(&good_header(3)).unwrap()));
-        assert_eq!(steps[60], Step::Body { byte: 1, last: false });
-        assert_eq!(steps[61], Step::Body { byte: 2, last: false });
-        assert_eq!(steps[62], Step::Body { byte: 3, last: true });
+        assert_eq!(
+            steps[59],
+            Step::Header(parse_header(&good_header(3)).unwrap())
+        );
+        assert_eq!(
+            steps[60],
+            Step::Body {
+                byte: 1,
+                last: false
+            }
+        );
+        assert_eq!(
+            steps[61],
+            Step::Body {
+                byte: 2,
+                last: false
+            }
+        );
+        assert_eq!(
+            steps[62],
+            Step::Body {
+                byte: 3,
+                last: true
+            }
+        );
         assert!(!p.in_frame());
     }
 
@@ -771,8 +813,17 @@ mod tests {
         let mut frame = std::vec::Vec::from(good_header(1));
         frame.push(0x42);
         let steps = run(&mut p, &frame);
-        assert_eq!(steps[59], Step::Header(parse_header(&good_header(1)).unwrap()));
-        assert_eq!(steps[60], Step::Body { byte: 0x42, last: true });
+        assert_eq!(
+            steps[59],
+            Step::Header(parse_header(&good_header(1)).unwrap())
+        );
+        assert_eq!(
+            steps[60],
+            Step::Body {
+                byte: 0x42,
+                last: true
+            }
+        );
     }
 
     #[test]
@@ -819,7 +870,10 @@ mod tests {
         let steps = run(&mut p, &good_header(APP_MAX_LEN));
         assert_eq!(
             steps[59],
-            Step::Header(Header { len: APP_MAX_LEN, sha256: [0xAB; 32] })
+            Step::Header(Header {
+                len: APP_MAX_LEN,
+                sha256: [0xAB; 32]
+            })
         );
         assert!(p.in_frame());
     }
@@ -893,10 +947,19 @@ mod tests {
                 words.push(w);
             }
         }
-        assert_eq!(words, [
-            Word { index: 0, value: 0x4433_2211 },
-            Word { index: 1, value: 0x8877_6655 },
-        ]);
+        assert_eq!(
+            words,
+            [
+                Word {
+                    index: 0,
+                    value: 0x4433_2211
+                },
+                Word {
+                    index: 1,
+                    value: 0x8877_6655
+                },
+            ]
+        );
         assert_eq!(s.finish(), None);
     }
 
@@ -906,7 +969,13 @@ mod tests {
         for b in [0xAAu8, 0xBB, 0xCC, 0xDD, 0xEE] {
             s.push(b);
         }
-        assert_eq!(s.finish(), Some(Word { index: 1, value: 0xFFFF_FFEE }));
+        assert_eq!(
+            s.finish(),
+            Some(Word {
+                index: 1,
+                value: 0xFFFF_FFEE
+            })
+        );
         assert_eq!(s.finish(), None);
     }
 
@@ -914,7 +983,13 @@ mod tests {
     fn stager_pads_one_byte_image() {
         let mut s = WordStager::new();
         s.push(0x7F);
-        assert_eq!(s.finish(), Some(Word { index: 0, value: 0xFFFF_FF7F }));
+        assert_eq!(
+            s.finish(),
+            Some(Word {
+                index: 0,
+                value: 0xFFFF_FF7F
+            })
+        );
     }
 
     /// A config record for board `id`, with a valid CRC.

@@ -23,7 +23,12 @@ use crate::plugin::{ConfigField, FieldType, Plugin, Registry};
 
 /// Every plugin in this crate, ready to register.
 pub fn core_plugins() -> Vec<Box<dyn Plugin>> {
-    vec![Box::new(EventSource), Box::new(LogRead), Box::new(Filter), Box::new(Template)]
+    vec![
+        Box::new(EventSource),
+        Box::new(LogRead),
+        Box::new(Filter),
+        Box::new(Template),
+    ]
 }
 
 /// A registry holding only [`core_plugins`].
@@ -134,11 +139,21 @@ impl Plugin for LogRead {
         TEXT
     }
     fn config_schema(&self) -> Vec<ConfigField> {
-        vec![ConfigField::with_default("max_lines", FieldType::Uint, json!(200))]
+        vec![ConfigField::with_default(
+            "max_lines",
+            FieldType::Uint,
+            json!(200),
+        )]
     }
     fn build(&self, id: &str, config: &Value) -> Result<Box<dyn Node>, Error> {
-        let max_lines = config.get("max_lines").and_then(Value::as_u64).unwrap_or(200) as usize;
-        Ok(Box::new(LogNode { id: id.into(), max_lines }))
+        let max_lines = config
+            .get("max_lines")
+            .and_then(Value::as_u64)
+            .unwrap_or(200) as usize;
+        Ok(Box::new(LogNode {
+            id: id.into(),
+            max_lines,
+        }))
     }
 }
 
@@ -156,7 +171,11 @@ impl Node for LogNode {
                 .and_then(Value::as_array)
                 .ok_or_else(|| Error::Invalid(format!("node `{id}`: no `log_lines` array")))?;
             let skip = lines.len().saturating_sub(self.max_lines);
-            let text = lines[skip..].iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n");
+            let text = lines[skip..]
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join("\n");
             Ok(vec![json!({"source": "log", "text": text})])
         })
     }
@@ -191,12 +210,19 @@ impl Plugin for Filter {
         }
     }
     fn build(&self, id: &str, config: &Value) -> Result<Box<dyn Node>, Error> {
-        let field = config.get("field").and_then(Value::as_str).unwrap_or_default().to_string();
+        let field = config
+            .get("field")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
         Ok(Box::new(FilterNode {
             id: id.into(),
             field,
             equals: config.get("equals").cloned(),
-            contains: config.get("contains").and_then(Value::as_str).map(String::from),
+            contains: config
+                .get("contains")
+                .and_then(Value::as_str)
+                .map(String::from),
         }))
     }
 }
@@ -214,9 +240,14 @@ impl Node for FilterNode {
             let value = lookup(&input, &self.field);
             let keep = match (&self.equals, &self.contains) {
                 (Some(eq), _) => value == Some(eq),
-                (None, Some(needle)) => value.and_then(Value::as_str).is_some_and(|s| s.contains(needle.as_str())),
+                (None, Some(needle)) => value
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.contains(needle.as_str())),
                 (None, None) => {
-                    return Err(Error::Invalid(format!("node `{}`: filter has no condition", self.id)));
+                    return Err(Error::Invalid(format!(
+                        "node `{}`: filter has no condition",
+                        self.id
+                    )));
                 }
             };
             Ok(if keep { vec![input] } else { Vec::new() })
@@ -242,7 +273,10 @@ impl Plugin for Template {
         vec![ConfigField::required("template", FieldType::String)]
     }
     fn check(&self, config: &Value) -> Vec<String> {
-        let t = config.get("template").and_then(Value::as_str).unwrap_or_default();
+        let t = config
+            .get("template")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         if unclosed_placeholder(t) {
             vec!["template has a `{{` with no `}}`".into()]
         } else {
@@ -250,8 +284,15 @@ impl Plugin for Template {
         }
     }
     fn build(&self, id: &str, config: &Value) -> Result<Box<dyn Node>, Error> {
-        let template = config.get("template").and_then(Value::as_str).unwrap_or_default().to_string();
-        Ok(Box::new(TemplateNode { id: id.into(), template }))
+        let template = config
+            .get("template")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        Ok(Box::new(TemplateNode {
+            id: id.into(),
+            template,
+        }))
     }
 }
 
@@ -290,13 +331,17 @@ pub fn render(template: &str, input: &Value, node: &str) -> Result<String, Error
     while let Some(start) = rest.find("{{") {
         out.push_str(&rest[..start]);
         let after = &rest[start + 2..];
-        let end = after
-            .find("}}")
-            .ok_or_else(|| Error::Invalid(format!("node `{node}`: template has a `{{{{` with no `}}}}`")))?;
+        let end = after.find("}}").ok_or_else(|| {
+            Error::Invalid(format!(
+                "node `{node}`: template has a `{{{{` with no `}}}}`"
+            ))
+        })?;
         let path = after[..end].trim();
         let value = lookup(input, path)
             .filter(|v| !v.is_null())
-            .ok_or_else(|| Error::Invalid(format!("node `{node}`: payload has no field `{path}`")))?;
+            .ok_or_else(|| {
+                Error::Invalid(format!("node `{node}`: payload has no field `{path}`"))
+            })?;
         match value {
             Value::String(s) => out.push_str(s),
             other => out.push_str(&other.to_string()),
@@ -314,7 +359,12 @@ mod tests {
     #[test]
     fn renders_nested_fields_and_keeps_literal_text() {
         let input = json!({"Message": "Fan 1 stalled", "Sensor": {"Index": 1}});
-        let s = render("{{Message}} troubleshooting ({{Sensor.Index}})", &input, "t").unwrap();
+        let s = render(
+            "{{Message}} troubleshooting ({{Sensor.Index}})",
+            &input,
+            "t",
+        )
+        .unwrap();
         assert_eq!(s, "Fan 1 stalled troubleshooting (1)");
     }
 

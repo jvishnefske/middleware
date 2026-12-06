@@ -68,7 +68,16 @@ const MICROBIT_REASONS: &[Reason] = &[
         why: "the DAPLink VCOM console (P0.06 TX, P1.08 RX)",
     },
     Reason {
-        pins: bit(21) | bit(22) | bit(15) | bit(24) | bit(19) | bit(28) | bit(11) | bit(31) | bit(30) | bit(37),
+        pins: bit(21)
+            | bit(22)
+            | bit(15)
+            | bit(24)
+            | bit(19)
+            | bit(28)
+            | bit(11)
+            | bit(31)
+            | bit(30)
+            | bit(37),
         why: "the 5x5 LED matrix (rows P0.21 P0.22 P0.15 P0.24 P0.19, columns P0.28 P0.11 P0.31 P0.30 P1.05)",
     },
     Reason {
@@ -109,9 +118,30 @@ pub const MICROBIT: PinMap = PinMap {
     reasons: MICROBIT_REASONS,
 };
 
-const MICROBIT_RESERVED_ALL: u64 = bit(6) | bit(40) | bit(21) | bit(22) | bit(15) | bit(24) | bit(19)
-    | bit(28) | bit(11) | bit(31) | bit(30) | bit(37) | bit(14) | bit(23) | bit(9) | bit(10) | bit(12)
-    | bit(16) | bit(8) | bit(0) | bit(5) | bit(20) | bit(25) | bit(36);
+const MICROBIT_RESERVED_ALL: u64 = bit(6)
+    | bit(40)
+    | bit(21)
+    | bit(22)
+    | bit(15)
+    | bit(24)
+    | bit(19)
+    | bit(28)
+    | bit(11)
+    | bit(31)
+    | bit(30)
+    | bit(37)
+    | bit(14)
+    | bit(23)
+    | bit(9)
+    | bit(10)
+    | bit(12)
+    | bit(16)
+    | bit(8)
+    | bit(0)
+    | bit(5)
+    | bit(20)
+    | bit(25)
+    | bit(36);
 
 /// BigTreeTech EBB42 CAN v1.2 (STM32G0B1CB, LQFP48). Pin numbers are
 /// [`crate::stm32`]'s (`port · 16 + line`); the chip's GPIOs in that range

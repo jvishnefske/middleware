@@ -177,7 +177,11 @@ pub struct ExprError {
 
 impl fmt::Display for ExprError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "expression {}, column {}: {}", self.index, self.column, self.message)
+        write!(
+            f,
+            "expression {}, column {}: {}",
+            self.index, self.column, self.message
+        )
     }
 }
 
@@ -206,7 +210,10 @@ impl Parser<'_> {
     fn node(&mut self, at: usize, e: Expr) -> Parsed<Expr> {
         self.nodes += 1;
         if self.nodes > MAX_NODES {
-            return Err((at, format!("the expression is too large (more than {MAX_NODES} terms)")));
+            return Err((
+                at,
+                format!("the expression is too large (more than {MAX_NODES} terms)"),
+            ));
         }
         Ok(e)
     }
@@ -217,7 +224,11 @@ impl Parser<'_> {
             let at = self.at;
             self.at += 1;
             let right = Box::new(self.term(depth)?);
-            let e = if op == b'+' { Expr::Add(Box::new(left), right) } else { Expr::Sub(Box::new(left), right) };
+            let e = if op == b'+' {
+                Expr::Add(Box::new(left), right)
+            } else {
+                Expr::Sub(Box::new(left), right)
+            };
             left = self.node(at, e)?;
         }
         Ok(left)
@@ -229,7 +240,11 @@ impl Parser<'_> {
             let at = self.at;
             self.at += 1;
             let right = Box::new(self.unary(depth)?);
-            let e = if op == b'*' { Expr::Mul(Box::new(left), right) } else { Expr::Div(Box::new(left), right) };
+            let e = if op == b'*' {
+                Expr::Mul(Box::new(left), right)
+            } else {
+                Expr::Div(Box::new(left), right)
+            };
             left = self.node(at, e)?;
         }
         Ok(left)
@@ -237,7 +252,10 @@ impl Parser<'_> {
 
     fn unary(&mut self, depth: usize) -> Parsed<Expr> {
         if depth > MAX_DEPTH {
-            return Err((self.at, format!("the expression is nested too deep (more than {MAX_DEPTH})")));
+            return Err((
+                self.at,
+                format!("the expression is nested too deep (more than {MAX_DEPTH})"),
+            ));
         }
         if self.peek() == Some(b'-') {
             let at = self.at;
@@ -250,7 +268,10 @@ impl Parser<'_> {
 
     fn primary(&mut self, depth: usize) -> Parsed<Expr> {
         let Some(c) = self.peek() else {
-            return Err((self.at, "an expression ends here; a number, a name or '(' is missing".into()));
+            return Err((
+                self.at,
+                "an expression ends here; a number, a name or '(' is missing".into(),
+            ));
         };
         let start = self.at;
         if c == b'(' {
@@ -292,14 +313,19 @@ impl Parser<'_> {
             };
         }
         if c.is_ascii_alphabetic() {
-            while self.at < self.end && (self.text[self.at].is_ascii_alphanumeric() || self.text[self.at] == b'_') {
+            while self.at < self.end
+                && (self.text[self.at].is_ascii_alphanumeric() || self.text[self.at] == b'_')
+            {
                 self.at += 1;
             }
             let word = core::str::from_utf8(&self.text[start..self.at]).unwrap_or("");
             if self.peek() == Some(b'(') {
                 let Some(func) = Func::ALL.into_iter().find(|f| f.name() == word) else {
                     let names: Vec<&str> = Func::ALL.iter().map(|f| f.name()).collect();
-                    return Err((start, format!("'{word}' is not a function ({})", names.join(", "))));
+                    return Err((
+                        start,
+                        format!("'{word}' is not a function ({})", names.join(", ")),
+                    ));
                 };
                 self.at += 1;
                 let mut args = Vec::new();
@@ -311,20 +337,31 @@ impl Parser<'_> {
                             self.at += 1;
                             break;
                         }
-                        _ => return Err((self.at, format!("a ',' or ')' is missing in {word}(...)"))),
+                        _ => {
+                            return Err((
+                                self.at,
+                                format!("a ',' or ')' is missing in {word}(...)"),
+                            ));
+                        }
                     }
                 }
                 if args.len() != func.arity() {
                     return Err((
                         start,
-                        format!("{word} takes {} argument(s), not {}", func.arity(), args.len()),
+                        format!(
+                            "{word} takes {} argument(s), not {}",
+                            func.arity(),
+                            args.len()
+                        ),
                     ));
                 }
                 return self.node(start, Expr::Call(func, args));
             }
             let indexed = |prefix: &str| {
                 word.strip_prefix(prefix)
-                    .filter(|d| !d.is_empty() && d.len() <= 3 && d.bytes().all(|b| b.is_ascii_digit()))
+                    .filter(|d| {
+                        !d.is_empty() && d.len() <= 3 && d.bytes().all(|b| b.is_ascii_digit())
+                    })
                     .and_then(|d| d.parse::<usize>().ok())
             };
             let e = match word {
@@ -336,7 +373,11 @@ impl Parser<'_> {
                     (Some(i), _) => {
                         return Err((
                             start,
-                            format!("there is no state x{i}: this block has {} ({})", self.vars.states, self.vars.describe()),
+                            format!(
+                                "there is no state x{i}: this block has {} ({})",
+                                self.vars.states,
+                                self.vars.describe()
+                            ),
                         ));
                     }
                     (_, Some(i)) if self.vars.controls > 0 => {
@@ -359,7 +400,10 @@ impl Parser<'_> {
             };
             return self.node(start, e);
         }
-        Err((start, format!("'{}' does not belong in an expression", char::from(c))))
+        Err((
+            start,
+            format!("'{}' does not belong in an expression", char::from(c)),
+        ))
     }
 }
 
@@ -388,8 +432,18 @@ pub fn parse_list(text: &str, vars: &Vars) -> Result<Vec<Expr>, ExprError> {
     let mut start = 0;
     for (index, part) in text.split(';').enumerate() {
         let end = start + part.len();
-        let mut p = Parser { text: text.as_bytes(), at: start, end, vars, nodes: 0 };
-        let fail = |(at, message): (usize, String)| ExprError { index: index + 1, column: at + 1, message };
+        let mut p = Parser {
+            text: text.as_bytes(),
+            at: start,
+            end,
+            vars,
+            nodes: 0,
+        };
+        let fail = |(at, message): (usize, String)| ExprError {
+            index: index + 1,
+            column: at + 1,
+            message,
+        };
         let e = p.expr(0).map_err(fail)?;
         if let Some(c) = p.peek() {
             let message = match c {
@@ -508,7 +562,9 @@ impl Expr {
         1 + match self {
             Expr::Num(_) | Expr::X(_) | Expr::U(_) | Expr::Dt => 0,
             Expr::Neg(a) => a.size(),
-            Expr::Add(a, b) | Expr::Sub(a, b) | Expr::Mul(a, b) | Expr::Div(a, b) => a.size() + b.size(),
+            Expr::Add(a, b) | Expr::Sub(a, b) | Expr::Mul(a, b) | Expr::Div(a, b) => {
+                a.size() + b.size()
+            }
             Expr::Call(_, args) => args.iter().map(Expr::size).sum(),
             Expr::IfLe(l, r, t, e) => l.size() + r.size() + t.size() + e.size(),
         }
@@ -520,9 +576,15 @@ impl Expr {
             Expr::U(i) => i + 1,
             Expr::Num(_) | Expr::X(_) | Expr::Dt => 0,
             Expr::Neg(a) => a.controls(),
-            Expr::Add(a, b) | Expr::Sub(a, b) | Expr::Mul(a, b) | Expr::Div(a, b) => a.controls().max(b.controls()),
+            Expr::Add(a, b) | Expr::Sub(a, b) | Expr::Mul(a, b) | Expr::Div(a, b) => {
+                a.controls().max(b.controls())
+            }
             Expr::Call(_, args) => args.iter().map(Expr::controls).max().unwrap_or(0),
-            Expr::IfLe(l, r, t, e) => l.controls().max(r.controls()).max(t.controls()).max(e.controls()),
+            Expr::IfLe(l, r, t, e) => l
+                .controls()
+                .max(r.controls())
+                .max(t.controls())
+                .max(e.controls()),
         }
     }
 
@@ -642,8 +704,10 @@ impl Expr {
                     // atan2(a, c): (c a' - a c') / (a^2 + c^2).
                     Func::Atan2 => {
                         let top = sub(mul(args[1].clone(), da), mul(a.clone(), args[1].diff(i)));
-                        let bottom =
-                            add(mul(a.clone(), a.clone()), mul(args[1].clone(), args[1].clone()));
+                        let bottom = add(
+                            mul(a.clone(), a.clone()),
+                            mul(args[1].clone(), args[1].clone()),
+                        );
                         div(top, bottom)
                     }
                     Func::Abs => if_le(Expr::Num(0.0), a.clone(), da.clone(), neg(da)),

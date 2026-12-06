@@ -14,15 +14,15 @@ use embedded_io_async::{ErrorKind, ErrorType, Read, Write};
 use embedded_tls::{NoClock, TlsConfig, TlsConnection, TlsContext};
 use rand_core::OsRng;
 use rcgen::{
-    BasicConstraints, CertificateParams, CertificateSigningRequestParams, DnType, ExtendedKeyUsagePurpose, IsCa,
-    Issuer, KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256,
+    BasicConstraints, CertificateParams, CertificateSigningRequestParams, DnType,
+    ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use middleware::mtls_lite::flash_key::FlashKey;
-use middleware::mtls_lite::tls::{MeshProvider, Suite, RECORD_BUF};
-use middleware::mtls_lite::{csr, Identity, IdentityError};
+use middleware::mtls_lite::tls::{MeshProvider, RECORD_BUF, Suite};
+use middleware::mtls_lite::{Identity, IdentityError, csr};
 use middleware::secure_chip::{SecureChip, Slot};
 use middleware::zenoh_lite::{Clock, Config, ZenohLite, Zid};
 use middleware::{Key, Publisher};
@@ -89,17 +89,24 @@ fn ca(name: &str) -> Ca {
     p.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
     let pem = p.self_signed(&key).unwrap().pem();
-    Ca { issuer: Issuer::new(p, key), pem }
+    Ca {
+        issuer: Issuer::new(p, key),
+        pem,
+    }
 }
 
 /// A leaf for `cn` with `eku`, SANs `dns`; its PEM and key PEM.
 fn leaf(ca: &Ca, cn: &str, dns: &[&str], eku: ExtendedKeyUsagePurpose) -> (String, String) {
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
-    let mut p = CertificateParams::new(dns.iter().map(|d| d.to_string()).collect::<Vec<_>>()).unwrap();
+    let mut p =
+        CertificateParams::new(dns.iter().map(|d| d.to_string()).collect::<Vec<_>>()).unwrap();
     p.distinguished_name.push(DnType::CommonName, cn);
     p.extended_key_usages = vec![eku];
     p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-    (p.signed_by(&key, &ca.issuer).unwrap().pem(), key.serialize_pem())
+    (
+        p.signed_by(&key, &ca.issuer).unwrap().pem(),
+        key.serialize_pem(),
+    )
 }
 
 /// The board's CSR (made by mtls_lite) signed by `ca` as a client cert.
@@ -107,7 +114,8 @@ fn enrol(ca: &Ca, chip: &mut FlashKey<OsRng>, cn: &str) -> String {
     let mut out = [0u8; csr::MAX_PEM];
     let n = csr::pem(chip, Slot::DEVICE, cn, &mut out).unwrap();
     let csr_pem = std::str::from_utf8(&out[..n]).unwrap();
-    let mut req = CertificateSigningRequestParams::from_pem(csr_pem).expect("rcgen reads the board's CSR");
+    let mut req =
+        CertificateSigningRequestParams::from_pem(csr_pem).expect("rcgen reads the board's CSR");
     req.params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
     req.params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     req.signed_by(&ca.issuer).unwrap().pem()
@@ -122,7 +130,8 @@ fn board(ca: &Ca) -> (FlashKey<OsRng>, Identity, [u8; 65]) {
     chip.generate_key(Slot::DEVICE).unwrap();
     let cert = enrol(ca, &mut chip, CN);
     let point = csr::point(&mut chip, Slot::DEVICE).unwrap();
-    let id = Identity::install(&body("tls/localhost:7447", &cert, &ca.pem), CN, &point).expect("install");
+    let id = Identity::install(&body("tls/localhost:7447", &cert, &ca.pem), CN, &point)
+        .expect("install");
     (chip, id, point)
 }
 
@@ -158,8 +167,15 @@ async fn router(dir: &Path, ca: &Ca, cert: &(String, String)) -> (zenoh::Session
     (zenoh::open(c).await.expect("router"), port)
 }
 
-async fn handshake(port: u16, id: &Identity, chip: &mut FlashKey<OsRng>, server_name: &str) -> Result<(), String> {
-    let tcp = TcpStream::connect(("127.0.0.1", port)).await.map_err(|e| e.to_string())?;
+async fn handshake(
+    port: u16,
+    id: &Identity,
+    chip: &mut FlashKey<OsRng>,
+    server_name: &str,
+) -> Result<(), String> {
+    let tcp = TcpStream::connect(("127.0.0.1", port))
+        .await
+        .map_err(|e| e.to_string())?;
     let (mut rb, mut wb) = (vec![0u8; RECORD_BUF], vec![0u8; RECORD_BUF]);
     let mut tls: TlsConnection<'_, Tcp, Suite> = TlsConnection::new(Tcp(tcp), &mut rb, &mut wb);
     let config = TlsConfig::new().with_server_name(server_name);
@@ -172,7 +188,11 @@ async fn handshake(port: u16, id: &Identity, chip: &mut FlashKey<OsRng>, server_
             let mut b = [0u8; 1];
             let mut zid = [7u8; 16];
             zid[0] = 0x4c;
-            let mut lite: ZenohLite<_, TokioClock> = ZenohLite::new(tls, TokioClock(Instant::now()), Config::new(Zid::new(zid).unwrap()));
+            let mut lite: ZenohLite<_, TokioClock> = ZenohLite::new(
+                tls,
+                TokioClock(Instant::now()),
+                Config::new(Zid::new(zid).unwrap()),
+            );
             let _ = &mut b;
             match tokio::time::timeout(STEP, lite.open()).await {
                 Ok(Ok(())) => Ok(()),
@@ -193,14 +213,31 @@ fn the_csr_is_the_chips_key_signed_by_the_chip() {
     let mut chip = FlashKey::empty(OsRng);
     chip.generate_key(Slot::DEVICE).unwrap();
     let der = csr::der(&mut chip, Slot::DEVICE, CN).unwrap();
-    let (rest, req) = x509_parser::certification_request::X509CertificationRequest::from_der(&der).unwrap();
+    let (rest, req) =
+        x509_parser::certification_request::X509CertificationRequest::from_der(&der).unwrap();
     assert!(rest.is_empty());
-    req.verify_signature().expect("self-signed by the chip's key");
-    assert_eq!(req.certification_request_info.subject.to_string(), format!("CN={CN}"));
+    req.verify_signature()
+        .expect("self-signed by the chip's key");
+    assert_eq!(
+        req.certification_request_info.subject.to_string(),
+        format!("CN={CN}")
+    );
     let point = csr::point(&mut chip, Slot::DEVICE).unwrap();
-    assert_eq!(&req.certification_request_info.subject_pki.subject_public_key.data[..], &point[..]);
-    assert!(matches!(csr::der(&mut chip, Slot::DEVICE, ""), Err(csr::CsrError::Name)));
-    assert!(matches!(csr::der(&mut chip, Slot::DEVICE, &"x".repeat(65)), Err(csr::CsrError::Name)));
+    assert_eq!(
+        &req.certification_request_info
+            .subject_pki
+            .subject_public_key
+            .data[..],
+        &point[..]
+    );
+    assert!(matches!(
+        csr::der(&mut chip, Slot::DEVICE, ""),
+        Err(csr::CsrError::Name)
+    ));
+    assert!(matches!(
+        csr::der(&mut chip, Slot::DEVICE, &"x".repeat(65)),
+        Err(csr::CsrError::Name)
+    ));
 }
 
 #[test]
@@ -210,8 +247,15 @@ fn a_flash_key_survives_its_bytes_and_signs_the_same() {
     a.generate_key(Slot::DEVICE).unwrap();
     assert!(a.generate_key(Slot::DEVICE).is_err(), "never replaced");
     let mut b = FlashKey::load(&a.secret_bytes().unwrap(), OsRng).unwrap();
-    assert_eq!(a.public_key(Slot::DEVICE).unwrap(), b.public_key(Slot::DEVICE).unwrap());
-    assert_eq!(a.sign(Slot::DEVICE, b"m").unwrap(), b.sign(Slot::DEVICE, b"m").unwrap(), "RFC 6979");
+    assert_eq!(
+        a.public_key(Slot::DEVICE).unwrap(),
+        b.public_key(Slot::DEVICE).unwrap()
+    );
+    assert_eq!(
+        a.sign(Slot::DEVICE, b"m").unwrap(),
+        b.sign(Slot::DEVICE, b"m").unwrap(),
+        "RFC 6979"
+    );
     assert!(a.public_key(Slot(1)).is_err());
 }
 
@@ -232,18 +276,40 @@ fn install_takes_only_this_boards_certificate_from_its_ca() {
     assert_eq!(Identity::decode(&rec[..n]).unwrap(), id);
 
     let err = |b: Vec<u8>, cn: &str| Identity::install(&b, cn, &point).unwrap_err();
-    assert_eq!(err(body(r, &good, &mesh.pem), "kd240-ffffffffffffffff"), IdentityError::WrongName);
+    assert_eq!(
+        err(body(r, &good, &mesh.pem), "kd240-ffffffffffffffff"),
+        IdentityError::WrongName
+    );
     let mut other_chip = FlashKey::empty(OsRng);
     other_chip.generate_key(Slot::DEVICE).unwrap();
     let someone_elses = enrol(&mesh, &mut other_chip, CN);
-    assert_eq!(err(body(r, &someone_elses, &mesh.pem), CN), IdentityError::WrongKey);
-    assert!(matches!(err(body(r, &good, &other.pem), CN), IdentityError::Cert(_)), "not signed by this CA");
+    assert_eq!(
+        err(body(r, &someone_elses, &mesh.pem), CN),
+        IdentityError::WrongKey
+    );
+    assert!(
+        matches!(err(body(r, &good, &other.pem), CN), IdentityError::Cert(_)),
+        "not signed by this CA"
+    );
     let (server_cert, _) = leaf(&mesh, CN, &["x"], ExtendedKeyUsagePurpose::ServerAuth);
-    assert!(matches!(err(body(r, &server_cert, &mesh.pem), CN), IdentityError::WrongKey | IdentityError::WrongUse));
+    assert!(matches!(
+        err(body(r, &server_cert, &mesh.pem), CN),
+        IdentityError::WrongKey | IdentityError::WrongUse
+    ));
     let (not_ca, _) = leaf(&mesh, "mesh", &[], ExtendedKeyUsagePurpose::ClientAuth);
-    assert!(err(body(r, &good, &not_ca), CN) != IdentityError::Format, "a leaf as the CA is refused");
-    assert_eq!(err(body("tcp/mesh.example:443", &good, &mesh.pem), CN), IdentityError::Router);
-    assert_eq!(err(format!("router={r}\n{good}").into_bytes(), CN), IdentityError::Format, "no CA");
+    assert!(
+        err(body(r, &good, &not_ca), CN) != IdentityError::Format,
+        "a leaf as the CA is refused"
+    );
+    assert_eq!(
+        err(body("tcp/mesh.example:443", &good, &mesh.pem), CN),
+        IdentityError::Router
+    );
+    assert_eq!(
+        err(format!("router={r}\n{good}").into_bytes(), CN),
+        IdentityError::Format,
+        "no CA"
+    );
     assert_eq!(err(b"garbage".to_vec(), CN), IdentityError::Format);
 }
 
@@ -251,7 +317,12 @@ fn install_takes_only_this_boards_certificate_from_its_ca() {
 async fn a_board_joins_the_mtls_router_and_publishes_through_it() {
     let dir = tempdir("ok");
     let mesh = ca("mesh");
-    let server = leaf(&mesh, "mesh-router", &["localhost"], ExtendedKeyUsagePurpose::ServerAuth);
+    let server = leaf(
+        &mesh,
+        "mesh-router",
+        &["localhost"],
+        ExtendedKeyUsagePurpose::ServerAuth,
+    );
     let (router, port) = router(&dir, &mesh, &server).await;
 
     let sub = router.declare_subscriber("app/telemetry/**").await.unwrap();
@@ -262,22 +333,36 @@ async fn a_board_joins_the_mtls_router_and_publishes_through_it() {
     let mut tls: TlsConnection<'_, Tcp, Suite> = TlsConnection::new(Tcp(tcp), &mut rb, &mut wb);
     let config = TlsConfig::new().with_server_name("localhost");
     let provider: MeshProvider<'_, _, _, NoClock> = MeshProvider::new(&id, &mut chip, OsRng);
-    tokio::time::timeout(STEP, tls.open(TlsContext::new(&config, provider))).await.unwrap().expect("TLS 1.3 with client cert");
+    tokio::time::timeout(STEP, tls.open(TlsContext::new(&config, provider)))
+        .await
+        .unwrap()
+        .expect("TLS 1.3 with client cert");
 
     let mut zid = [9u8; 16];
     zid[0] = 0x4c;
-    let mut lite: ZenohLite<_, TokioClock> = ZenohLite::new(tls, TokioClock(Instant::now()), Config::new(Zid::new(zid).unwrap()));
-    tokio::time::timeout(STEP, lite.open()).await.unwrap().expect("zenoh over TLS");
+    let mut lite: ZenohLite<_, TokioClock> = ZenohLite::new(
+        tls,
+        TokioClock(Instant::now()),
+        Config::new(Zid::new(zid).unwrap()),
+    );
+    tokio::time::timeout(STEP, lite.open())
+        .await
+        .unwrap()
+        .expect("zenoh over TLS");
     let key = Key::from_static("app/telemetry/kd240/temp");
     let mut got = None;
     for _ in 0..20 {
         lite.publish(key, b"21.5").await.expect("publish");
-        if let Ok(Ok(s)) = tokio::time::timeout(Duration::from_millis(250), sub.recv_async()).await {
+        if let Ok(Ok(s)) = tokio::time::timeout(Duration::from_millis(250), sub.recv_async()).await
+        {
             got = Some((s.key_expr().to_string(), s.payload().to_bytes().to_vec()));
             break;
         }
     }
-    assert_eq!(got, Some(("app/telemetry/kd240/temp".into(), b"21.5".to_vec())));
+    assert_eq!(
+        got,
+        Some(("app/telemetry/kd240/temp".into(), b"21.5".to_vec()))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -288,36 +373,85 @@ async fn the_board_refuses_a_router_it_should_not_trust() {
 
     // The router's certificate is from another CA.
     let d = tempdir("other-ca");
-    let (_r, port) = router(&d, &other, &leaf(&other, "r", &["localhost"], ExtendedKeyUsagePurpose::ServerAuth)).await;
+    let (_r, port) = router(
+        &d,
+        &other,
+        &leaf(
+            &other,
+            "r",
+            &["localhost"],
+            ExtendedKeyUsagePurpose::ServerAuth,
+        ),
+    )
+    .await;
 
-    let e = handshake(port, &id, &mut chip, "localhost").await.unwrap_err();
+    let e = handshake(port, &id, &mut chip, "localhost")
+        .await
+        .unwrap_err();
     assert!(e.starts_with("tls"), "{e}");
 
     // The right CA, but the router is not who the board dials.
     let d = tempdir("name");
-    let (_r, port) = router(&d, &mesh, &leaf(&mesh, "r", &["localhost"], ExtendedKeyUsagePurpose::ServerAuth)).await;
+    let (_r, port) = router(
+        &d,
+        &mesh,
+        &leaf(
+            &mesh,
+            "r",
+            &["localhost"],
+            ExtendedKeyUsagePurpose::ServerAuth,
+        ),
+    )
+    .await;
 
-    let e = handshake(port, &id, &mut chip, "mesh.example").await.unwrap_err();
+    let e = handshake(port, &id, &mut chip, "mesh.example")
+        .await
+        .unwrap_err();
     assert!(e.starts_with("tls"), "{e}");
-    assert_eq!(handshake(port, &id, &mut chip, "localhost").await, Ok(()), "the same router, by its name");
+    assert_eq!(
+        handshake(port, &id, &mut chip, "localhost").await,
+        Ok(()),
+        "the same router, by its name"
+    );
 
     // A client certificate from the mesh CA, posing as the router.
     let d = tempdir("client-as-server");
-    let (_r, port) = router(&d, &mesh, &leaf(&mesh, "localhost", &["localhost"], ExtendedKeyUsagePurpose::ClientAuth)).await;
+    let (_r, port) = router(
+        &d,
+        &mesh,
+        &leaf(
+            &mesh,
+            "localhost",
+            &["localhost"],
+            ExtendedKeyUsagePurpose::ClientAuth,
+        ),
+    )
+    .await;
 
-    let e = handshake(port, &id, &mut chip, "localhost").await.unwrap_err();
+    let e = handshake(port, &id, &mut chip, "localhost")
+        .await
+        .unwrap_err();
     assert!(e.starts_with("tls"), "{e}");
 }
 
 /// A leaf for `cn`, signed by `by` (a non-CA certificate's key): what an
 /// enrolled device could forge with its own key.
-fn forged_by(by_params: CertificateParams, by_key: KeyPair, cn: &str, dns: &[&str]) -> (String, String) {
+fn forged_by(
+    by_params: CertificateParams,
+    by_key: KeyPair,
+    cn: &str,
+    dns: &[&str],
+) -> (String, String) {
     let issuer = Issuer::new(by_params, by_key);
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
-    let mut p = CertificateParams::new(dns.iter().map(|d| d.to_string()).collect::<Vec<_>>()).unwrap();
+    let mut p =
+        CertificateParams::new(dns.iter().map(|d| d.to_string()).collect::<Vec<_>>()).unwrap();
     p.distinguished_name.push(DnType::CommonName, cn);
     p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    (p.signed_by(&key, &issuer).unwrap().pem(), key.serialize_pem())
+    (
+        p.signed_by(&key, &issuer).unwrap().pem(),
+        key.serialize_pem(),
+    )
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -327,7 +461,8 @@ async fn an_enrolled_device_cannot_forge_a_router_with_its_own_key() {
     // A tool's client certificate from the mesh CA: valid, but not a CA.
     let tool_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
     let mut tool = CertificateParams::new(vec![]).unwrap();
-    tool.distinguished_name.push(DnType::CommonName, "tool-mallory");
+    tool.distinguished_name
+        .push(DnType::CommonName, "tool-mallory");
     tool.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
     let tool_pem = tool.signed_by(&tool_key, &mesh.issuer).unwrap().pem();
     // With its key it signs a "router" certificate, and serves the chain
@@ -336,7 +471,9 @@ async fn an_enrolled_device_cannot_forge_a_router_with_its_own_key() {
     let d = tempdir("forged-chain");
     let (_r, port) = router(&d, &mesh, &(format!("{forged}{tool_pem}"), forged_key)).await;
 
-    let e = handshake(port, &id, &mut chip, "localhost").await.unwrap_err();
+    let e = handshake(port, &id, &mut chip, "localhost")
+        .await
+        .unwrap_err();
     assert!(e.starts_with("tls"), "{e}");
 }
 
@@ -344,7 +481,12 @@ async fn an_enrolled_device_cannot_forge_a_router_with_its_own_key() {
 async fn a_router_may_send_the_mesh_ca_after_its_certificate() {
     let mesh = ca("mesh");
     let (mut chip, id, _) = board(&mesh);
-    let (cert, key) = leaf(&mesh, "r", &["localhost"], ExtendedKeyUsagePurpose::ServerAuth);
+    let (cert, key) = leaf(
+        &mesh,
+        "r",
+        &["localhost"],
+        ExtendedKeyUsagePurpose::ServerAuth,
+    );
     let d = tempdir("with-ca");
     let (_r, port) = router(&d, &mesh, &(format!("{cert}{}", mesh.pem), key)).await;
 
@@ -356,7 +498,17 @@ async fn the_router_refuses_a_board_from_another_ca() {
     let mesh = ca("mesh");
     let other = ca("other");
     let d = tempdir("board-ca");
-    let (_r, port) = router(&d, &mesh, &leaf(&mesh, "r", &["localhost"], ExtendedKeyUsagePurpose::ServerAuth)).await;
+    let (_r, port) = router(
+        &d,
+        &mesh,
+        &leaf(
+            &mesh,
+            "r",
+            &["localhost"],
+            ExtendedKeyUsagePurpose::ServerAuth,
+        ),
+    )
+    .await;
 
     // The board trusts the mesh CA, but its own certificate is from another.
     let mut chip = FlashKey::empty(OsRng);
@@ -368,7 +520,10 @@ async fn the_router_refuses_a_board_from_another_ca() {
     let mut id = board(&mesh).1;
     let der = x509_der(&cert);
     id.cert = heapless::Vec::from_slice(&der).unwrap();
-    assert!(handshake(port, &id, &mut chip, "localhost").await.is_err(), "no session for a foreign board");
+    assert!(
+        handshake(port, &id, &mut chip, "localhost").await.is_err(),
+        "no session for a foreign board"
+    );
 }
 
 fn x509_der(pem: &str) -> Vec<u8> {
@@ -380,7 +535,11 @@ fn x509_der(pem: &str) -> Vec<u8> {
 }
 
 fn tempdir(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("mtls-lite-{}-{name}-{}", std::process::id(), rand_core::RngCore::next_u32(&mut OsRng)));
+    let d = std::env::temp_dir().join(format!(
+        "mtls-lite-{}-{name}-{}",
+        std::process::id(),
+        rand_core::RngCore::next_u32(&mut OsRng)
+    ));
     std::fs::create_dir_all(&d).unwrap();
     d
 }

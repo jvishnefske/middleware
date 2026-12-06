@@ -47,7 +47,10 @@ impl UsbId {
                 .then(|| u16::from_str_radix(t, 16).ok())
                 .flatten()
         };
-        Some(UsbId { vid: hex(v)?, pid: hex(p)? })
+        Some(UsbId {
+            vid: hex(v)?,
+            pid: hex(p)?,
+        })
     }
 }
 
@@ -111,7 +114,10 @@ impl Family {
 
     /// Whether an Espressif ROM bootloader may be listening on the port.
     pub const fn may_be_esp(self) -> bool {
-        matches!(self, Family::EspUsbJtag | Family::UartBridge | Family::Unknown)
+        matches!(
+            self,
+            Family::EspUsbJtag | Family::UartBridge | Family::Unknown
+        )
     }
 }
 
@@ -217,7 +223,11 @@ impl Report {
                 out.push(format!("capacity: {}", info.capacity));
                 out.push(format!(
                     "payloads: {}",
-                    if info.runs_payloads() { "run" } else { "stored" }
+                    if info.runs_payloads() {
+                        "run"
+                    } else {
+                        "stored"
+                    }
                 ));
                 out.push(format!(
                     "how: {}",
@@ -259,7 +269,9 @@ const ESP_SYNC: u8 = 0x08;
 /// is `07 07 12 20` and 32 bytes of `0x55`. None of the bytes needs a SLIP
 /// escape.
 pub fn esp_sync() -> Vec<u8> {
-    let mut frame = vec![SLIP_END, 0x00, ESP_SYNC, 36, 0, 0, 0, 0, 0, 0x07, 0x07, 0x12, 0x20];
+    let mut frame = vec![
+        SLIP_END, 0x00, ESP_SYNC, 36, 0, 0, 0, 0, 0, 0x07, 0x07, 0x12, 0x20,
+    ];
     frame.extend(std::iter::repeat_n(0x55, 32));
     frame.push(SLIP_END);
     frame
@@ -295,10 +307,19 @@ pub fn silent(fam: Family, rom_answered: bool) -> Readiness {
 /// attempts and the wait for a ROM reply. Only a failing port is an error;
 /// a silent board is a verdict.
 pub fn probe<T: Transport>(io: T, usb: Option<UsbId>, wait: Duration) -> Result<Report, Error> {
-    let timeouts = Timeouts { request: wait, retries: 1, ..Timeouts::default() };
+    let timeouts = Timeouts {
+        request: wait,
+        retries: 1,
+        ..Timeouts::default()
+    };
     let mut dev = Device::new(Link::new(io, timeouts));
     match dev.info() {
-        Ok(info) => return Ok(Report { usb, readiness: Readiness::Update(info) }),
+        Ok(info) => {
+            return Ok(Report {
+                usb,
+                readiness: Readiness::Update(info),
+            });
+        }
         Err(Error::Io(e)) => return Err(Error::Io(e)),
         Err(_) => {}
     }
@@ -320,7 +341,10 @@ pub fn probe<T: Transport>(io: T, usb: Option<UsbId>, wait: Duration) -> Result<
         }
         rom_answered = is_esp_sync_reply(&seen);
     }
-    Ok(Report { usb, readiness: silent(fam, rom_answered) })
+    Ok(Report {
+        usb,
+        readiness: silent(fam, rom_answered),
+    })
 }
 
 #[cfg(test)]
@@ -340,7 +364,11 @@ mod tests {
 
     impl Silent {
         fn new(rom: bool) -> Self {
-            Silent { rom, written: Vec::new(), reply: Vec::new() }
+            Silent {
+                rom,
+                written: Vec::new(),
+                reply: Vec::new(),
+            }
         }
     }
 
@@ -349,7 +377,9 @@ mod tests {
             self.written.extend_from_slice(bytes);
             if self.rom && bytes == esp_sync() {
                 // The ROM's reply: direction 1, command 8, 4 status bytes.
-                self.reply = vec![0xc0, 0x01, 0x08, 0x04, 0x00, 0x07, 0x07, 0x12, 0x20, 0, 0, 0, 0, 0xc0];
+                self.reply = vec![
+                    0xc0, 0x01, 0x08, 0x04, 0x00, 0x07, 0x07, 0x12, 0x20, 0, 0, 0, 0, 0xc0,
+                ];
             }
             Ok(())
         }
@@ -371,9 +401,26 @@ mod tests {
 
     #[test]
     fn rd1_usb_ids_parse_and_name_their_family() {
-        assert_eq!(UsbId::parse("303A:1001"), Some(UsbId { vid: 0x303a, pid: 0x1001 }));
-        assert_eq!(UsbId::parse("2e8a:9").map(|u| u.to_string()), Some("2e8a:0009".into()));
-        for bad in ["", "303a", "303a:", "303a:10011", "zzzz:0001", "303a:1001:1", "+1:2"] {
+        assert_eq!(
+            UsbId::parse("303A:1001"),
+            Some(UsbId {
+                vid: 0x303a,
+                pid: 0x1001
+            })
+        );
+        assert_eq!(
+            UsbId::parse("2e8a:9").map(|u| u.to_string()),
+            Some("2e8a:0009".into())
+        );
+        for bad in [
+            "",
+            "303a",
+            "303a:",
+            "303a:10011",
+            "zzzz:0001",
+            "303a:1001:1",
+            "+1:2",
+        ] {
             assert_eq!(UsbId::parse(bad), None, "{bad}");
         }
         let fam = |s: &str| family(usb(s));
@@ -394,7 +441,12 @@ mod tests {
 
     #[test]
     fn rd2_a_base_firmware_that_answers_is_ready_to_update() {
-        let report = probe(FakeDevice::new("esp32s3", "0.6.0", 65536, true), usb("303a:1001"), WAIT).unwrap();
+        let report = probe(
+            FakeDevice::new("esp32s3", "0.6.0", 65536, true),
+            usb("303a:1001"),
+            WAIT,
+        )
+        .unwrap();
         let lines = report.lines();
         assert_eq!(lines[0], "ready: update");
         assert!(lines.contains(&"usb: 303a:1001".to_string()));
@@ -402,7 +454,12 @@ mod tests {
         assert!(lines.contains(&"payloads: run".to_string()));
         assert!(lines.last().unwrap().contains("mwctl wire"));
 
-        let report = probe(FakeDevice::new("esp8266", "0.1.0+no-wasm", 65536, false), None, WAIT).unwrap();
+        let report = probe(
+            FakeDevice::new("esp8266", "0.1.0+no-wasm", 65536, false),
+            None,
+            WAIT,
+        )
+        .unwrap();
         let lines = report.lines();
         assert_eq!(lines[0], "ready: update");
         assert!(lines.contains(&"payloads: stored".to_string()));
@@ -414,7 +471,10 @@ mod tests {
         // Whatever the id: an unknown bridge with an ESP in download mode.
         for id in [usb("10c4:ea60"), usb("303a:1001"), None] {
             let report = probe(Silent::new(true), id, WAIT).unwrap();
-            assert_eq!(report.readiness, Readiness::Flash(Method::EspRom { listening: true }));
+            assert_eq!(
+                report.readiness,
+                Readiness::Flash(Method::EspRom { listening: true })
+            );
             let lines = report.lines();
             assert_eq!(lines[0], "ready: flash");
             assert!(lines.contains(&"method: esp-rom".to_string()));
@@ -426,13 +486,20 @@ mod tests {
     fn rd3_the_sync_frame_and_its_reply_are_the_rom_protocol() {
         let frame = esp_sync();
         assert_eq!(frame.len(), 46);
-        assert_eq!(&frame[..13], &[0xc0, 0, 8, 36, 0, 0, 0, 0, 0, 7, 7, 0x12, 0x20]);
+        assert_eq!(
+            &frame[..13],
+            &[0xc0, 0, 8, 36, 0, 0, 0, 0, 0, 7, 7, 0x12, 0x20]
+        );
         assert!(frame[13..45].iter().all(|&b| b == 0x55));
         assert_eq!(frame[45], 0xc0);
         assert!(!frame[1..45].contains(&0xc0) && !frame[1..45].contains(&0xdb));
-        assert!(is_esp_sync_reply(&[0xc0, 1, 8, 4, 0, 7, 7, 0x12, 0x20, 0, 0, 0, 0, 0xc0]));
+        assert!(is_esp_sync_reply(&[
+            0xc0, 1, 8, 4, 0, 7, 7, 0x12, 0x20, 0, 0, 0, 0, 0xc0
+        ]));
         // Boot noise before the frame, and several replies, are fine.
-        assert!(is_esp_sync_reply(&[0x55, 0xaa, 0xc0, 1, 8, 4, 0, 0, 0, 0, 0, 0xc0, 0xc0]));
+        assert!(is_esp_sync_reply(&[
+            0x55, 0xaa, 0xc0, 1, 8, 4, 0, 0, 0, 0, 0, 0xc0, 0xc0
+        ]));
         // Our own request echoed back, a short frame and text are not.
         assert!(!is_esp_sync_reply(&frame));
         assert!(!is_esp_sync_reply(&[0xc0, 1, 8, 4, 0xc0]));
@@ -442,8 +509,14 @@ mod tests {
     #[test]
     fn rd4_a_silent_port_is_judged_by_its_family() {
         let verdict = |id: &str| probe(Silent::new(false), usb(id), WAIT).unwrap().readiness;
-        assert_eq!(verdict("1a86:7523"), Readiness::Flash(Method::EspRom { listening: false }));
-        assert_eq!(verdict("303a:1001"), Readiness::Flash(Method::EspRom { listening: false }));
+        assert_eq!(
+            verdict("1a86:7523"),
+            Readiness::Flash(Method::EspRom { listening: false })
+        );
+        assert_eq!(
+            verdict("303a:1001"),
+            Readiness::Flash(Method::EspRom { listening: false })
+        );
         assert_eq!(verdict("2e8a:0009"), Readiness::Flash(Method::RpBootsel));
         assert_eq!(verdict("1366:0105"), Readiness::Flash(Method::AbUpdate));
         assert_eq!(verdict("0d28:0204"), Readiness::Flash(Method::Nrf52Reflash));
@@ -469,7 +542,9 @@ mod tests {
                 }
             }
             probe(Lend(&mut port), usb(id), WAIT).unwrap();
-            port.written.windows(4).any(|w| w == [0x07, 0x07, 0x12, 0x20])
+            port.written
+                .windows(4)
+                .any(|w| w == [0x07, 0x07, 0x12, 0x20])
         };
         assert!(sent_sync("10c4:ea60"));
         assert!(sent_sync("dead:beef"));

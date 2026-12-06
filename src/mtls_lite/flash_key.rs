@@ -33,8 +33,12 @@ impl<R: CryptoRngCore> FlashKey<R> {
 
     /// The key the firmware read back from flash.
     pub fn load(stored: &[u8; 32], rng: R) -> Result<Self, FlashKeyError> {
-        let key = p256::ecdsa::SigningKey::from_bytes(stored.into()).map_err(|_| FlashKeyError::BadKey)?;
-        Ok(FlashKey { key: Some(key), rng })
+        let key = p256::ecdsa::SigningKey::from_bytes(stored.into())
+            .map_err(|_| FlashKeyError::BadKey)?;
+        Ok(FlashKey {
+            key: Some(key),
+            rng,
+        })
     }
 
     /// The bytes to write to flash, once a key exists.

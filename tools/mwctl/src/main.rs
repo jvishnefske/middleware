@@ -51,8 +51,6 @@ use mwctl::link::{Endpoint, Event, Link, Timeouts};
 use mwctl::pkcs11::{self, Location, Pkcs11Signer};
 #[cfg(not(target_family = "wasm"))]
 use mwctl::port::{RESET_PULSE, SerialTransport};
-#[cfg(target_family = "wasm")]
-use webport::{RESET_PULSE, SerialTransport};
 use mwctl::reflash;
 use mwctl::report::{
     format_binding, format_board, format_event, format_fw_info, format_info, format_manifest,
@@ -68,6 +66,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::SystemTime;
 use std::time::{Duration, Instant};
+#[cfg(target_family = "wasm")]
+use webport::{RESET_PULSE, SerialTransport};
 
 // The browser build's serial port: the page's Web Serial port behind host
 // imports. The only `unsafe` in mwctl is that module's import block.
@@ -150,7 +150,10 @@ fn no_token() -> Error {
 fn key(cmd: KeyCmd) -> Result<(), Error> {
     match cmd {
         #[cfg(target_family = "wasm")]
-        KeyCmd::New { key: KeySpec::Pkcs11(_) } | KeyCmd::InitToken { .. } => return Err(no_token()),
+        KeyCmd::New {
+            key: KeySpec::Pkcs11(_),
+        }
+        | KeyCmd::InitToken { .. } => return Err(no_token()),
         #[cfg(not(target_family = "wasm"))]
         KeyCmd::New {
             key: KeySpec::Pkcs11(label),
@@ -190,9 +193,7 @@ fn key(cmd: KeyCmd) -> Result<(), Error> {
             options.write(true).create_new(true);
             #[cfg(unix)]
             options.mode(0o600);
-            let mut f = options
-                .open(&file)
-                .map_err(|e| io_context(&file, e))?;
+            let mut f = options.open(&file).map_err(|e| io_context(&file, e))?;
             f.write_all(seed.bytes())
                 .and_then(|()| f.sync_all())
                 .map_err(|e| io_context(&file, e))?;
@@ -255,7 +256,9 @@ fn run(cli: cli::Cli, out: Out) -> Result<(), Error> {
             }
         }
         let result = command_with(&mut dev, cli.cmd, None, compiled);
-        dev.take_events().into_iter().for_each(|e| out(Ev::Device(e)));
+        dev.take_events()
+            .into_iter()
+            .for_each(|e| out(Ev::Device(e)));
         return result;
     }
     let mut transport = SerialTransport::open(&cli.port, cli.baud)?;
@@ -280,7 +283,9 @@ fn run(cli: cli::Cli, out: Out) -> Result<(), Error> {
         }
         let mut dev = Device::new(Link::new(transport, timeouts));
         let result = command(&mut dev, cli.cmd, None);
-        dev.take_events().into_iter().for_each(|e| out(Ev::Device(e)));
+        dev.take_events()
+            .into_iter()
+            .for_each(|e| out(Ev::Device(e)));
         return result;
     };
     // A clock-derived first id, so a restarted mwctl does not reuse the ids
@@ -312,7 +317,9 @@ fn run(cli: cli::Cli, out: Out) -> Result<(), Error> {
     }
     let mut dev = Device::new(link);
     let result = command(&mut dev, cli.cmd, Some(target));
-    dev.take_events().into_iter().for_each(|e| out(Ev::Device(e)));
+    dev.take_events()
+        .into_iter()
+        .for_each(|e| out(Ev::Device(e)));
     let s = dev.link().stats();
     out(Ev::Status(format!(
         "air: {} request(s), {} send(s), {} retransmission(s), {} unacknowledged, {} stale frame(s) skipped",
@@ -762,14 +769,25 @@ fn command_with<L: Endpoint>(
             };
             let signed = match &cert_bytes {
                 Some(b) => Some(
-                    middleware::loader::release::SignedCert::decode(b)
-                        .ok_or_else(|| Error::Fw(format!("{}: not a [cert][sig] release", cert.as_ref().map_or(String::new(), |p| p.display().to_string()))))?,
+                    middleware::loader::release::SignedCert::decode(b).ok_or_else(|| {
+                        Error::Fw(format!(
+                            "{}: not a [cert][sig] release",
+                            cert.as_ref()
+                                .map_or(String::new(), |p| p.display().to_string())
+                        ))
+                    })?,
                 ),
                 None => None,
             };
             let began = Instant::now();
             let slot = dev.os_update(&image, Version(version), signed, |p| {
-                eprint!("\r  step {}/{}  {} of {} bytes", p.step + 1, p.steps, p.done, p.total);
+                eprint!(
+                    "\r  step {}/{}  {} of {} bytes",
+                    p.step + 1,
+                    p.steps,
+                    p.done,
+                    p.total
+                );
             })?;
             eprintln!();
             println!(
@@ -783,7 +801,11 @@ fn command_with<L: Endpoint>(
             .os_reboot(None)
             .map(|()| println!("rebooting into the committed root on trial")),
         Cmd::OsConfirm { .. } => dev
-            .os_confirm(OS_CONFIRM_ATTEMPTS, || std::thread::sleep(mwctl::os::CONFIRM_PAUSE), None)
+            .os_confirm(
+                OS_CONFIRM_ATTEMPTS,
+                || std::thread::sleep(mwctl::os::CONFIRM_PAUSE),
+                None,
+            )
             .map(|()| println!("confirmed: the root is permanent")),
         Cmd::OsAbort { .. } => dev.os_abort(None).map(|()| println!("aborted")),
         Cmd::Request { key, body } => {
@@ -797,7 +819,11 @@ fn command_with<L: Endpoint>(
                 .map(|reply| match std::str::from_utf8(&reply) {
                     // Text may span lines (a PEM certificate request); only other
                     // control characters make a reply binary, printed as hex.
-                    Ok(t) if !t.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) => {
+                    Ok(t)
+                        if !t
+                            .chars()
+                            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) =>
+                    {
                         println!("{}", t.trim_end_matches(['\r', '\n']))
                     }
                     _ => println!(
@@ -986,8 +1012,15 @@ fn auth(cmd: cli::AuthCmd) -> Result<(), String> {
     match cmd {
         cli::AuthCmd::Login => {
             let t = auth::login(&cfg, &mut |line| eprintln!("{line}"))?;
-            let renew = if t.refresh.is_some() { ", renewable" } else { "" };
-            eprintln!("signed in to {} as client {}{renew}", cfg.issuer, cfg.client_id);
+            let renew = if t.refresh.is_some() {
+                ", renewable"
+            } else {
+                ""
+            };
+            eprintln!(
+                "signed in to {} as client {}{renew}",
+                cfg.issuer, cfg.client_id
+            );
         }
         cli::AuthCmd::Token => println!("{}", auth::access_token(&cfg)?),
         cli::AuthCmd::Logout => eprintln!("{}", auth::logout(&cfg)?),
@@ -1054,7 +1087,9 @@ fn wire(w: cli::WireCli) -> Result<(), Error> {
         // The page asked for a report and has it; anything else failed.
         return match (w.request.emit, &w.port, &w.request.out) {
             (Some(Emit::Report), None, None) => Ok(()),
-            _ => Err(Error::Payload("the wiring has errors; nothing was written".into())),
+            _ => Err(Error::Payload(
+                "the wiring has errors; nothing was written".into(),
+            )),
         };
     };
     if let Some(path) = &w.request.out {
