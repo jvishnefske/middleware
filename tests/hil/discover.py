@@ -5,6 +5,11 @@
     just discover lan        # the LAN only: Zenoh scouting, DNS-SD, MW_HIL_LAN
     just discover lan 5      # listen for 5 s instead of 1
 
+Under each board is its next step, a command to run as printed
+(boards.next_step): a first firmware for a board in its ROM bootloader, an
+install for one that is silent or on another ABI, a payload for one that is
+current. A board that runs payloads is asked `trust info` for that line.
+
 The number in front of a board is its index: `just provision <index>`,
 `just provision erase <index>` and `just push lan <file> <index>` take it.
 It is the board's place in the whole list (USB first, then the LAN), so
@@ -81,9 +86,21 @@ def kd240_details(mw, b: B.Board) -> list[str]:
     return lines
 
 
-def report(boards: list[B.Board], kinds, seconds: int, details: dict[int, list[str]] | None = None) -> list[str]:
-    """The listing: one section per kind, each board under its shared index."""
+def trust_of(mw, b: B.Board) -> str | None:
+    """"unclaimed" or "claimed", asked of a board that answers on this ABI
+    and runs payloads; None for any other board and for no answer."""
+    if b.info is None or B.needs_firmware(b) or (b.chip or "") in B.PROTOCOL_ONLY_CHIPS:
+        return None
+    r = mw.run(b, "trust", "info", timeout=30)
+    return B.parse_trust(r.stdout or "") if r.returncode == 0 else None
+
+
+def report(boards: list[B.Board], kinds, seconds: int, details: dict[int, list[str]] | None = None,
+           trust: dict[int, str | None] | None = None) -> list[str]:
+    """The listing: one section per kind, each board under its shared index
+    and above the command that is its next step (boards.next_step)."""
     details = details or {}
+    trust = trust or {}
     numbered = {i: line for i, line in zip(
         (i for i, b in enumerate(boards, 1)), B.numbered(boards))}
     lines = []
@@ -94,9 +111,9 @@ def report(boards: list[B.Board], kinds, seconds: int, details: dict[int, list[s
         for i, b in mine:
             lines.append(f"  {numbered[i]}")
             lines += [f"         {d}" for d in details.get(id(b), [])]
-    if any(B.kind_of(b) in kinds for b in boards):
-        lines.append("by index: just provision <index>, just provision flash <index>, "
-                     "just provision erase <index>, just push lan <file> <index>")
+            lines += [f"         {d}" for d in B.next_step(b, i, trust.get(id(b)))]
+    if not any(B.kind_of(b) in kinds for b in boards):
+        lines.append("next: plug a board in (a Linux board: its console's USB cable), then: just discover")
     return lines
 
 
@@ -119,7 +136,8 @@ def main(argv: list[str]) -> int:
         return 1
     details = {id(b): kd240_details(mw, b) for b in boards
                if B.kind_of(b) in kinds and b.info is not None and is_kd240(b)}
-    print("\n".join(report(boards, kinds, seconds, details)))
+    trust = {id(b): trust_of(mw, b) for b in boards if B.kind_of(b) in kinds}
+    print("\n".join(report(boards, kinds, seconds, details, trust)))
     return 1 if problems else 0
 
 

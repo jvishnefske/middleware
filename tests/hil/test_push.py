@@ -112,3 +112,22 @@ def test_usage_errors(capsys):
     for argv in ([], ["wan", "a.wasm"], ["lan"], ["remote", "a.wasm"], ["lan", "a.wasm", "1", "2"]):
         assert P.main(argv) == 2
         assert "usage: just push" in capsys.readouterr().err
+
+
+def test_hello_is_the_built_in_payload_and_a_success_names_the_next_step(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(P.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(P.B, "build_mwctl", lambda: B.Mwctl("mwctl"))
+    monkeypatch.setattr(P.B, "discover", lambda mw, problems=None: [USB])
+    monkeypatch.setattr(P.B, "signing_args", lambda: [])
+    ran = []
+    monkeypatch.setattr(P, "run", lambda cmd: ran.append(cmd) or 0)
+    monkeypatch.chdir(tmp_path)
+    assert P.main(["lan", "hello"]) == 0
+    wasm = tmp_path / "mw-hello.wasm"
+    assert wasm.read_bytes() == B.hil_payload("hello from just push")
+    assert ran[0][-3:] == ["upload", str(wasm), "--start"]
+    assert "next: just discover" in capsys.readouterr().out
+    # A failed push names nothing as next.
+    monkeypatch.setattr(P, "run", lambda cmd: 1)
+    assert P.main(["lan", "hello"]) == 1
+    assert "next:" not in capsys.readouterr().out

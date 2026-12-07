@@ -7453,6 +7453,33 @@ and `cargo test -p mw`. A requirement left open says what is outstanding.
   on a board for this change (none was attached); the EVKB path over SWD
   and the probe paths to a chip named by `--chip` are new and unproven,
   the others run recipes that were already used.
+- [x] JC16 The bench work is three steps and each command says which is
+  next. `just` with no argument prints them before the recipe list:
+  `just discover`, `just provision [index]`, `just push lan <file> [index]`
+  (`boards.STEPS`). Under each board `just discover` prints one command to
+  run as printed, index filled in, from what the board said
+  (`boards.next_step`): `just provision flash <i>` for a board in its ROM
+  bootloader (with `--chip <chip>` for a debug probe), `just provision <i>`
+  for one that is silent or on another ABI, `just discover` again for a
+  KD240 console that does not answer yet, `just push lan hello <i>` for a
+  current board with no payload, and `ready:` with the replace command
+  once it has one. A board that runs payloads is asked `trust info`, so
+  the line says whether an unsigned payload is accepted or which variable
+  to set first; a Linux board on USB gets a second line, `mesh:`, for its
+  identity, naming `just remote router` when no router is set. `just
+  provision` prints the same lines after an install and when nothing
+  needs one, and `just push` ends with `next: just discover`. `hello` in
+  place of a file is the built-in test payload (`boards.hil_payload`), so
+  the third step needs no build.
+  *(tests: `test_discover.py` `test_next_step_follows_the_boards_state`,
+  `test_a_linux_board_on_usb_is_also_told_its_mesh_step`,
+  `test_the_listing_puts_each_boards_next_step_under_it`,
+  `test_only_a_current_payload_board_is_asked_for_its_trust`,
+  `test_the_three_steps_name_the_three_commands`; `test_push.py`
+  `test_hello_is_the_built_in_payload_and_a_success_names_the_next_step`.
+  Run on a KD240 over its console's USB cable, 2026-12-07: discover named
+  the push, `just push lan hello 1` installed and started the payload, and
+  discover then printed `ready: payload running`.)*
 
 ### DMA routes (ABI 4)
 

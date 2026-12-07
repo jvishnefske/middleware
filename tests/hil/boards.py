@@ -912,7 +912,90 @@ def needs_firmware(b: Board) -> bool:
     return b.info is None or "expects" in b.info.get("ABI", "")
 
 
+# The three steps, in the order a new board meets them. `just` with no
+# argument prints them (the justfile's default recipe calls `steps`), and
+# `next_step` names the one a board is at.
+STEPS = (
+    ("just discover", "what is plugged in or on the LAN, and what each board needs next"),
+    ("just provision [index]", "firmware where it is missing or old (flash <index> for a first one)"),
+    ("just push lan <file>|hello [index]", "a payload (.wasm; hello is a built-in one) or a firmware image onto a board"),
+)
+
+
+def steps() -> list[str]:
+    """The steps as `just` prints them."""
+    width = max(len(cmd) for cmd, _ in STEPS)
+    lines = ["Three steps; each command ends by naming the next one for each board:"]
+    lines += [f"  {n}. {cmd:<{width}}  {what}" for n, (cmd, what) in enumerate(STEPS, 1)]
+    return lines
+
+
+def parse_trust(text: str) -> str | None:
+    """"unclaimed" or "claimed" from `mwctl trust info`; None when it says neither."""
+    for line in text.splitlines():
+        if line.startswith("trust:"):
+            return "unclaimed" if "unclaimed" in line else "claimed"
+    return None
+
+
+def next_step(b: Board, index: int, trust: str | None = None, signing: bool | None = None,
+              router: bool | None = None) -> list[str]:
+    """What to run next for board `index`, from what it said: one line
+    (`next:`, or `ready:` once a payload is installed), and a second for a
+    Linux board on USB (`mesh:`, its mesh identity is a separate step).
+
+    `trust` is parse_trust's answer when the board was asked. `signing` and
+    `router` say whether a signing key and MW_ZENOH_ROUTER are set; None
+    reads the environment and what `just remote` stored."""
+    if signing is None:
+        signing = bool(signing_args())
+    waiting = waiting_as(b)
+    if waiting == "probe":
+        return [f"next: just provision flash {index} --chip <chip>   (a debug probe: name the chip it is wired to)"]
+    if waiting:
+        return [f"next: just provision flash {index}   (in its ROM bootloader, {waiting}: no firmware of ours yet)"]
+    if b.info is None:
+        if b.kind is not None and b.kind.family == "kd240-console":
+            return [f"next: just discover again   (nothing answers on the console; a board that is booting "
+                    f"takes about a minute, and MW_HIL_KD240_WAIT_S=90 waits for it)"]
+        return [f"next: just provision {index}   (silent: no firmware of ours answers)"]
+    if "expects" in b.info.get("ABI", ""):
+        return [f"next: just provision {index}   (its firmware is on another ABI)"]
+    chip = b.chip or ""
+    linux = chip.startswith("linux-")
+    lines = []
+    if chip in PROTOCOL_ONLY_CHIPS:
+        lines.append("next: nothing; the firmware is current (this chip runs no payloads)")
+    else:
+        over_zenoh = b.transport in ("zenoh", "zenoh-listen")
+        if trust == "claimed" or over_zenoh:
+            why = "it pinned a key" if trust == "claimed" else "over Zenoh only signed uploads are taken"
+            key = "signed with the key that is set" if signing else "set MW_HIL_KEY or MW_HIL_PKCS11 first"
+            note = f"{why}: {key}"
+        elif trust == "unclaimed":
+            note = "unclaimed: an unsigned payload is accepted over this cable"
+        else:
+            note = "signed with MW_HIL_KEY or MW_HIL_PKCS11 when the board has pinned a key"
+        status = b.info.get("payload status", "")
+        if status == "empty":
+            lines.append(f"next: just push lan hello {index}   (no payload yet; hello is the built-in test "
+                         f"payload, or name a .wasm file; {note})")
+        else:
+            lines.append(f"ready: payload {status}. To replace it: just push lan <file.wasm> {index}   ({note})")
+    if linux and b.transport == "usb":
+        if router is None:
+            import remote  # here, not at the top: remote.py has no need of boards.py
+            router = bool(remote.lookup("MW_ZENOH_ROUTER")[0])
+        first = "" if router else "after: just remote router <tls/host:port>; "
+        lines.append(f"mesh: just provision {index}   ({first}gives it a mesh identity, kd240-<node id>)")
+    return lines
+
+
 if __name__ == "__main__":
     # `python3 tests/hil/boards.py`: build the one mwctl and print its path
-    # (the justfile's recipes that call mwctl themselves).
-    print(build_mwctl().exe)
+    # (the justfile's recipes that call mwctl themselves). `steps`: the
+    # three steps, for `just` with no argument.
+    if sys.argv[1:] == ["steps"]:
+        print("\n".join(steps()))
+    else:
+        print(build_mwctl().exe)
