@@ -54,12 +54,15 @@ def _mwctl(config) -> B.Mwctl:
 
 
 def discover(config) -> list[B.Board]:
-    return B.discover(
+    found = B.discover(
         config._mw_mwctl,
         kinds=tuple(k for k in B.KINDS if not config.getoption(f"--mw-no-{k}")),
         scout_seconds=config.getoption("--mw-scout-seconds"),
         mdns=not config.getoption("--mw-no-mdns"),
     )
+    # A debug probe is a way to flash a board (`just provision flash`), not a
+    # board to check: it is one only when a board answers on its serial port.
+    return [b for b in found if not (b.kind and b.kind.probe and b.info is None)]
 
 
 def pytest_configure(config):

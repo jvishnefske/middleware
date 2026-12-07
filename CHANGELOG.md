@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### `just provision flash`: a first firmware through whatever USB shows
+
+- `just provision flash [index] [--chip <chip>] [--build] [--all] [--dry-run]` looks at USB for every device it knows a ROM or debug-probe path for and flashes the ones that do not already answer on this ABI: a Pico or Pico 2 in BOOTSEL (picotool), an ESP through its ROM (espflash, esptool), an STM32 in its ROM's DFU (`0483:df11`, dfu-util, internal flash only), a micro:bit v2 through its DAPLink, the MIMXRT1050-EVKB through its on-board J-Link (bootloader and slot A over SWD), and an ST-Link, J-Link or Raspberry Pi Debug Probe wired to a chip that `--chip` names (`nrf52833`, `stm32g0b1`). Nothing of ours has to be on the board first, and `mwctl fw update` is never used. `--dry-run` prints, under each device, the path it would take or why it has none (`tests/hil/flash.py`, design.md JC15).
+- The index is the one `just discover` prints: the STM32 ROM's DFU device and the debug probes are now USB rows there (state `DFU` or `probe`). Discovery never drives a probe's debug port. Plain `just provision` installs through the ROM's DFU on its own and skips a probe whose target is not named, instead of failing on it; `pytest tests/hil` does not take such a probe for a board.
+- `just provision udev` adds the rule for `0483:df11`; `just provision build rt1050 image` builds the bootloader, the firmware and the SWD flasher. `_install-nrf52` takes another probe's VID:PID, and `_install-stm32-dfu` a serial when two boards are in DFU.
+- Not run on hardware: no board was attached when this was written. The EVKB path and the `--chip` probe paths are new; the BOOTSEL, ESP ROM, DFU and micro:bit paths run the recipes `just provision` already used.
+
 ### A browser can reach a remote node, through an endpoint that cannot change what it runs
 
 - `wsgw/` is a new top-level crate, `mw-wsgw`: a WebSocket endpoint a page connects to, which authenticates it by an OIDC bearer, maps it onto operator rights, and carries requests to a remote `mw-posix-node` over the mTLS mesh as a zenoh **client** holding its own `tool-<name>` identity. It is a transport and an authorisation boundary; it is not a second authority. `docs/wsgw.md` says what it is and what a deployment must add; design.md's `WG...` requirements are the twelve properties and their tests; aluda's `docs/fleet-rung.md` sections 10.1-10.3 record the three shapes that were rejected and why.

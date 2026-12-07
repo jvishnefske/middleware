@@ -95,7 +95,8 @@ def report(boards: list[B.Board], kinds, seconds: int, details: dict[int, list[s
             lines.append(f"  {numbered[i]}")
             lines += [f"         {d}" for d in details.get(id(b), [])]
     if any(B.kind_of(b) in kinds for b in boards):
-        lines.append("by index: just provision <index>, just provision erase <index>, just push lan <file> <index>")
+        lines.append("by index: just provision <index>, just provision flash <index>, "
+                     "just provision erase <index>, just push lan <file> <index>")
     return lines
 
 
