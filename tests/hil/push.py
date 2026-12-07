@@ -1,12 +1,17 @@
 """Send a payload or a firmware image to one board.
 
     just push lan <file> [index]      # a board `just discover` lists, directly
+    just push lan hello [index]       # the built-in test payload, no file needed
     just push remote <file> <node>    # node <node> through the mesh router, over mTLS
 
 A `.wasm` file is a payload: `mwctl upload <file> --start`. A firmware image
 (`.uf2`, `.bin`, `.slot`) goes into the inactive A/B slot: `mwctl fw update`.
 Both are signed with MW_HIL_PKCS11 (a token key label) or MW_HIL_KEY (a key
 file); over Zenoh a board accepts nothing unsigned.
+
+`hello` in place of a file is the payload the hardware tests start
+(boards.hil_payload): it logs one line and stops, which is enough to see a
+board take, start and report a payload before there is one of your own.
 
 `lan`: the index is the one `just discover` prints. With none and exactly one
 board, that board; with several, they are listed and nothing is sent.
@@ -23,11 +28,13 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 
 import boards as B
 import remote
 
-USAGE = "usage: just push lan <file> [index] | just push remote <file> <node>"
+USAGE = "usage: just push lan <file>|hello [index] | just push remote <file>|hello <node>"
+HELLO = "hello"
 FIRMWARE_SUFFIXES = (".uf2", ".bin", ".slot")
 NO_KEY = "set MW_HIL_PKCS11 (a token key label) or MW_HIL_KEY (a key file)"
 # A firmware update erases, writes, reboots and confirms: its ceiling, not a
@@ -112,6 +119,11 @@ def main(argv: list[str]) -> int:
         return 2
     where, path = argv[0], argv[1]
     try:
+        if path == HELLO and not os.path.exists(path):
+            # Left in the temporary directory: one small file, the same bytes each time.
+            path = os.path.join(tempfile.gettempdir(), "mw-hello.wasm")
+            with open(path, "wb") as f:
+                f.write(B.hil_payload("hello from just push"))
         file_kind(path)
         if not os.path.isfile(path):
             raise PushError(f"{path}: no such file")
@@ -129,7 +141,10 @@ def main(argv: list[str]) -> int:
             board = pick(B.discover(mw, problems=problems), argv[2] if len(argv) > 2 else None)
             print(f"pushing to {board.id} ({board.address or board.serial})")
             cmd = lan_command(mw.exe, board, path, sign)
-        return run(cmd)
+        code = run(cmd)
+        if code == 0:
+            print("next: just discover   (the board's payload status and firmware, as it reports them now)")
+        return code
     except (PushError, remote.RemoteError, ValueError) as e:
         print(f"push: {e}", file=sys.stderr)
         return 1

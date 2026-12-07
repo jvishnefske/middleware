@@ -379,6 +379,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if not chosen:
         print("nothing to provision")
+        for i, b in enumerate(boards, 1):
+            for line in B.next_step(b, i):
+                print(f"  board {i}: {line}")
         return 0
     failed = 0
     built: set[str] = set()
@@ -394,6 +397,9 @@ def main(argv: list[str] | None = None) -> int:
             if B.needs_firmware(b):
                 print("  still not answering on this ABI after install")
                 failed += 1
+            else:
+                for line in B.next_step(b, boards.index(b) + 1):
+                    print(f"  {line}")
         except B.NotInstalled as e:
             print(f"skipped: {e}")
         except B.InstallError as e:

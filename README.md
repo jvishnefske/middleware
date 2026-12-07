@@ -489,8 +489,33 @@ the VMs are rebuilt on an isolated bridge.
 
 ## Commands (`just`)
 
-The root `justfile` has six commands. `just` with no argument lists them, and
-each prints its usage for an argument it does not know.
+The root `justfile` has seven commands. `just` with no argument lists them, and
+each prints its usage for an argument it does not know. Three of them are the
+steps a board goes through, and `just` prints those first:
+
+```
+just discover                    # 1. what is plugged in or on the LAN, and what each board needs next
+just provision [index]           # 2. firmware where it is missing or old (flash <index> for a first one)
+just push lan <file>|hello [index]   # 3. a payload (.wasm; hello is a built-in one) or a firmware image
+```
+
+Each ends by printing the next command for each board, with its index filled
+in, so the usual way through is to run what the last one printed. A KD240
+whose SD card holds a released image, with its console's USB cable plugged in:
+
+```
+$ just discover usb
+USB: 1 board(s)
+    1  usb   /dev/ttyUSB1   linux-aarch64  26.11.21 ABI v10 payload empty
+         board: ZynqMP KD240 revA/B/1
+         next: just push lan hello 1   (no payload yet; hello is the built-in test payload, or name a .wasm file; unclaimed: an unsigned payload is accepted over this cable)
+         mesh: just provision 1   (after: just remote router <tls/host:port>; gives it a mesh identity, kd240-<node id>)
+```
+
+`next:` is a board in its ROM bootloader (`just provision flash <i>`), silent
+or on another ABI (`just provision <i>`), or current with no payload (`just
+push lan hello <i>`); `ready:` is a board with a payload, and `mesh:` is a
+Linux board's identity, a separate step that needs a router.
 
 | command | what it does |
 |---|---|
@@ -499,6 +524,7 @@ each prints its usage for an argument it does not know.
 | `just remote [auth <issuer-url>] [admin <url>] [router <tls/host:port>] [tls <dir>] [clear]` | Stores the remote servers in `~/.config/mwctl/remote.env`. No argument prints what is in effect and where each value came from. |
 | `just auth [login [--short]\|status\|token\|logout]` | `mwctl auth ...` against `MW_AUTH_ISSUER`. The default is `login`, which asks for an offline session: a sign-in that outlives the browser session that approved it (30 days where the realm sets that cap). `--short` asks for the browser-length one instead; see below. |
 | `just push lan <file> [index]` and `just push remote <file> <node>` | Sends a file to a board. A `.wasm` file is a payload (`mwctl upload --start`); a `.uf2`, `.bin` or `.slot` file is a firmware image (`mwctl fw update`). Both are signed with `MW_HIL_PKCS11` or, when that is unset, `MW_HIL_KEY`. `remote` reaches node `<node>` through `MW_ZENOH_ROUTER` over mutual TLS. |
+| `just key [--help]` | Keys in an HSM or PKCS#11 token through `tools/mw-key`. |
 | `just demo [all\|up\|provision\|verify\|down\|updates]` | The end-to-end demo (`docs/demo.md`); no argument runs all of it. `updates` is the updates channel demo (`scripts/updates-demo.sh`). |
 
 The per-chip install steps are private recipes (`_install-<chip>`) that

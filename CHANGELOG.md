@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### The bench commands say what comes next
+
+- `just` with no argument prints three steps before the recipe list: `just discover`, `just provision [index]`, `just push lan <file>|hello [index]`.
+- `just discover` prints, under each board, the command that is its next step with the index filled in: `just provision flash <i>` for a board in its ROM bootloader, `just provision <i>` for one that is silent or on another ABI, `just push lan hello <i>` for a current board with no payload, and `ready:` once it has one. A board that runs payloads is asked `trust info`, so the line says whether an unsigned payload is accepted or which key variable to set. A Linux board on USB gets a second line, `mesh:`, for its mesh identity. This replaces the footer that listed every command that takes an index.
+- `just provision` prints the same lines after an install and when nothing needs one; `just push` ends with `next: just discover`.
+- `just push lan hello [index]` sends the built-in test payload (the one the hardware tests start), so the third step needs no build.
+- Run on a KD240 over its console's USB cable: discover, push `hello`, discover again.
+
 ### `just provision flash`: a first firmware through whatever USB shows
 
 - `just provision flash [index] [--chip <chip>] [--build] [--all] [--dry-run]` looks at USB for every device it knows a ROM or debug-probe path for and flashes the ones that do not already answer on this ABI: a Pico or Pico 2 in BOOTSEL (picotool), an ESP through its ROM (espflash, esptool), an STM32 in its ROM's DFU (`0483:df11`, dfu-util, internal flash only), a micro:bit v2 through its DAPLink, the MIMXRT1050-EVKB through its on-board J-Link (bootloader and slot A over SWD), and an ST-Link, J-Link or Raspberry Pi Debug Probe wired to a chip that `--chip` names (`nrf52833`, `stm32g0b1`). Nothing of ours has to be on the board first, and `mwctl fw update` is never used. `--dry-run` prints, under each device, the path it would take or why it has none (`tests/hil/flash.py`, design.md JC15).

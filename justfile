@@ -1,7 +1,10 @@
 set positional-arguments
 
 # Seven commands; `just --list` shows them. Each takes its first argument as a
-# subcommand and prints its usage for one it does not know.
+# subcommand and prints its usage for one it does not know. Three of them are
+# the steps a board goes through, and `just` alone prints those first:
+# discover, provision, push. Each ends by printing the next command for each
+# board (tests/hil/boards.py next_step), index filled in.
 #
 #   just discover [lan|usb] [seconds]     the boards, numbered (USB, LAN, or both)
 #   just provision [index]                install the current firmware where needed
@@ -21,6 +24,7 @@ set positional-arguments
 #                                           DFU) or a debug probe (SWD)
 #   just remote [auth <issuer-url>] [admin <url>] [router <tls/host:port>] [tls <dir>] [clear]
 #   just push lan <file> [index]          a payload or firmware to a discovered board
+#     just push lan hello [index]           the built-in test payload, no file needed
 #   just push remote <file> <node>        the same through the mesh router, over mTLS
 #   just auth [login [--short]|status|token|logout]    the operator's sign-in
 #   just demo [all|up|provision|verify|down|updates]
@@ -44,15 +48,18 @@ set positional-arguments
 # One mwctl serves every recipe (tests/hil/boards.py, MWCTL_FEATURES); MWCTL
 # names a binary to use instead of building it.
 
+# The three steps (tests/hil/boards.py STEPS), then every recipe.
 [private]
 default:
+    @python3 tests/hil/boards.py steps
+    @echo
     @just --list
 
 # USB: sysfs, then each board's sys/info. LAN: Zenoh scouting (`mwctl scout`,
 # UDP 224.0.0.224:7446) and DNS-SD (_mw-node._tcp) for `seconds` [1], and the
 # boards MW_HIL_LAN names. What a scan cannot see is listed in
 # tests/hil/discover.py.
-[doc("List the boards, numbered: just discover [lan|usb] [seconds]. No argument = USB and LAN; the index is the one provision and push take")]
+[doc("List the boards, numbered, each with its next step: just discover [lan|usb] [seconds]. No argument = USB and LAN; the index is the one provision and push take")]
 [no-exit-message]
 discover *args:
     @python3 tests/hil/discover.py "$@"
@@ -96,7 +103,7 @@ remote *args:
 # file is a firmware image (mwctl fw update). `lan`: a board `just discover`
 # lists, by its index (none needed when there is one board). `remote`: node
 # <node> through MW_ZENOH_ROUTER with the certificate in MW_ZENOH_TLS_DIR.
-[doc("Send a payload (.wasm) or a firmware image to a board, signed with MW_HIL_PKCS11 or MW_HIL_KEY: just push lan <file> [index] | just push remote <file> <node> (through MW_ZENOH_ROUTER, mTLS)")]
+[doc("Send a payload (.wasm) or a firmware image to a board, signed with MW_HIL_PKCS11 or MW_HIL_KEY: just push lan <file>|hello [index] (hello = the built-in test payload) | just push remote <file> <node> (through MW_ZENOH_ROUTER, mTLS)")]
 [no-exit-message]
 push *args:
     @python3 tests/hil/push.py "$@"

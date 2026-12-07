@@ -221,7 +221,7 @@ def test_the_listing_prints_the_index_select_takes():
     assert any(ln.startswith("LAN: 1 board(s)") for ln in lines)
     only_lan = D.report(BOARDS, ("lan",), 1)
     assert not any(ln.startswith("USB") for ln in only_lan)
-    assert [ln.split()[0] for ln in only_lan if ln.startswith(" ")] == ["3"]
+    assert [ln.split()[0] for ln in only_lan if ln.split()[0].isdigit()] == ["3"]
     assert D.report([], ("usb",), 1)[0] == "USB: 0 board(s)"
 
 
@@ -260,3 +260,90 @@ def test_kd240_details_are_part_of_the_listing():
     assert D.kd240_details(Mw(), kd) == ["board: kd240", "os info: not an A/B root (sys/os is not served)"]
     lines = D.report([kd], B.KINDS, 1, details={id(kd): D.kd240_details(Mw(), kd)})
     assert any(ln.strip() == "board: kd240" for ln in lines)
+
+
+# ---- the next step, under each board
+
+def _usb(info=None, kind=None, address="/dev/ttyACM0", **kw):
+    return B.Board("usb", address, kind, info=info, **kw)
+
+
+CURRENT = {"chip": "rp2350", "ABI": "v10", "payload status": "empty"}
+
+
+def test_next_step_follows_the_boards_state():
+    bootsel = B.USB_KINDS[(0x2E8A, 0x000F)]
+    kd = next(k for _v, _p, k in B.USB_KINDS_MATCHED if k.family == "kd240-console")
+    step = lambda b, **kw: B.next_step(b, 2, signing=False, router=False, **kw)
+    # In a ROM bootloader, silent, or on another ABI: an install, by index.
+    (line,) = step(_usb(kind=bootsel, address="", usb_path="1-2"))
+    assert line.startswith("next: just provision flash 2 ") and "BOOTSEL" in line
+    (line,) = step(_usb(kind=B.JLINK, address="", serial="123"))
+    assert line.startswith("next: just provision flash 2 --chip <chip>")
+    assert step(_usb())[0].startswith("next: just provision 2 ")
+    assert step(_usb(kind=kd, address="/dev/ttyUSB1"))[0].startswith("next: just discover again")
+    assert step(_usb({**CURRENT, "ABI": "v9 (this mwctl expects v10)"}))[0].startswith("next: just provision 2 ")
+    # Current and empty: the built-in payload, and what the board will accept.
+    (line,) = step(_usb(CURRENT), trust="unclaimed")
+    assert line.startswith("next: just push lan hello 2 ") and "unsigned payload is accepted" in line
+    (line,) = step(_usb(CURRENT), trust="claimed")
+    assert "it pinned a key: set MW_HIL_KEY or MW_HIL_PKCS11 first" in line
+    (line,) = B.next_step(_usb(CURRENT), 2, trust="claimed", signing=True, router=False)
+    assert "signed with the key that is set" in line
+    (line,) = step(B.Board("zenoh", "tcp/10.0.0.5:7447", node=N1, info=CURRENT), trust="unclaimed")
+    assert "over Zenoh only signed uploads are taken" in line
+    # A payload is there: nothing is owed, and the replace command is named.
+    (line,) = step(_usb({**CURRENT, "payload status": "running"}), trust="unclaimed")
+    assert line.startswith("ready: payload running. To replace it: just push lan <file.wasm> 2 ")
+    # A chip with no payload runtime is done once its firmware is current.
+    (line,) = step(_usb({**CURRENT, "chip": "rp2040"}))
+    assert line.startswith("next: nothing") and "push" not in line
+
+
+def test_a_linux_board_on_usb_is_also_told_its_mesh_step():
+    linux = {**CURRENT, "chip": "linux-aarch64"}
+    push, mesh = B.next_step(_usb(linux), 1, trust="unclaimed", signing=False, router=False)
+    assert push.startswith("next: just push lan hello 1 ")
+    assert mesh.startswith("mesh: just provision 1 ") and "after: just remote router <tls/host:port>" in mesh
+    _push, mesh = B.next_step(_usb(linux), 1, signing=False, router=True)
+    assert "just remote" not in mesh
+    # Over the LAN an identity is not given by default (provision.enroll), so no mesh line.
+    assert len(B.next_step(B.Board("zenoh", "tcp/10.0.0.5:7447", node=N1, info=linux), 1,
+                           signing=False, router=False)) == 1
+
+
+def test_trust_info_is_read_as_claimed_or_unclaimed():
+    assert B.parse_trust("trust:            unclaimed (any upload is accepted; the first claim pins a key)\n") == "unclaimed"
+    assert B.parse_trust("trust:            claimed\nkey: ab12\n") == "claimed"
+    assert B.parse_trust("mwctl: sys/trust/info: NotFound\n") is None
+
+
+def test_the_listing_puts_each_boards_next_step_under_it(monkeypatch):
+    monkeypatch.delenv("MW_HIL_KEY", raising=False)
+    monkeypatch.delenv("MW_HIL_PKCS11", raising=False)
+    board = _usb(CURRENT)
+    lines = D.report([board], ("usb",), 1, trust={id(board): "unclaimed"})
+    assert lines[1].split()[0] == "1" and lines[2].strip().startswith("next: just push lan hello 1 ")
+    assert "unclaimed" in lines[2]
+    assert D.report([], ("usb",), 1)[1].startswith("next: plug a board in")
+
+
+def test_only_a_current_payload_board_is_asked_for_its_trust():
+    asked = []
+
+    class Mw:
+        def run(self, board, *args, **kw):
+            asked.append(args)
+            return Result(0, out="trust:            unclaimed (any upload is accepted)\n")
+
+    assert D.trust_of(Mw(), _usb(CURRENT)) == "unclaimed" and asked == [("trust", "info")]
+    asked.clear()
+    for quiet in (_usb(), _usb({**CURRENT, "ABI": "v9 (this mwctl expects v10)"}), _usb({**CURRENT, "chip": "esp8266"})):
+        assert D.trust_of(Mw(), quiet) is None
+    assert asked == []
+
+
+def test_the_three_steps_name_the_three_commands():
+    lines = B.steps()
+    assert [ln.split()[0] for ln in lines[1:]] == ["1.", "2.", "3."]
+    assert [ln.split()[1:3] for ln in lines[1:]] == [["just", "discover"], ["just", "provision"], ["just", "push"]]
