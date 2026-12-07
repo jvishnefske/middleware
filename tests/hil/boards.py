@@ -20,6 +20,15 @@ Supported boards and how each is recognised:
   1fc9:0094     middleware imxrt-base     MIMXRT1050-EVKB USB   mwctl fw update (A/B)
   0403:6011     "KD Carrier Card", if 01  Kria KD240 console    (linux-aarch64: deployed by
                                           (ttyPS1, FT4232H ch B)  `just provision os`, not installed)
+  0d28:0204     DAPLink (micro:bit v2)    micro:bit v2          probe-rs over SWD
+  0483:df11     STM32 ROM DFU             BTT EBB42 (BOOT held) dfu-util, internal flash only
+  0483:3748...  ST-Link                   whatever it is wired  probe-rs over SWD; the target is
+  1366:xxxx     J-Link (not 0105)         to: the USB id does   named with `just provision flash
+  2e8a:000c     Raspberry Pi Debug Probe  not say               <index> --chip <chip>`
+
+  The last five rows are bootstrap paths: a ROM bootloader or a debug probe,
+  which need nothing of ours on the board. `just provision flash` (flash.py)
+  uses only such paths, for every row (`bootstrap_command`).
 
   0403:6011 is also the Colorlight 5A-75B's FT4232H MiniModule (product
   "FT4232H MiniModule"): only the KD240 carrier's interface 01 matches, by
@@ -34,8 +43,9 @@ Supported boards and how each is recognised:
     zenoh-listen:<endpoint>@<node16>  an RT1050 that connects to us
 
 Never probed: FT2232/FT4232 other than the KD240 console (JTAG adapters such
-as the Colorlight's MiniModule), other CMSIS-DAP probes such as the micro:bit,
-and anything not in the table.
+as the Colorlight's MiniModule), CMSIS-DAP probes other than the two in the
+table (they share no USB id), and anything not in the table. Discovery never
+drives a probe's debug port: a target is touched over SWD only by an install.
 
 Every command that takes a board by number (`just discover`, `just provision
 [index]`, `just provision erase <index>`, `just push lan <file> [index]`)
@@ -88,6 +98,9 @@ class UsbKind:
     family: str  # what the USB id tells us
     chips: frozenset[str]  # chips sys/info may report for it
     bootsel: bool = False  # in the ROM bootloader, no tty to talk to
+    # A debug probe (SWD/JTAG). Its target is whatever it is wired to, so
+    # `chips` is what this repo can write through a probe, not what is there.
+    probe: bool = False
     # Optional matchers, for a VID:PID shared with a device we must not
     # probe: the USB product string, and the interface number (the tty's).
     product: str | None = None
@@ -108,7 +121,24 @@ USB_KINDS: dict[tuple[int, int], UsbKind] = {
     # micro:bit v2: the DAPLink's CMSIS-DAP probe and VCOM. The VCOM is the
     # nRF52833's UART (P0.06 TX, P1.08 RX); native USB is not wired on v2.
     (0x0D28, 0x0204): UsbKind("microbit-daplink", frozenset({"nrf52833"})),
+    # Every STM32's ROM DFU has this id; the one STM32 board here is the BTT
+    # EBB42 (hold BOOT, press RESET). No tty: listed like a BOOTSEL device.
+    (0x0483, 0xDF11): UsbKind("stm32-dfu", frozenset({"stm32g0b1"}), bootsel=True),
+    # The Raspberry Pi Debug Probe (CMSIS-DAP).
+    (0x2E8A, 0x000C): UsbKind("debug-probe", frozenset({"nrf52833", "stm32g0b1"}), probe=True),
+    # ST-Link V2, V2-1 and V3 (the ids probe-rs knows).
+    **{
+        (0x0483, pid): UsbKind("stlink", frozenset({"nrf52833", "stm32g0b1"}), probe=True)
+        for pid in (0x3748, 0x374A, 0x374B, 0x374D, 0x374E, 0x374F, 0x3752, 0x3753, 0x3754)
+    },
 }
+
+# SEGGER's vendor id is J-Links only. 1366:0105 stays the EVKB's on-board one
+# (above); any other is a probe wired to a target the USB id does not name.
+JLINK = UsbKind("jlink", frozenset({"nrf52833", "stm32g0b1"}), probe=True)
+
+# Chips a debug probe can be told to write (`just provision flash --chip`).
+PROBE_CHIPS = JLINK.chips
 
 # The LAN scan window in seconds (Zenoh scouting and DNS-SD listen together).
 SCAN_SECONDS = 1
@@ -163,7 +193,10 @@ def usb_kind(vid: int, pid: int, product: str = "", interface: int | None = None
             return kind
     if any((v, p) == (vid, pid) for v, p, _ in USB_KINDS_MATCHED):
         return None  # a shared id whose matcher did not match: not ours
-    return USB_KINDS.get((vid, pid))
+    kind = USB_KINDS.get((vid, pid))
+    if kind is None and vid == 0x1366:
+        return JLINK
+    return kind
 
 
 @dataclasses.dataclass
@@ -271,14 +304,22 @@ def usb_devices(sys_root: Path = Path("/sys")) -> list[dict]:
 def usb_candidates(ttys: list[dict], devices: list[dict]) -> list[Board]:
     """The USB ports and BOOTSEL devices worth asking (see the table above)."""
     boards = []
+    with_tty: set[str] = set()
     for t in ttys:
         kind = usb_kind(t["vid"], t["pid"], t.get("product", ""), t.get("interface"))
         if kind is None or kind.bootsel:
             continue
+        if kind.probe and t["usb"] in with_tty:
+            continue  # a probe with two serial ports is still one probe
+        with_tty.add(t["usb"])
         boards.append(Board("usb", t["path"], kind, serial=t["serial"], usb_path=t["usb"]))
     for d in devices:
         kind = usb_kind(d["vid"], d["pid"], d.get("product", ""))
-        if kind is not None and kind.bootsel:
+        if kind is None:
+            continue
+        # A ROM bootloader has no tty; a probe is listed here when it has no
+        # serial port of its own (with one, it is in the ttys above).
+        if kind.bootsel or (kind.probe and d["usb"] not in with_tty):
             boards.append(Board("usb", "", kind, serial=d["serial"], usb_path=d["usb"]))
     return boards
 
@@ -529,7 +570,8 @@ class InstallError(Exception):
 
 class NotInstalled(Exception):
     """A board this tool finds but does not install: a Linux host, deployed
-    with `just provision os` (design.md, Linux A/B root)."""
+    with `just provision os` (design.md, Linux A/B root), or a debug probe
+    whose target has to be named (`just provision flash <index> --chip`)."""
 
 
 def esp_chip_of(port: str) -> str | None:
@@ -546,6 +588,8 @@ def chip_to_install(board: Board) -> str | None:
     """Which firmware the board needs: from sys/info, its USB id, or the ESP ROM."""
     if board.chip:
         return board.chip
+    if board.kind and board.kind.probe:
+        return None  # wired to something the USB id does not name
     if board.kind and (board.kind.bootsel or len(board.kind.chips) == 1):
         return next(iter(board.kind.chips))
     if board.transport == "usb" and board.kind and board.kind.family in ("uart-bridge", "esp-usb-jtag"):
@@ -572,10 +616,94 @@ def install_command(board: Board, chip: str) -> list[str] | None:
         # The probe's serial (the board's identity) selects the micro:bit.
         return ["just", "_install-nrf52", ser]
     if chip == "stm32g0b1":
-        # The EBB42 is installed over an SWD probe or its ROM's USB DFU
-        # (BOOT held at reset); neither is named by the board's own USB id.
+        # The EBB42 is installed through its ROM's USB DFU (BOOT held at
+        # reset) or an SWD probe; its own USB id (stm32-base) names neither.
+        if board.kind and board.kind.family == "stm32-dfu":
+            return ["just", "_install-stm32-dfu", ser]
         return None
     return None
+
+
+def probe_selector(board: Board) -> str | None:
+    """probe-rs's `VID:PID[:SERIAL]` for the USB device the board is (sysfs)."""
+    if not board.usb_path:
+        return None
+    d = Path(board.usb_path)
+    vid, pid = _read(d / "idVendor"), _read(d / "idProduct")
+    if not vid or not pid:
+        return None
+    return f"{vid}:{pid}" + (f":{board.serial}" if board.serial else "")
+
+
+def opensda_serials(devices: list[dict]) -> list[str]:
+    """The serials of the attached EVKB on-board J-Links (1366:0105)."""
+    return [d["serial"] for d in devices if (d["vid"], d["pid"]) == (0x1366, 0x0105)]
+
+
+def bootstrap_chip(board: Board, asked: str | None = None, rom=esp_chip_of) -> str | None:
+    """The chip `just provision flash` writes: the one asked for, else what
+    the board said, else what its USB id or (an ESP) its ROM says. None for
+    a probe whose target was not named, and for a silent rp-base (a Pico or
+    a Pico 2: BOOTSEL tells them apart)."""
+    kind = board.kind
+    if asked:
+        return asked
+    if board.chip:
+        return board.chip
+    if kind is None or kind.probe:
+        return None
+    if kind.family == "rt1050-opensda":
+        return "rt1050"
+    if kind.bootsel or len(kind.chips) == 1:
+        return next(iter(kind.chips))
+    if kind.family in ("uart-bridge", "esp-usb-jtag") and board.address:
+        return rom(board.address)
+    return None
+
+
+def bootstrap_command(board: Board, chip: str, devices: list[dict] | None = None) -> tuple[str, list[str]]:
+    """How `chip` gets its first firmware through this USB device with
+    nothing of ours on it -- a ROM bootloader or a debug probe, never
+    `mwctl fw update` -- as (what the path is, the private recipe to run).
+    Raises NotInstalled, saying why, when there is no such path here."""
+    kind, port, ser = board.kind, board.address, board.serial or ""
+    family = kind.family if kind else ""
+    if chip.startswith("linux-"):
+        raise NotInstalled(f"{chip}: a Linux board has no ROM path here; deploy with `just provision os`")
+    if kind is not None and not kind.probe and chip not in kind.chips:
+        raise NotInstalled(f"{chip}: not a chip a {family} device can be ({', '.join(sorted(kind.chips))})")
+    if kind is not None and kind.probe or family == "microbit-daplink":
+        probe = probe_selector(board)
+        if chip not in PROBE_CHIPS:
+            raise NotInstalled(f"{chip}: not written through a debug probe here ({', '.join(sorted(PROBE_CHIPS))})")
+        if probe is None:
+            raise NotInstalled("the probe's USB id could not be read from sysfs")
+        if chip == "nrf52833":
+            return "SWD (probe-rs)", ["just", "_install-nrf52", ser, ":".join(probe.split(":")[:2])]
+        return "SWD (probe-rs)", ["just", "_install-stm32", probe]
+    if chip in ("esp32", "esp32s3", "esp32c3") and port:
+        return "ESP ROM (espflash)", ["just", "_install-esp", chip, port]
+    if chip == "esp8266" and port:
+        return "ESP ROM (esptool)", ["just", "_install-esp8266", port]
+    if chip == "rp2040":
+        return "BOOTSEL (picotool)", ["just", "_install-rp2040", ser]
+    if chip == "rp2350":
+        # Port "-": never the A/B update, always the factory image.
+        return "BOOTSEL (picotool, factory image)", ["just", "_install-rp2350", "-", ser]
+    if chip == "stm32g0b1" and family == "stm32-dfu":
+        return "ROM DFU (dfu-util)", ["just", "_install-stm32-dfu", ser]
+    if chip in ("rt1050", "imxrt1052"):
+        # The EVKB's flash is written over SWD by its on-board J-Link; its
+        # own USB port (imxrt-base) is the same board's other cable.
+        probes = [ser] if family == "rt1050-opensda" else opensda_serials(devices or [])
+        if len(probes) == 1:
+            return "SWD (on-board J-Link, bootloader + slot A)", ["just", "_flash-rt1050", probes[0]]
+        raise NotInstalled(
+            f"{chip}: written through the EVKB's on-board J-Link (1366:0105), and "
+            + ("none is attached" if not probes else f"{len(probes)} are attached: flash that one by its index"))
+    if chip == "stm32g0b1":
+        raise NotInstalled("stm32g0b1: hold BOOT and press RESET for the ROM's DFU (0483:df11), or flash its SWD probe with --chip stm32g0b1")
+    raise NotInstalled(f"{chip}: no ROM or probe path from this USB device")
 
 
 def reattach(b: Board, mw: Mwctl, seconds: float = 45) -> None:
@@ -600,6 +728,10 @@ def reattach(b: Board, mw: Mwctl, seconds: float = 45) -> None:
 def install(b: Board, mw: Mwctl, build: bool) -> str:
     """Builds (optionally) and installs the current firmware; returns the chip."""
     chip = chip_to_install(b)
+    if chip is None and b.kind and b.kind.probe:
+        raise NotInstalled(
+            "a debug probe: name its target with `just provision flash <index> --chip <chip>` "
+            f"({', '.join(sorted(PROBE_CHIPS))})")
     if chip is None:
         raise InstallError(f"cannot tell which firmware {b.address or b.usb_path} needs: {b.error}")
     if chip.startswith("linux-"):
@@ -692,7 +824,7 @@ def discover(
 
     def ask(found: list[Board]) -> None:
         for b in found:
-            if not (b.kind and b.kind.bootsel):
+            if b.address or b.transport != "usb":  # a tty, or a LAN board
                 try:
                     b.info = mw.info(b)
                 except Exception as e:  # noqa: BLE001 - reported per board
@@ -715,12 +847,23 @@ class SelectError(Exception):
     """No board, or more than one, for an index or a name."""
 
 
+def waiting_as(b: Board) -> str:
+    """What a device that is not asked for sys/info is: in a ROM bootloader
+    ("BOOTSEL", "DFU"), or a debug probe with no serial port ("probe")."""
+    if b.kind is None or b.info is not None:
+        return ""
+    if b.kind.bootsel:
+        return "DFU" if b.kind.family == "stm32-dfu" else "BOOTSEL"
+    return "probe" if b.kind.probe and not b.address else ""
+
+
 def row(b: Board) -> str:
     """One board on one line: transport, where, chip, and what it said."""
     i = b.info or {}
-    where = b.address or f"BOOTSEL {b.serial or b.usb_path}"
+    waiting = waiting_as(b)
+    where = b.address or f"{waiting} {b.serial or b.usb_path}"
     if b.info is None:
-        state = "BOOTSEL" if b.kind and b.kind.bootsel else f"silent ({(b.error or '')[:60]})"
+        state = waiting or f"silent ({(b.error or '')[:60]})"
     else:
         state = f"{i.get('firmware')} ABI {i.get('ABI')} payload {i.get('payload status')}"
     return f"  {b.transport:<5} {where:<22} {b.chip or (b.kind.family if b.kind else '?'):<14} {state}"

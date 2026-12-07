@@ -15,6 +15,10 @@ set positional-arguments
 #     just provision x86 <target> [--reboot]   the x86_64 node onto a USB stick
 #     just provision stm32 <probe>          a BTT EBB42 over an SWD probe (VID:PID[:SERIAL])
 #     just provision stm32-dfu              a BTT EBB42 through its ROM's USB DFU
+#     just provision flash [index] [--chip <chip>] [--build] [--all] [--dry-run]
+#                                           first firmware through whatever USB shows:
+#                                           a ROM bootloader (BOOTSEL, ESP ROM, STM32
+#                                           DFU) or a debug probe (SWD)
 #   just remote [auth <issuer-url>] [admin <url>] [router <tls/host:port>] [tls <dir>] [clear]
 #   just push lan <file> [index]          a payload or firmware to a discovered board
 #   just push remote <file> <node>        the same through the mesh router, over mTLS
@@ -59,7 +63,7 @@ discover *args:
 # NF1-NF4). Claimed boards sign with MW_HIL_PKCS11 or MW_HIL_KEY.
 # Arguments that start with -- go to tests/hil/provision.py (--build, --all,
 # --no-lan, --no-mdns, --env-only, --enroll-lan, --mwctl, --scout-seconds).
-[doc("Install the current firmware on every board that needs it, or on board [index]. Subcommands: udev | wasm [--no-xtensa] | build <chip> [variant] | erase <index> | os <image> <cert> <version> | check [pytest args] | image | x86 <target> [--reboot] | stm32 <probe> | stm32-dfu")]
+[doc("Install the current firmware on every board that needs it, or on board [index]. Subcommands: flash [index] [--chip <chip>] [--build] [--all] [--dry-run] | udev | wasm [--no-xtensa] | build <chip> [variant] | erase <index> | os <image> <cert> <version> | check [pytest args] | image | x86 <target> [--reboot] | stm32 <probe> | stm32-dfu")]
 [no-exit-message]
 provision *args:
     #!/usr/bin/env bash
@@ -67,6 +71,7 @@ provision *args:
     sub="${1:-}"
     case "$sub" in
       ""|-*) exec python3 tests/hil/provision.py "$@" ;;
+      flash) shift; exec python3 tests/hil/flash.py "$@" ;;
       udev) shift; [[ $# -eq 0 ]] && exec just _udev ;;
       wasm) shift; exec scripts/check-wasm-backends.sh "$@" ;;
       build) shift; [[ $# -le 3 ]] && exec just _build "$@" ;;
@@ -79,7 +84,7 @@ provision *args:
       stm32-dfu) shift; [[ $# -eq 0 ]] && exec just _install-stm32-dfu ;;
       *) [[ "$sub" =~ ^[0-9]+$ ]] && exec python3 tests/hil/provision.py "$@" ;;
     esac
-    echo "usage: just provision [index] | udev | wasm [--no-xtensa] | build <chip> [variant] | erase <index> | os <image> <cert> <version> | check [pytest args] | image | x86 <target> [--reboot] | stm32 <probe> | stm32-dfu" >&2
+    echo "usage: just provision [index] | flash [index] [--chip <chip>] [--build] [--all] [--dry-run] | udev | wasm [--no-xtensa] | build <chip> [variant] | erase <index> | os <image> <cert> <version> | check [pytest args] | image | x86 <target> [--reboot] | stm32 <probe> | stm32-dfu" >&2
     exit 2
 
 [doc("Store the remote servers (~/.config/mwctl/remote.env, 0600): just remote [auth <issuer-url>] [admin <url>] [router <tls/host:port>] [tls <dir>] [clear]. No argument prints what is in effect and from where; the environment wins over the file")]
@@ -157,14 +162,16 @@ _remote-env *names:
     @python3 tests/hil/remote.py --export "$@"
 
 # udev rule for the RP boards (BOOTSEL 2e8a:0003 RP2040, 2e8a:000f RP2350,
-# and rp-base 2e8a:0009), the ESP USB-JTAG and the KD240 console: group
-# plugdev, read-write, so picotool and espflash work without sudo.
+# and rp-base 2e8a:0009), the ESP USB-JTAG, the STM32 ROM's DFU and the KD240
+# console: group plugdev, read-write, so picotool, espflash and dfu-util
+# work without sudo. The debug probes have probe-rs's own rules.
 _udev:
     printf '%s\n' \
       'SUBSYSTEM=="usb", ATTR{idVendor}=="2e8a", ATTR{idProduct}=="0003", MODE="0660", GROUP="plugdev", TAG+="uaccess"' \
       'SUBSYSTEM=="usb", ATTR{idVendor}=="2e8a", ATTR{idProduct}=="000f", MODE="0660", GROUP="plugdev", TAG+="uaccess"' \
       'SUBSYSTEM=="usb", ATTR{idVendor}=="2e8a", ATTR{idProduct}=="0009", MODE="0660", GROUP="plugdev", TAG+="uaccess"' \
       'SUBSYSTEM=="usb", ATTR{idVendor}=="303a", ATTR{idProduct}=="1001", MODE="0660", GROUP="plugdev", TAG+="uaccess"' \
+      'SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="df11", MODE="0660", GROUP="plugdev", TAG+="uaccess"' \
       'SUBSYSTEM=="usb", ATTR{idVendor}=="0403", ATTR{idProduct}=="6011", ATTR{product}=="KD Carrier Card", MODE="0660", GROUP="plugdev", TAG+="uaccess"' \
       | sudo tee /etc/udev/rules.d/60-middleware-boards.rules
     sudo udevadm control --reload-rules
@@ -182,7 +189,8 @@ _build chip="" variant="" target="":
       esp32 esp32s3 esp32c3   MCU, firmware/build.sh
       esp8266                 MCU, firmware-esp8266/build.sh
       rp2040 rp2350           MCU, firmware-rp/build.sh
-      rt1050 imxrt1052        MCU, firmware-imxrt/build.sh app
+      rt1050 imxrt1052        MCU, firmware-imxrt/build.sh app; variant image = the
+                              bootloader, the app and the SWD flasher (provision flash)
       nrf52833                MCU, firmware-nrf52 (cargo)
       stm32g0b1               MCU, firmware-stm32 (cargo; BTT EBB42 CAN)
       pi64                    Raspberry Pi, 64-bit (aarch64): mw-posix-node
@@ -209,7 +217,13 @@ _build chip="" variant="" target="":
       esp32|esp32s3|esp32c3) firmware/build.sh {{chip}} ;;
       esp8266) firmware-esp8266/build.sh ;;
       rp2040|rp2350) firmware-rp/build.sh {{chip}} ;;
-      rt1050|imxrt1052) firmware-imxrt/build.sh app ;;
+      rt1050|imxrt1052)
+        case "{{variant}}" in
+          "") firmware-imxrt/build.sh app ;;
+          image) firmware-imxrt/build.sh image; (cd firmware-imxrt/flasher && cargo build --release) ;;
+          *) echo "provision build: {{chip}} variant must be image or empty, not {{variant}}" >&2; exit 2 ;;
+        esac
+        ;;
       nrf52833) (cd firmware-nrf52 && cargo build --release) ;;
       stm32g0b1) (cd firmware-stm32 && cargo build --release) ;;
       pi64)
@@ -317,12 +331,37 @@ _install-rt1050 port slot="":
     slot="${slot:-${MW_HIL_RT_SLOT:-$(ls -t firmware-imxrt/target/thumbv7em-none-eabihf/release/imxrt-base-*.slot | head -1)}}"
     "$mwctl" --port "$port" --timeout "${MW_USB_TIMEOUT_MS:-300}" fw update "$slot" "${sign[@]}"
 
-# A micro:bit v2 (nRF52833) over its SWD probe.
-_install-nrf52 probe_serial:
+# The RT1050-EVKB from nothing, over SWD through its on-board J-Link
+# (serial): the bootloader at 0x0 and the firmware in slot A, each read
+# back (firmware-imxrt/tools/flash.py). Nothing else is erased: the update
+# record, the pinned key and the payload stay as they are.
+_flash-rt1050 serial:
     #!/usr/bin/env bash
     set -euo pipefail
-    probe_serial="$1"
-    if [[ ! "$probe_serial" =~ ^[0-9A-Za-z]{1,64}$ ]]; then echo "!!! probe serial $probe_serial: expected 1-64 letters or digits" >&2; exit 1; fi
+    serial="$1"
+    if [[ ! "$serial" =~ ^[0-9A-Za-z]{1,64}$ ]]; then echo "!!! probe serial $serial: expected 1-64 letters or digits" >&2; exit 1; fi
+    out=firmware-imxrt/target/thumbv7em-none-eabihf/release
+    boot=$out/imxrt-boot.bin
+    slot="${MW_HIL_RT_SLOT:-$(ls -t $out/imxrt-base-*.slot 2>/dev/null | head -1)}"
+    flasher=firmware-imxrt/flasher/target/thumbv7em-none-eabihf/release/imxrt-flasher
+    for f in "$boot" "$slot" "$flasher"; do
+      if [[ -z "$f" || ! -f "$f" ]]; then echo "!!! ${f:-the slot image} not built: run just provision build rt1050 image" >&2; exit 1; fi
+    done
+    # probe-rs cannot reset this board through its J-Link; SEGGER's GDB
+    # server can, so it is used when it is installed.
+    if [[ -z "${IMXRT_GDB:-}" ]] && command -v JLinkGDBServerCLExe >/dev/null; then export IMXRT_GDB=jlink; fi
+    export IMXRT_PROBE="1366:0105:$serial" IMXRT_JLINK_SN="$serial"
+    export IMXRT_VCOM="${IMXRT_VCOM:-/dev/serial/by-id/usb-SEGGER_J-Link_${serial}-if00}"
+    python3 -I firmware-imxrt/tools/flash.py --flasher "$flasher" "0x0:$boot" "0x400000:$slot"
+
+# An nRF52833 over SWD: the micro:bit v2's own DAPLink (the default id), or
+# another probe wired to one (id = its VID:PID).
+_install-nrf52 probe_serial id="0d28:0204":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    probe_serial="$1"; id="$2"
+    if [[ ! "$id" =~ ^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$ ]]; then echo "!!! probe id $id: expected VID:PID" >&2; exit 1; fi
+    if [[ "$id" == 0d28:0204 || -n "$probe_serial" ]] && [[ ! "$probe_serial" =~ ^[0-9A-Za-z]{1,64}$ ]]; then echo "!!! probe serial $probe_serial: expected 1-64 letters or digits" >&2; exit 1; fi
     elf=firmware-nrf52/target/thumbv7em-none-eabihf/release/firmware-nrf52
     if [[ ! -f "$elf" ]]; then echo "!!! $elf not built: run just provision build nrf52833" >&2; exit 1; fi
     # Only flash and RAM may be written. A section at 0x1000_0000 or above is
@@ -331,7 +370,7 @@ _install-nrf52 probe_serial:
     if readelf -SW "$elf" | grep -E '^ *\[' | awk "$chk"; then
       echo "!!! $elf has a section at 0x10000000 or above (UICR/FICR): refusing to flash" >&2; exit 1
     fi
-    probe="0d28:0204:$probe_serial"
+    probe="$id${probe_serial:+:$probe_serial}"
     probe-rs download --probe "$probe" --chip nRF52833_xxAA --binary-format elf "$elf"
     probe-rs reset --probe "$probe" --chip nRF52833_xxAA
 
@@ -368,10 +407,14 @@ _install-stm32 probe:
     probe-rs reset --probe "$probe" --chip STM32G0B1CBTx
 
 # The BTT EBB42 through the ROM's USB DFU (hold BOOT, press RESET):
-# just provision stm32-dfu.
-_install-stm32-dfu:
+# just provision stm32-dfu. With more than one in DFU, `serial` picks it.
+_install-stm32-dfu serial="":
     #!/usr/bin/env bash
     set -euo pipefail
+    serial="$1"
+    if [[ -n "$serial" && ! "$serial" =~ ^[0-9A-Za-z]{1,64}$ ]]; then echo "!!! serial $serial: expected 1-64 letters or digits" >&2; exit 1; fi
+    if ! command -v dfu-util >/dev/null; then echo "!!! dfu-util is not installed (apt install dfu-util, or nix shell nixpkgs#dfu-util)" >&2; exit 1; fi
+    ser=(); [[ -n "$serial" ]] && ser=(-S "$serial")
     elf=firmware-stm32/target/thumbv6m-none-eabi/release/stm32-base
     if [[ ! -f "$elf" ]]; then echo "!!! $elf not built: run just provision build stm32g0b1" >&2; exit 1; fi
     objcopy="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-objcopy"
@@ -379,5 +422,5 @@ _install-stm32-dfu:
     "$objcopy" -O binary "$elf" "$bin"
     # Alternate setting 0 is the internal flash. The option bytes are a
     # separate alternate setting and are never written (design.md NF5).
-    dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave -D "$bin"
+    dfu-util -d 0483:df11 "${ser[@]}" -a 0 -s 0x08000000:leave -D "$bin"
 

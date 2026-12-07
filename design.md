@@ -7228,6 +7228,7 @@ and `cargo test -p mw`. A requirement left open says what is outstanding.
   | `check [pytest args]` | `pytest tests/hil` with the arguments passed through |
   | `image` | the Raspberry Pi SD image; prints its path |
   | `x86 <target> [--reboot]` | the generic x86_64 system onto a machine's USB stick |
+  | `flash [index] [--chip <chip>] [--build] [--all] [--dry-run]` | a first firmware through a ROM bootloader or a debug probe (JC15) |
 
   Any other first argument prints the usage and exits 2. The per-chip
   install steps are the private recipes `_install-<chip>`;
@@ -7422,6 +7423,36 @@ and `cargo test -p mw`. A requirement left open says what is outstanding.
   Outstanding: the check is a VM test and has not been recorded as run
   since the change, and no check evaluates a system that sets neither
   option to see the assertion.
+- [ ] JC15 `just provision flash` gives a board its first firmware through
+  whatever USB shows of it, with nothing of ours on the board: no
+  bootloader, no running firmware, and never `mwctl fw update`. It reads
+  USB only (`boards.discover` with `usb`), so its index is the one
+  `just discover` prints, and under each device it prints the path it
+  would take or why there is none (`tests/hil/flash.py`, `plan`):
+
+  | USB device | path (`boards.bootstrap_command`) |
+  |---|---|
+  | Pico, Pico 2 in BOOTSEL (`2e8a:0003`, `2e8a:000f`); rp-base (`2e8a:0009`) | picotool; the Pico 2 gets the factory image |
+  | ESP USB-JTAG, UART bridges | the ESP ROM (espflash, esptool); a silent one is asked which chip it is |
+  | STM32 ROM DFU (`0483:df11`) | dfu-util, alternate setting 0 only (NF5); the BTT EBB42 |
+  | micro:bit v2 DAPLink (`0d28:0204`) | probe-rs over SWD |
+  | the EVKB's J-Link (`1366:0105`) | SWD: the bootloader at 0x0 and slot A, read back (`_flash-rt1050`); nothing else is erased |
+  | ST-Link, any other J-Link, Raspberry Pi Debug Probe | probe-rs over SWD to the chip `--chip` names (`nrf52833`, `stm32g0b1`) |
+
+  The ROM's DFU device and the probes are USB rows of `just discover`
+  too (after the ttys, as BOOTSEL devices are; a probe with a serial port
+  is listed at that port). A probe's debug port is driven only by a
+  flash, never by discovery. With no index, every device with a path that
+  does not already answer on this ABI is flashed; a probe whose target is
+  not named is listed and left alone, and so is a Linux board; an index
+  flashes that device whatever it runs, and is refused when it has no
+  path. `--chip` needs an index and cannot name a chip the device's USB id
+  rules out. `--dry-run` flashes nothing. Plain `just provision` skips an
+  unnamed probe and installs through the ROM's DFU.
+  *(tests/hil `test_flash`: all ten tests)* Outstanding: no path was run
+  on a board for this change (none was attached); the EVKB path over SWD
+  and the probe paths to a chip named by `--chip` are new and unproven,
+  the others run recipes that were already used.
 
 ### DMA routes (ABI 4)
 
