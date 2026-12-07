@@ -8,6 +8,7 @@
 - `just discover` prints, under each board, the command that is its next step with the index filled in: `just provision flash <i>` for a board in its ROM bootloader, `just provision <i>` for one that is silent or on another ABI, `just push lan hello <i>` for a current board with no payload, and `ready:` once it has one. A board that runs payloads is asked `trust info`, so the line says whether an unsigned payload is accepted or which key variable to set. A Linux board on USB gets a second line, `mesh:`, for its mesh identity. This replaces the footer that listed every command that takes an index.
 - `just provision` prints the same lines after an install and when nothing needs one; `just push` ends with `next: just discover`.
 - `just push lan hello [index]` sends the built-in test payload (the one the hardware tests start), so the third step needs no build.
+- A KD240 console that does not answer is checked for U-Boot's prompt: a byte that arrives during U-Boot's countdown stops autoboot, a probe's request included, and the board then looks dead. `just discover` says so and names `just provision boot <index>`, which types `boot` at that prompt and nowhere else.
 - Run on a KD240 over its console's USB cable: discover, push `hello`, discover again.
 
 ### `just provision flash`: a first firmware through whatever USB shows

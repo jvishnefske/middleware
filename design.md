@@ -7229,6 +7229,7 @@ and `cargo test -p mw`. A requirement left open says what is outstanding.
   | `image` | the Raspberry Pi SD image; prints its path |
   | `x86 <target> [--reboot]` | the generic x86_64 system onto a machine's USB stick |
   | `flash [index] [--chip <chip>] [--build] [--all] [--dry-run]` | a first firmware through a ROM bootloader or a debug probe (JC15) |
+  | `boot [index]` | type `boot` at a KD240 console stopped at its U-Boot prompt (JC16) |
 
   Any other first argument prints the usage and exits 2. The per-chip
   install steps are the private recipes `_install-<chip>`;
@@ -7470,8 +7471,17 @@ and `cargo test -p mw`. A requirement left open says what is outstanding.
   provision` prints the same lines after an install and when nothing
   needs one, and `just push` ends with `next: just discover`. `hello` in
   place of a file is the built-in test payload (`boards.hil_payload`), so
-  the third step needs no build.
+  the third step needs no build. A KD240 console that does not answer is
+  sent one carriage return, and when U-Boot's prompt comes back the line
+  is `just provision boot <i>`, which types `boot` there and nothing
+  anywhere else: any byte that reaches the console during U-Boot's
+  countdown stops autoboot, a probe's request included, and the board
+  then stays silent until someone resumes it (`boards.at_uboot_prompt`,
+  `uboot_boot`, `boot_main`).
   *(tests: `test_discover.py` `test_next_step_follows_the_boards_state`,
+  `test_a_silent_kd240_at_the_uboot_prompt_is_told_to_boot`,
+  `test_the_prompt_is_recognised_and_boot_is_typed_only_at_it`,
+  `test_provision_boot_resumes_only_a_silent_kd240_console`,
   `test_a_linux_board_on_usb_is_also_told_its_mesh_step`,
   `test_the_listing_puts_each_boards_next_step_under_it`,
   `test_only_a_current_payload_board_is_asked_for_its_trust`,

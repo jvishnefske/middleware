@@ -912,6 +912,98 @@ def needs_firmware(b: Board) -> bool:
     return b.info is None or "expects" in b.info.get("ABI", "")
 
 
+# ---------------------------------------------------------------- U-Boot
+#
+# A KD240's console is also its bootloader's. U-Boot counts down before it
+# boots and any byte that arrives in that window stops it at its prompt, a
+# probe's request among them: the board then sits there, silent to mwctl,
+# until someone types `boot`. Seen 2026-12-07 on a board its watchdog had
+# reset while `just discover` was asking it for sys/info.
+
+UBOOT_PROMPT = b"ZynqMP>"
+CONSOLE_BAUD = 115200
+
+
+def console_exchange(port: str, send: bytes, seconds: float) -> bytes:
+    """Writes `send` to the console at `port` (raw, 115200) and returns what
+    comes back within `seconds`. O_NOCTTY: the console must not become this
+    process's controlling terminal."""
+    import select
+    import termios
+
+    fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        attrs = termios.tcgetattr(fd)
+        attrs[0] = attrs[1] = attrs[3] = 0
+        attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
+        attrs[4] = attrs[5] = termios.B115200
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+        termios.tcflush(fd, termios.TCIFLUSH)
+        if send:
+            os.write(fd, send)
+        got = b""
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0:
+            if select.select([fd], [], [], min(left, 0.2))[0]:
+                got += os.read(fd, 4096)
+        return got
+    finally:
+        os.close(fd)
+
+
+def at_uboot_prompt(port: str, exchange=console_exchange) -> bool:
+    """Whether the console at `port` answers a carriage return with U-Boot's
+    prompt. Only asked of a console that did not answer sys/info, so the
+    byte it sends cannot stop a boot that the probe has not already stopped;
+    the NULs end any frame a running node was reading, which drops the rest."""
+    try:
+        return UBOOT_PROMPT in exchange(port, b"\x00\r\x00", 1.0)
+    except OSError:
+        return False
+
+
+def uboot_boot(port: str, exchange=console_exchange) -> bool:
+    """Types `boot` at the U-Boot prompt on `port` (after Ctrl-C, which
+    clears a half-typed line). True when U-Boot answered, False when the
+    console is not at the prompt, in which case nothing is typed."""
+    if not at_uboot_prompt(port, exchange):
+        return False
+    return bool(exchange(port, b"\x03boot\r", 3.0))
+
+
+def is_kd240_console(b: Board) -> bool:
+    return b.kind is not None and b.kind.family == "kd240-console"
+
+
+def boot_main(argv: list[str]) -> int:
+    """`just provision boot [index]`: resume a KD240 stopped at U-Boot."""
+    try:
+        boards = discover(build_mwctl(), kinds=("usb",))
+        consoles = [b for b in boards if is_kd240_console(b) and b.address]
+        if argv:
+            board = select(boards, argv[0])
+        elif len(consoles) == 1:
+            board = consoles[0]
+        else:
+            raise SelectError(f"{len(consoles)} KD240 consoles on USB; say which: just provision boot <index>")
+    except (SelectError, ValueError) as e:
+        print(f"provision boot: {e}", file=sys.stderr)
+        return 1
+    if not (is_kd240_console(board) and board.address):
+        print(f"provision boot: {board.id} is not a KD240 console", file=sys.stderr)
+        return 1
+    if board.info is not None:
+        print(f"{board.address} answers sys/info: it has booted, nothing to do")
+        return 0
+    if not uboot_boot(board.address):
+        print(f"provision boot: {board.address} is not at a U-Boot prompt (no '{UBOOT_PROMPT.decode()}'); "
+              "if the board is booting, wait a minute and run: just discover", file=sys.stderr)
+        return 1
+    print(f"typed boot at {board.address}; Linux and the node take about a minute\n"
+          "next: just discover   (MW_HIL_KD240_WAIT_S=90 just discover waits for it)")
+    return 0
+
+
 # The three steps, in the order a new board meets them. `just` with no
 # argument prints them (the justfile's default recipe calls `steps`), and
 # `next_step` names the one a board is at.
@@ -939,14 +1031,15 @@ def parse_trust(text: str) -> str | None:
 
 
 def next_step(b: Board, index: int, trust: str | None = None, signing: bool | None = None,
-              router: bool | None = None) -> list[str]:
+              router: bool | None = None, uboot: bool = False) -> list[str]:
     """What to run next for board `index`, from what it said: one line
     (`next:`, or `ready:` once a payload is installed), and a second for a
     Linux board on USB (`mesh:`, its mesh identity is a separate step).
 
     `trust` is parse_trust's answer when the board was asked. `signing` and
     `router` say whether a signing key and MW_ZENOH_ROUTER are set; None
-    reads the environment and what `just remote` stored."""
+    reads the environment and what `just remote` stored. `uboot`: a silent
+    KD240 console was found at its U-Boot prompt (at_uboot_prompt)."""
     if signing is None:
         signing = bool(signing_args())
     waiting = waiting_as(b)
@@ -955,7 +1048,10 @@ def next_step(b: Board, index: int, trust: str | None = None, signing: bool | No
     if waiting:
         return [f"next: just provision flash {index}   (in its ROM bootloader, {waiting}: no firmware of ours yet)"]
     if b.info is None:
-        if b.kind is not None and b.kind.family == "kd240-console":
+        if uboot:
+            return [f"next: just provision boot {index}   (stopped at its U-Boot prompt: a byte that arrives "
+                    f"during the boot countdown stops it, and a probe's request is such a byte)"]
+        if is_kd240_console(b):
             return [f"next: just discover again   (nothing answers on the console; a board that is booting "
                     f"takes about a minute, and MW_HIL_KD240_WAIT_S=90 waits for it)"]
         return [f"next: just provision {index}   (silent: no firmware of ours answers)"]
@@ -997,5 +1093,7 @@ if __name__ == "__main__":
     # three steps, for `just` with no argument.
     if sys.argv[1:] == ["steps"]:
         print("\n".join(steps()))
+    elif sys.argv[1:2] == ["boot"] and len(sys.argv) <= 3:
+        sys.exit(boot_main(sys.argv[2:]))
     else:
         print(build_mwctl().exe)

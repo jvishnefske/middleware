@@ -8,7 +8,9 @@
 Under each board is its next step, a command to run as printed
 (boards.next_step): a first firmware for a board in its ROM bootloader, an
 install for one that is silent or on another ABI, a payload for one that is
-current. A board that runs payloads is asked `trust info` for that line.
+current. A board that runs payloads is asked `trust info` for that line,
+and a KD240 console that says nothing is checked for a U-Boot prompt
+(`just provision boot <index>` resumes it).
 
 The number in front of a board is its index: `just provision <index>`,
 `just provision erase <index>` and `just push lan <file> <index>` take it.
@@ -96,7 +98,7 @@ def trust_of(mw, b: B.Board) -> str | None:
 
 
 def report(boards: list[B.Board], kinds, seconds: int, details: dict[int, list[str]] | None = None,
-           trust: dict[int, str | None] | None = None) -> list[str]:
+           trust: dict[int, str | None] | None = None, uboot: frozenset[int] = frozenset()) -> list[str]:
     """The listing: one section per kind, each board under its shared index
     and above the command that is its next step (boards.next_step)."""
     details = details or {}
@@ -111,7 +113,7 @@ def report(boards: list[B.Board], kinds, seconds: int, details: dict[int, list[s
         for i, b in mine:
             lines.append(f"  {numbered[i]}")
             lines += [f"         {d}" for d in details.get(id(b), [])]
-            lines += [f"         {d}" for d in B.next_step(b, i, trust.get(id(b)))]
+            lines += [f"         {d}" for d in B.next_step(b, i, trust.get(id(b)), uboot=id(b) in uboot)]
     if not any(B.kind_of(b) in kinds for b in boards):
         lines.append("next: plug a board in (a Linux board: its console's USB cable), then: just discover")
     return lines
@@ -137,7 +139,10 @@ def main(argv: list[str]) -> int:
     details = {id(b): kd240_details(mw, b) for b in boards
                if B.kind_of(b) in kinds and b.info is not None and is_kd240(b)}
     trust = {id(b): trust_of(mw, b) for b in boards if B.kind_of(b) in kinds}
-    print("\n".join(report(boards, kinds, seconds, details, trust)))
+    # A KD240 console that said nothing may be stopped at U-Boot (boards.py).
+    uboot = frozenset(id(b) for b in boards if B.kind_of(b) in kinds and b.info is None
+                      and B.is_kd240_console(b) and b.address and B.at_uboot_prompt(b.address))
+    print("\n".join(report(boards, kinds, seconds, details, trust, uboot)))
     return 1 if problems else 0
 
 

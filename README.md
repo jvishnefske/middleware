@@ -517,6 +517,11 @@ or on another ABI (`just provision <i>`), or current with no payload (`just
 push lan hello <i>`); `ready:` is a board with a payload, and `mesh:` is a
 Linux board's identity, a separate step that needs a router.
 
+A KD240's console is also U-Boot's, and a byte that arrives during U-Boot's
+countdown stops the boot at its prompt; a probe's request is such a byte. A
+console that does not answer is checked for that prompt, and the line is then
+`next: just provision boot <i>`, which types `boot` there.
+
 | command | what it does |
 |---|---|
 | `just discover [lan\|usb] [seconds]` | Lists the boards, numbered: USB boards (sysfs, then each board's `sys/info`), and LAN nodes found by Zenoh scouting, DNS-SD (`_mw-node._tcp`) and `MW_HIL_LAN`. No argument scans both. `seconds` is the LAN scan window, a whole number, 1 by default; it may be given alone (`just discover 4`). |
