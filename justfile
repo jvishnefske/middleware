@@ -8,6 +8,7 @@ set positional-arguments
 #
 #   just discover [lan|usb] [seconds]     the boards, numbered (USB, LAN, or both)
 #   just provision [index]                install the current firmware where needed
+#     just provision boot [index]           type `boot` at a KD240 stopped at U-Boot
 #     just provision udev                   udev rules for the boards (sudo)
 #     just provision wasm [--no-xtensa]     check the wasm-host backends build
 #     just provision build <chip> [variant] build one chip's base firmware
@@ -70,7 +71,7 @@ discover *args:
 # NF1-NF4). Claimed boards sign with MW_HIL_PKCS11 or MW_HIL_KEY.
 # Arguments that start with -- go to tests/hil/provision.py (--build, --all,
 # --no-lan, --no-mdns, --env-only, --enroll-lan, --mwctl, --scout-seconds).
-[doc("Install the current firmware on every board that needs it, or on board [index]. Subcommands: flash [index] [--chip <chip>] [--build] [--all] [--dry-run] | udev | wasm [--no-xtensa] | build <chip> [variant] | erase <index> | os <image> <cert> <version> | check [pytest args] | image | x86 <target> [--reboot] | stm32 <probe> | stm32-dfu")]
+[doc("Install the current firmware on every board that needs it, or on board [index]. Subcommands: flash [index] [--chip <chip>] [--build] [--all] [--dry-run] | boot [index] | udev | wasm [--no-xtensa] | build <chip> [variant] | erase <index> | os <image> <cert> <version> | check [pytest args] | image | x86 <target> [--reboot] | stm32 <probe> | stm32-dfu")]
 [no-exit-message]
 provision *args:
     #!/usr/bin/env bash
@@ -79,6 +80,7 @@ provision *args:
     case "$sub" in
       ""|-*) exec python3 tests/hil/provision.py "$@" ;;
       flash) shift; exec python3 tests/hil/flash.py "$@" ;;
+      boot) shift; [[ $# -le 1 ]] && exec python3 tests/hil/boards.py boot "$@" ;;
       udev) shift; [[ $# -eq 0 ]] && exec just _udev ;;
       wasm) shift; exec scripts/check-wasm-backends.sh "$@" ;;
       build) shift; [[ $# -le 3 ]] && exec just _build "$@" ;;
@@ -91,7 +93,7 @@ provision *args:
       stm32-dfu) shift; [[ $# -eq 0 ]] && exec just _install-stm32-dfu ;;
       *) [[ "$sub" =~ ^[0-9]+$ ]] && exec python3 tests/hil/provision.py "$@" ;;
     esac
-    echo "usage: just provision [index] | flash [index] [--chip <chip>] [--build] [--all] [--dry-run] | udev | wasm [--no-xtensa] | build <chip> [variant] | erase <index> | os <image> <cert> <version> | check [pytest args] | image | x86 <target> [--reboot] | stm32 <probe> | stm32-dfu" >&2
+    echo "usage: just provision [index] | flash [index] [--chip <chip>] [--build] [--all] [--dry-run] | boot [index] | udev | wasm [--no-xtensa] | build <chip> [variant] | erase <index> | os <image> <cert> <version> | check [pytest args] | image | x86 <target> [--reboot] | stm32 <probe> | stm32-dfu" >&2
     exit 2
 
 [doc("Store the remote servers (~/.config/mwctl/remote.env, 0600): just remote [auth <issuer-url>] [admin <url>] [router <tls/host:port>] [tls <dir>] [clear]. No argument prints what is in effect and from where; the environment wins over the file")]

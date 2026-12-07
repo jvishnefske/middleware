@@ -347,3 +347,55 @@ def test_the_three_steps_name_the_three_commands():
     lines = B.steps()
     assert [ln.split()[0] for ln in lines[1:]] == ["1.", "2.", "3."]
     assert [ln.split()[1:3] for ln in lines[1:]] == [["just", "discover"], ["just", "provision"], ["just", "push"]]
+
+
+# ---- a KD240 stopped at U-Boot
+
+KD_KIND = next(k for _v, _p, k in B.USB_KINDS_MATCHED if k.family == "kd240-console")
+
+
+def test_a_silent_kd240_at_the_uboot_prompt_is_told_to_boot():
+    kd = _usb(kind=KD_KIND, address="/dev/ttyUSB1")
+    (line,) = B.next_step(kd, 1, uboot=True)
+    assert line.startswith("next: just provision boot 1 ") and "U-Boot prompt" in line
+    lines = D.report([kd], ("usb",), 1, uboot=frozenset({id(kd)}))
+    assert lines[2].strip().startswith("next: just provision boot 1 ")
+    # Not at the prompt: it may only be booting.
+    assert B.next_step(kd, 1)[0].startswith("next: just discover again")
+
+
+def test_the_prompt_is_recognised_and_boot_is_typed_only_at_it():
+    sent = []
+
+    def at_prompt(port, send, seconds):
+        sent.append(send)
+        return b"\r\nZynqMP> " if b"boot" not in send else b"boot\r\nDevice 0: ..."
+
+    assert B.at_uboot_prompt("/dev/ttyUSB1", at_prompt)
+    assert B.uboot_boot("/dev/ttyUSB1", at_prompt) and sent[-1] == b"\x03boot\r"
+    sent.clear()
+    quiet = lambda port, send, seconds: sent.append(send) or b""
+    assert not B.at_uboot_prompt("/dev/ttyUSB1", quiet)
+    assert not B.uboot_boot("/dev/ttyUSB1", quiet)
+    assert not any(b"boot" in s for s in sent)  # nothing typed at a console that is not U-Boot
+
+    def gone(port, send, seconds):
+        raise OSError("no such device")
+
+    assert not B.at_uboot_prompt("/dev/ttyUSB1", gone)
+
+
+def test_provision_boot_resumes_only_a_silent_kd240_console(monkeypatch, capsys):
+    kd = _usb(kind=KD_KIND, address="/dev/ttyUSB1")
+    other = _usb(CURRENT)
+    monkeypatch.setattr(B, "build_mwctl", lambda: None)
+    monkeypatch.setattr(B, "discover", lambda mw, kinds: [other, kd])
+    typed = []
+    monkeypatch.setattr(B, "uboot_boot", lambda port: typed.append(port) or True)
+    assert B.boot_main([]) == 0 and typed == ["/dev/ttyUSB1"]  # the only console needs no index
+    assert "next: just discover" in capsys.readouterr().out
+    assert B.boot_main(["1"]) == 1 and "not a KD240 console" in capsys.readouterr().err
+    monkeypatch.setattr(B, "uboot_boot", lambda port: False)
+    assert B.boot_main(["2"]) == 1 and "not at a U-Boot prompt" in capsys.readouterr().err
+    kd.info = {"chip": "linux-aarch64"}
+    assert B.boot_main(["2"]) == 0 and "nothing to do" in capsys.readouterr().out
