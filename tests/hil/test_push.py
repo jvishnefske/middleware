@@ -115,17 +115,24 @@ def test_usage_errors(capsys):
 
 
 def test_hello_is_the_built_in_payload_and_a_success_names_the_next_step(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(P.tempfile, "gettempdir", lambda: str(tmp_path))
     monkeypatch.setattr(P.B, "build_mwctl", lambda: B.Mwctl("mwctl"))
     monkeypatch.setattr(P.B, "discover", lambda mw, problems=None: [USB])
     monkeypatch.setattr(P.B, "signing_args", lambda: [])
     ran = []
-    monkeypatch.setattr(P, "run", lambda cmd: ran.append(cmd) or 0)
+
+    def fake_run(cmd):
+        # Read while mwctl would: the file is this run's own and gone afterwards.
+        wasm = P.os.path.dirname(cmd[-2])
+        ran.append((cmd, open(cmd[-2], "rb").read(), P.os.stat(wasm).st_mode & 0o777))
+        return 0
+
+    monkeypatch.setattr(P, "run", fake_run)
     monkeypatch.chdir(tmp_path)
     assert P.main(["lan", "hello"]) == 0
-    wasm = tmp_path / "mw-hello.wasm"
-    assert wasm.read_bytes() == B.hil_payload("hello from just push")
-    assert ran[0][-3:] == ["upload", str(wasm), "--start"]
+    cmd, sent, mode = ran[0]
+    assert cmd[-3] == "upload" and cmd[-1] == "--start" and cmd[-2].endswith("/hello.wasm")
+    assert sent == B.hil_payload("hello from just push") and mode == 0o700
+    assert not P.os.path.exists(cmd[-2])  # nothing left behind, and no fixed name to replace
     assert "next: just discover" in capsys.readouterr().out
     # A failed push names nothing as next.
     monkeypatch.setattr(P, "run", lambda cmd: 1)

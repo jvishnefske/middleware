@@ -118,12 +118,20 @@ def main(argv: list[str]) -> int:
         print(USAGE, file=sys.stderr)
         return 2
     where, path = argv[0], argv[1]
-    try:
-        if path == HELLO and not os.path.exists(path):
-            # Left in the temporary directory: one small file, the same bytes each time.
-            path = os.path.join(tempfile.gettempdir(), "mw-hello.wasm")
-            with open(path, "wb") as f:
+    if path == HELLO and not os.path.exists(path):
+        # A directory of this run's own (mode 0700, a fresh name), removed
+        # afterwards: a fixed name in a shared /tmp could be replaced by
+        # another user between the write and mwctl signing what it reads.
+        with tempfile.TemporaryDirectory(prefix="mw-hello-") as own:
+            path = os.path.join(own, "hello.wasm")
+            with open(path, "xb") as f:
                 f.write(B.hil_payload("hello from just push"))
+            return send(where, path, argv)
+    return send(where, path, argv)
+
+
+def send(where: str, path: str, argv: list[str]) -> int:
+    try:
         file_kind(path)
         if not os.path.isfile(path):
             raise PushError(f"{path}: no such file")
