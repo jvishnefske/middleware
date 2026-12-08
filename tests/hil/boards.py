@@ -468,13 +468,25 @@ class Mwctl:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
     def info(self, board: Board) -> dict[str, str]:
+        # A KD240's console is also its bootloader's, and a byte that lands
+        # in U-Boot's countdown stops the boot (the U-Boot section below).
+        # So nothing is written while the console is printing a boot.
+        kd240 = is_kd240_console(board) and bool(board.address)
+        if kd240:
+            console_settled(board.address, console_exchange)
         r = self.run(board, "info", timeout=30)
         # A Linux console answers only if a posix-node serves it, and a board
-        # that is still booting (or stuck in U-Boot) does not. With
-        # MW_HIL_KD240_WAIT_S the probe is retried until that deadline, so a
-        # slow Linux boot is waited for without lengthening any other probe.
-        if r.returncode != 0 and board.kind is not None and board.kind.family == "kd240-console":
+        # that is still booting (or stuck in U-Boot) does not. A board at the
+        # U-Boot prompt is booted (a probe stopped it, ours or another's) and
+        # waited for; with MW_HIL_KD240_WAIT_S any silent one is waited for
+        # until that deadline, without lengthening any other probe.
+        if r.returncode != 0 and kd240:
             deadline = time.monotonic() + kd240_wait_s()
+            if at_uboot_prompt(board.address, console_exchange):
+                uboot_boot(board.address, console_exchange)
+                print(f"{board.address}: the KD240 was stopped at its U-Boot prompt; typed boot, "
+                      f"waiting up to {KD240_BOOT_S} s for Linux", file=sys.stderr)
+                deadline = max(deadline, time.monotonic() + KD240_BOOT_S)
             while r.returncode != 0 and time.monotonic() < deadline:
                 time.sleep(1)
                 r = self.run(board, "info", timeout=30)
@@ -922,6 +934,15 @@ def needs_firmware(b: Board) -> bool:
 
 UBOOT_PROMPT = b"ZynqMP>"
 CONSOLE_BAUD = 115200
+# A cold boot's Linux answers about 45 s after U-Boot starts the kernel.
+KD240_BOOT_S = 90
+# What the boot firmware prints, first-stage loader to U-Boot: while any of
+# it is on the console, a write could land in the countdown.
+# Phrases, not words: a running payload's log may say "usb" too.
+BOOT_TEXT = (b"First Stage Boot Loader", b"PMU Firmware", b"NOTICE:  BL31", b"U-Boot 20", b"autoboot",
+             b"DRAM:  ", b"Scanning usb", b"starting USB", b"Hit any key", b"Found U-Boot script",
+             b"Retrieving file", b"Loading Ramdisk")
+KERNEL_STARTED = b"Starting kernel"
 
 
 def console_exchange(port: str, send: bytes, seconds: float) -> bytes:
@@ -949,6 +970,25 @@ def console_exchange(port: str, send: bytes, seconds: float) -> bytes:
         return got
     finally:
         os.close(fd)
+
+
+def console_settled(port: str, exchange=console_exchange, window: float = 1.5, limit: float = 60.0) -> bool:
+    """Listens, writing nothing, until the console at `port` is not printing a
+    boot: a window of `window` seconds with no boot text in it (silence, or a
+    running node's frames), or the boot reaching the kernel. U-Boot prints its
+    countdown every second, so a quiet window is not inside one. False after
+    `limit` seconds of boot text. A console that cannot be opened is settled:
+    the probe that follows reports it."""
+    heard = b""
+    for _ in range(max(1, math.ceil(limit / window))):
+        try:
+            got = exchange(port, b"", window)
+        except OSError:
+            return True
+        heard += got
+        if KERNEL_STARTED in heard or not any(t in got for t in BOOT_TEXT):
+            return True
+    return False
 
 
 def at_uboot_prompt(port: str, exchange=console_exchange) -> bool:

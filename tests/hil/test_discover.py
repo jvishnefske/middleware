@@ -172,6 +172,7 @@ def test_kd240_console_gets_one_short_probe_unless_a_wait_is_asked_for(monkeypat
     monkeypatch.setattr(B.time, "monotonic", lambda: clock["t"])
     monkeypatch.setattr(B.time, "sleep", lambda s: clock.__setitem__("t", clock["t"] + s))
     monkeypatch.delenv("MW_HIL_KD240_WAIT_S", raising=False)
+    monkeypatch.setattr(B, "console_exchange", lambda port, send, seconds: b"")  # quiet, not U-Boot
     kd = B.Board("usb", "/dev/ttyUSB1", B.USB_KINDS_MATCHED[0][2])
     with pytest.raises(RuntimeError, match="no response"):
         B.Mwctl("mwctl").info(kd)
@@ -399,3 +400,84 @@ def test_provision_boot_resumes_only_a_silent_kd240_console(monkeypatch, capsys)
     assert B.boot_main(["2"]) == 1 and "not at a U-Boot prompt" in capsys.readouterr().err
     kd.info = {"chip": "linux-aarch64"}
     assert B.boot_main(["2"]) == 0 and "nothing to do" in capsys.readouterr().out
+
+
+# ---- a KD240 that our own probe stopped at U-Boot is booted again
+
+COUNTDOWN = b"Hit any key to stop autoboot:  2 \x08\x08\x08 1 "
+NODE_FRAME = b"\x02\x03R\x07sys/loghello again\x00"
+
+
+class Console:
+    """A fake KD240 console: what each passive listen hears, in order, and
+    whether it sits at the U-Boot prompt. Records everything written."""
+
+    def __init__(self, windows=(), prompt=False):
+        self.windows = list(windows)
+        self.prompt = prompt
+        self.written: list[bytes] = []
+
+    def __call__(self, port, send, seconds):
+        if send:
+            self.written.append(send)
+            if b"boot" in send:
+                self.prompt = False
+                return b"boot\r\nDevice 0: ..."
+            return b"\r\nZynqMP> " if self.prompt else b""
+        return self.windows.pop(0) if self.windows else b""
+
+
+def test_a_console_is_settled_unless_it_is_printing_a_boot():
+    assert B.console_settled("/dev/ttyUSB1", Console())  # silent
+    assert B.console_settled("/dev/ttyUSB1", Console([NODE_FRAME]))  # a running node's publication
+    booting = Console([b"U-Boot 2025.01", COUNTDOWN, b"Starting kernel ...\r\n\r\n"])
+    assert B.console_settled("/dev/ttyUSB1", booting) and booting.windows == []
+    assert booting.written == []  # listening only: a byte now would stop the countdown
+    stuck = Console([COUNTDOWN] * 100)
+    assert not B.console_settled("/dev/ttyUSB1", stuck, window=1.5, limit=6)
+    assert len(stuck.windows) == 96 and stuck.written == []
+
+
+def _kd240(monkeypatch, answers, console):
+    calls = []
+    clock = {"t": 0.0}
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        ok = answers.pop(0) if answers else True
+        return Result(0, out="chip: linux-aarch64\n") if ok else Result(1, err="sys/info: no response")
+
+    monkeypatch.setattr(B.subprocess, "run", run)
+    monkeypatch.setattr(B.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(B.time, "sleep", lambda s: clock.__setitem__("t", clock["t"] + s))
+    monkeypatch.setattr(B, "console_exchange", console)
+    monkeypatch.delenv("MW_HIL_KD240_WAIT_S", raising=False)
+    return B.Board("usb", "/dev/ttyUSB1", KD_KIND), calls
+
+
+def test_a_kd240_stopped_at_uboot_is_booted_and_waited_for(monkeypatch, capsys):
+    console = Console(prompt=True)
+    kd, calls = _kd240(monkeypatch, [False, False, False, True], console)
+    assert B.Mwctl("mwctl").info(kd) == {"chip": "linux-aarch64"}
+    assert console.written.count(b"\x03boot\r") == 1
+    assert len(calls) == 4  # the probe, then one a second until Linux answers
+    err = capsys.readouterr().err
+    assert "/dev/ttyUSB1" in err and "U-Boot prompt" in err and "typed boot" in err
+
+
+def test_a_silent_kd240_not_at_uboot_gets_nothing_typed(monkeypatch):
+    console = Console()
+    kd, calls = _kd240(monkeypatch, [False], console)
+    with pytest.raises(RuntimeError, match="no response"):
+        B.Mwctl("mwctl").info(kd)
+    assert not any(b"boot" in w for w in console.written) and len(calls) == 1
+
+
+def test_a_kd240_that_is_booting_is_not_probed_until_its_kernel_starts(monkeypatch):
+    console = Console([b"Xilinx Zynq MP First Stage Boot Loader", COUNTDOWN, b"Starting kernel ...\r\n"])
+    kd, calls = _kd240(monkeypatch, [True], console)
+    order = []
+    monkeypatch.setattr(B.subprocess, "run",
+                        lambda cmd, **kw: order.append(len(console.windows)) or Result(0, out="chip: linux-aarch64\n"))
+    B.Mwctl("mwctl").info(kd)
+    assert order == [0]  # the probe went out after the whole countdown had been heard
