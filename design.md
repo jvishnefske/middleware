@@ -5964,6 +5964,69 @@ trusts a hardware key.
   only), `softhsm_deprecated_found_by_label` and the interop check that a
   token's P-256 key no longer signs while its old signatures verify.
 
+### Identity: one flow for every key (ID…)
+
+The mesh has exactly one way to get a credential, whatever holds it: a
+board, an operator's machine, a router, a browser page, a release signer.
+
+    authenticate -> keygen -> authorize -> sign -> install
+
+1. **Authenticate.** OAuth 2.0 against `MW_AUTH_ISSUER` (OpenID Connect,
+   Keycloak): the Device Authorization Grant (RFC 8628) on the command line
+   and in the page (`mwctl auth`, `web/src/trust/oidc.ts`). No other
+   sign-in exists; there is no default issuer (JC6).
+2. **Keygen, automatic.** The caller names a purpose, never an algorithm or
+   a backend. The key is made where it can never be read back, in the first
+   store present: a PKCS#11 token (HSM, TPM 2.0 through `tpm2-pkcs11`,
+   smart card) > the board's SecureChip > the browser's WebCrypto with
+   `extractable: false`. A software key exists only in tests. The algorithm
+   is `mw-key`'s suite for that purpose (TK10): CNSA 1.0 today (ECDSA and
+   ECDH P-384, SHA-384, AES-256); the suite is the one place that changes
+   for CNSA 2.0 (ML-DSA-87, ML-KEM-1024, LMS/XMSS for firmware).
+3. **Authorize.** The admin server (`MW_ADMIN_URL`, `POST /api/enroll`)
+   takes the bearer token and the CSR, and maps the token's role to a
+   certificate profile. The mapping is configuration, not code: for each
+   role, the profiles it may request; for each profile, its name rule, key
+   usage and EKU, lifetime and issuing CA. Anything not listed is refused.
+   Profiles: `node`, `tool`, `router` (today, `mwctl enroll`) and
+   `code-signing` (new: payloads and firmware images).
+4. **Sign.** The issuing CA certifies the CSR (`docs/pki-three-layer.md`).
+   Only CSRs travel; the CSR is the proof of possession.
+5. **Install.** The chain and the trust anchor are written beside the key
+   (`cert`, `ca`, `serial`), as `mwctl enroll` does now.
+
+A release is signed by a key enrolled with the `code-signing` profile, so
+"who may sign software" is a role at the issuer, not a file on a disk
+(`MW_HIL_KEY`) or a token label in an environment variable.
+
+**Exceptions (triaged, per the NSA advisory of 2026-12-01).** Each is
+listed with what holds it and what ends it; none is silent:
+
+- The issuing CA (`zenoh-ca`, TPM) and the leaves are EC P-256 today, and
+  `mw-pki` signs through `SecureChip`, which is P-256/SHA-256 only. Ends
+  when the issuing CA and leaves are reissued on P-384.
+- Boards whose secure element and whose payload signature format
+  (`mw-payload-v1`: P-256 or Ed25519) cannot do P-384 stay on the format
+  they have until a hardware refresh; their trust anchors are not
+  reissued on a deprecated algorithm.
+
+Requirements, in implementation order:
+
+- [x] ID1 `mw-key` has the CNSA 1.0 suite and refuses deprecated
+  algorithms (TK10).
+- [ ] ID2 `mwctl enroll` needs no key argument: it finds the store (ID
+  step 2), generates the key from the suite when the label is absent, and
+  reuses it when present.
+- [ ] ID3 The page's enrolment generates its key with WebCrypto
+  `extractable: false` from the same suite (P-384 where the node accepts
+  it; the P-256 payload key of a70194b is an exception above).
+- [ ] ID4 The admin server's role -> profile mapping is a configuration
+  file with a schema, tested for refusal of every unlisted combination.
+- [ ] ID5 A `code-signing` profile, and `just push`/`mwctl fw` sign with an
+  enrolled code-signing key instead of `MW_HIL_KEY`/`MW_HIL_PKCS11`.
+- [ ] ID6 The issuing CA and leaves reissued on P-384 (the first exception
+  closed); `mw-pki` signs P-384 through `mw-key`.
+
 ### No fuse or OTP writes (NF…)
 
 Nothing in this repository burns a microcontroller's one-time-programmable
