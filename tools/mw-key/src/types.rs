@@ -124,8 +124,8 @@ impl fmt::Display for KeyUsages {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyFormat {
     /// `"raw"`: the secret bytes, or an EC public point (uncompressed SEC1
-    /// for P-256 on export; compressed also accepted on import) or the 32
-    /// bytes of an Ed25519 public key.
+    /// on export; compressed also accepted on import) or the 32 bytes of
+    /// an Ed25519 public key.
     Raw,
     /// `"spki"`: DER `SubjectPublicKeyInfo` of a public key.
     Spki,
@@ -173,31 +173,77 @@ impl KeyType {
     }
 }
 
-/// An EC curve (`NamedCurve`). Only P-256.
+/// An EC curve (`NamedCurve`): P-384 (CNSA 1.0), or P-256 for keys made
+/// before the CNSA 1.0 floor (deprecated, see [`crate::suite::deprecated`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NamedCurve {
-    /// `"P-256"` (secp256r1, prime256v1).
+    /// `"P-256"` (secp256r1, prime256v1). Deprecated.
     P256,
+    /// `"P-384"` (secp384r1).
+    P384,
 }
 
 impl NamedCurve {
     /// The WebCrypto string.
     pub fn name(self) -> &'static str {
-        "P-256"
+        match self {
+            NamedCurve::P256 => "P-256",
+            NamedCurve::P384 => "P-384",
+        }
+    }
+
+    /// The digest ECDSA uses on this curve here (SHA-256 on P-256,
+    /// SHA-384 on P-384; other pairs are `NotSupportedError`).
+    pub fn hash(self) -> HashAlgorithm {
+        match self {
+            NamedCurve::P256 => HashAlgorithm::Sha256,
+            NamedCurve::P384 => HashAlgorithm::Sha384,
+        }
+    }
+
+    /// The length in bytes of a scalar, of an ECDH secret and of each
+    /// half of an ECDSA signature.
+    pub fn size(self) -> usize {
+        match self {
+            NamedCurve::P256 => 32,
+            NamedCurve::P384 => 48,
+        }
     }
 }
 
-/// A digest (`HashAlgorithmIdentifier`). Only SHA-256.
+/// A digest (`HashAlgorithmIdentifier`): SHA-384 (CNSA 1.0), or SHA-256 for
+/// keys made before the floor (deprecated).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HashAlgorithm {
-    /// `"SHA-256"`.
+    /// `"SHA-256"`. Deprecated.
     Sha256,
+    /// `"SHA-384"`.
+    Sha384,
 }
 
 impl HashAlgorithm {
     /// The WebCrypto string.
     pub fn name(self) -> &'static str {
-        "SHA-256"
+        match self {
+            HashAlgorithm::Sha256 => "SHA-256",
+            HashAlgorithm::Sha384 => "SHA-384",
+        }
+    }
+
+    /// The digest's length in bytes.
+    pub fn output_len(self) -> usize {
+        match self {
+            HashAlgorithm::Sha256 => 32,
+            HashAlgorithm::Sha384 => 48,
+        }
+    }
+
+    /// The block length in bits: WebCrypto's default HMAC key length.
+    pub fn block_bits(self) -> u16 {
+        match self {
+            HashAlgorithm::Sha256 => 512,
+            HashAlgorithm::Sha384 => 1024,
+        }
     }
 }
 
@@ -205,8 +251,9 @@ impl HashAlgorithm {
 /// `generateKey` (`EcKeyGenParams`, `AesKeyGenParams`, `HmacKeyGenParams`)
 /// and of `deriveKey`'s `derivedKeyType`.
 ///
-/// AES lengths are in bits (128 or 256; 0 for a token key whose token does
-/// not report `CKA_VALUE_LEN`); HMAC lengths in bits, a multiple of 8.
+/// AES lengths are in bits (256, or 128 for a deprecated key; 0 for a token
+/// key whose token does not report `CKA_VALUE_LEN`); HMAC lengths in bits,
+/// a multiple of 8.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyAlgorithm {
     /// `{name: "ECDSA", namedCurve}`
@@ -243,15 +290,30 @@ pub enum KeyAlgorithm {
 }
 
 impl KeyAlgorithm {
-    /// ECDSA on P-256.
+    /// ECDSA on P-384 (CNSA 1.0).
+    pub const ECDSA_P384: KeyAlgorithm = KeyAlgorithm::Ecdsa {
+        named_curve: NamedCurve::P384,
+    };
+    /// ECDH on P-384 (CNSA 1.0).
+    pub const ECDH_P384: KeyAlgorithm = KeyAlgorithm::Ecdh {
+        named_curve: NamedCurve::P384,
+    };
+    /// HMAC-SHA-384 with WebCrypto's default key length (the 1024-bit
+    /// block).
+    pub const HMAC_SHA384: KeyAlgorithm = KeyAlgorithm::Hmac {
+        hash: HashAlgorithm::Sha384,
+        length: 1024,
+    };
+    /// ECDSA on P-256. Deprecated: not in CNSA 1.0.
     pub const ECDSA_P256: KeyAlgorithm = KeyAlgorithm::Ecdsa {
         named_curve: NamedCurve::P256,
     };
-    /// ECDH on P-256.
+    /// ECDH on P-256. Deprecated: not in CNSA 1.0.
     pub const ECDH_P256: KeyAlgorithm = KeyAlgorithm::Ecdh {
         named_curve: NamedCurve::P256,
     };
-    /// HMAC-SHA-256 with WebCrypto's default key length (the 512-bit block).
+    /// HMAC-SHA-256 with WebCrypto's default key length (the 512-bit
+    /// block). Deprecated: not in CNSA 1.0.
     pub const HMAC_SHA256: KeyAlgorithm = KeyAlgorithm::Hmac {
         hash: HashAlgorithm::Sha256,
         length: 512,
@@ -354,7 +416,7 @@ impl ImportAlgorithm {
 }
 
 /// `EcdsaParams` (`sign`/`verify` with ECDSA). Signatures are IEEE P1363
-/// `r || s` (64 bytes for P-256), as in WebCrypto.
+/// `r || s` (96 bytes for P-384, 64 for P-256), as in WebCrypto.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EcdsaParams {
     /// The digest of the message.
@@ -387,7 +449,7 @@ impl<'a> AesGcmParams<'a> {
 /// `HkdfParams` (`deriveKey` from an HKDF key).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HkdfParams<'a> {
-    /// The PRF's digest.
+    /// The PRF's digest (SHA-384; SHA-256 is deprecated and refused).
     pub hash: HashAlgorithm,
     /// The salt (empty: HashLen zero bytes, as RFC 5869).
     pub salt: &'a [u8],
@@ -414,7 +476,11 @@ pub enum SignAlgorithm {
 }
 
 impl SignAlgorithm {
-    /// ECDSA with SHA-256.
+    /// ECDSA with SHA-384 (CNSA 1.0, P-384 keys).
+    pub const ECDSA_SHA384: SignAlgorithm = SignAlgorithm::Ecdsa(EcdsaParams {
+        hash: HashAlgorithm::Sha384,
+    });
+    /// ECDSA with SHA-256 (P-256 keys; deprecated, verify only).
     pub const ECDSA_SHA256: SignAlgorithm = SignAlgorithm::Ecdsa(EcdsaParams {
         hash: HashAlgorithm::Sha256,
     });

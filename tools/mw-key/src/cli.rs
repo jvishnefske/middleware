@@ -2,6 +2,7 @@
 //! runs it).
 
 use crate::rules;
+use crate::suite::{self, DEFAULT_SUITE, Purpose};
 use crate::types::{ImportAlgorithm, KeyAlgorithm, KeyFormat, KeyType, KeyUsage, KeyUsages};
 use std::path::{Path, PathBuf};
 
@@ -24,8 +25,11 @@ SETTINGS (the environment, else NAME=value lines in ~/.env):
 COMMANDS:
     list
         Every key on the token: label, type, algorithm, usages.
-    generate <LABEL> <ALG> [--usages U,..] [--extractable]
-        Make a key pair or secret key; prints a pair's public key (raw hex).
+    generate <LABEL> [ALG | --for PURPOSE] [--usages U,..] [--extractable]
+        Make a key pair or secret key; prints the algorithm chosen (stderr)
+        and a pair's public key (raw hex). Without ALG the CNSA 1.0 default
+        for PURPOSE: sign (the default) ECDSA P-384, encrypt AES-256-GCM,
+        wrap AES-256-KW, agree (or derive) ECDH P-384, mac HMAC-SHA-384.
     import <LABEL> <ALG> <raw|spki|pkcs8> [--in FILE] [--usages U,..] [--extractable]
         Store key data (binary or hex text) as a token key.
     export <LABEL> <raw|spki|pkcs8> [--out FILE]
@@ -34,7 +38,7 @@ COMMANDS:
     derive <LABEL> <ALG> --ecdh <PRIVATE-LABEL> --peer FILE [--usages ..] [--extractable]
         ECDH with the peer's public key (spki or raw, binary or hex).
     derive <LABEL> <ALG> --hkdf <BASE-LABEL> [--salt HEX] [--info HEX] [--usages ..]
-        HKDF-SHA-256 from an HKDF key.
+        HKDF-SHA-384 from an HKDF key.
     wrap <LABEL> --with <KEK-LABEL> [--format F] [--iv HEX] [--aad HEX] [--out FILE]
         Wrap an extractable key with an AES-KW or AES-GCM key (--iv for
         AES-GCM); format raw for a secret key, pkcs8 (default) or spki for
@@ -46,7 +50,7 @@ COMMANDS:
     decrypt <LABEL> --iv HEX [--aad HEX] [--in FILE] [--out FILE]
         AES-GCM (12-byte IV, 128-bit tag after the ciphertext).
     sign <LABEL> [--in FILE]
-        Prints the signature in hex (ECDSA r||s with SHA-256, Ed25519, HMAC).
+        Prints the signature in hex (ECDSA P-384 r||s with SHA-384, HMAC).
     verify <LABEL> <SIGNATURE> [--in FILE]
         SIGNATURE in hex, or @FILE. Exit 0 if valid, 1 if not.
     delete <LABEL> --yes [--force]
@@ -56,8 +60,13 @@ COMMANDS:
         Initialise the one UNinitialised token (never one in use: that
         would erase it), with PKCS11_SO_PIN and PKCS11_PIN.
 
-ALG: ecdsa-p256 ecdh-p256 ed25519 aes-gcm-128 aes-gcm-256 aes-kw-128
-     aes-kw-256 hmac-sha256 hkdf (import only)
+ALG (CNSA 1.0): ecdsa-p384 (ecdsa) ecdh-p384 (ecdh) aes-gcm-256 (aes-gcm)
+     aes-kw-256 (aes-kw) hmac-sha384 (hmac) hkdf (import only)
+DEPRECATED (not in CNSA 1.0; NSA CSA 2026-12-01): ecdsa-p256 ecdh-p256
+     ed25519 aes-gcm-128 aes-kw-128 hmac-sha256, and SHA-256 for ECDSA,
+     HMAC and HKDF. Refused for generate, import, derive and unwrap, with no
+     override; a token key made before can only verify, decrypt, unwrap
+     and export its public key.
 USAGES (WebCrypto names): encrypt decrypt sign verify deriveKey deriveBits
      wrapKey unwrapKey; the default is every usage the algorithm allows.
 Data is read from --in FILE or stdin and written to --out FILE or stdout.
@@ -105,6 +114,8 @@ pub enum Cmd {
         label: String,
         /// Algorithm.
         algorithm: KeyAlgorithm,
+        /// The purpose whose default it is (`None`: named explicitly).
+        purpose: Option<Purpose>,
         /// Usages.
         usages: Vec<KeyUsage>,
         /// Extractable.
@@ -259,23 +270,40 @@ pub fn create_output(path: &Path, overwrite: bool) -> std::io::Result<std::fs::F
     }
 }
 
-/// Parses an algorithm name for `generate`, `derive` and `unwrap`.
+/// Parses an algorithm name for `generate`, `import`, `derive` and
+/// `unwrap`; the bare names are the default suite's. Deprecated names
+/// parse too, so [`parse`] can refuse them by name.
 pub fn parse_algorithm(s: &str) -> Option<KeyAlgorithm> {
     Some(match s {
-        "ecdsa-p256" | "ecdsa" => KeyAlgorithm::ECDSA_P256,
-        "ecdh-p256" | "ecdh" => KeyAlgorithm::ECDH_P256,
+        "ecdsa-p384" => KeyAlgorithm::ECDSA_P384,
+        "ecdsa" => DEFAULT_SUITE.for_purpose(Purpose::Sign),
+        "ecdh-p384" => KeyAlgorithm::ECDH_P384,
+        "ecdh" => DEFAULT_SUITE.for_purpose(Purpose::Agree),
+        "aes-gcm-256" => KeyAlgorithm::AesGcm { length: 256 },
+        "aes-gcm" => DEFAULT_SUITE.for_purpose(Purpose::Encrypt),
+        "aes-kw-256" => KeyAlgorithm::AesKw { length: 256 },
+        "aes-kw" => DEFAULT_SUITE.for_purpose(Purpose::Wrap),
+        "hmac-sha384" => KeyAlgorithm::HMAC_SHA384,
+        "hmac" => DEFAULT_SUITE.for_purpose(Purpose::Mac),
+        "hkdf" => KeyAlgorithm::Hkdf,
+        // Deprecated: refused by `parse`.
+        "ecdsa-p256" => KeyAlgorithm::ECDSA_P256,
+        "ecdh-p256" => KeyAlgorithm::ECDH_P256,
         "ed25519" => KeyAlgorithm::Ed25519,
         "aes-gcm-128" => KeyAlgorithm::AesGcm { length: 128 },
-        "aes-gcm-256" | "aes-gcm" => KeyAlgorithm::AesGcm { length: 256 },
         "aes-kw-128" => KeyAlgorithm::AesKw { length: 128 },
-        "aes-kw-256" | "aes-kw" => KeyAlgorithm::AesKw { length: 256 },
-        "hmac-sha256" | "hmac" => KeyAlgorithm::HMAC_SHA256,
-        "hkdf" => KeyAlgorithm::Hkdf,
+        "hmac-sha256" => KeyAlgorithm::HMAC_SHA256,
         _ => return None,
     })
 }
 
-/// Every usage `algorithm` allows (both halves of a pair).
+/// The algorithm `generate` uses for `purpose`: the default suite's.
+pub fn default_algorithm(purpose: Purpose) -> KeyAlgorithm {
+    DEFAULT_SUITE.for_purpose(purpose)
+}
+
+/// Every usage `algorithm` allows (both halves of a pair); for a purpose's
+/// default algorithm, the same as [`crate::Suite::usages`].
 pub fn default_usages(name: &str) -> Vec<KeyUsage> {
     let all: Vec<KeyUsage> = [KeyType::Public, KeyType::Private, KeyType::Secret]
         .into_iter()
@@ -300,9 +328,9 @@ pub fn delete_allowed(label: &str, yes: bool, force: bool) -> Result<(), String>
 }
 
 /// The options that take a value.
-const VALUE_OPTIONS: [&str; 12] = [
+const VALUE_OPTIONS: [&str; 13] = [
     "--usages", "--in", "--out", "--peer", "--ecdh", "--hkdf", "--salt", "--info", "--with",
-    "--format", "--iv", "--aad",
+    "--format", "--iv", "--aad", "--for",
 ];
 
 struct Args {
@@ -311,12 +339,16 @@ struct Args {
 
 impl Args {
     fn positional(&mut self, what: &str) -> Result<String, String> {
+        self.optional_positional()
+            .ok_or_else(|| format!("missing {what}"))
+    }
+
+    fn optional_positional(&mut self) -> Option<String> {
         let is_value =
             |i: usize, rest: &[String]| i > 0 && VALUE_OPTIONS.contains(&rest[i - 1].as_str());
         let i = (0..self.rest.len())
-            .find(|&i| !self.rest[i].starts_with("--") && !is_value(i, &self.rest))
-            .ok_or_else(|| format!("missing {what}"))?;
-        Ok(self.rest.remove(i))
+            .find(|&i| !self.rest[i].starts_with("--") && !is_value(i, &self.rest))?;
+        Some(self.rest.remove(i))
     }
 
     fn flag(&mut self, name: &str) -> bool {
@@ -373,7 +405,13 @@ impl Args {
 }
 
 fn algorithm(s: &str) -> Result<KeyAlgorithm, String> {
-    parse_algorithm(s).ok_or_else(|| format!("unknown algorithm '{s}'"))
+    let a = parse_algorithm(s).ok_or_else(|| format!("unknown algorithm '{s}'"))?;
+    match suite::deprecated(&a) {
+        Some(why) => Err(format!(
+            "'{s}': {why}; refused (see `mw-key --help` for the algorithms in use)"
+        )),
+        None => Ok(a),
+    }
 }
 
 fn format(s: &str) -> Result<KeyFormat, String> {
@@ -396,11 +434,27 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
         "list" => Cmd::List,
         "generate" => {
             let label = a.positional("LABEL")?;
-            let alg = algorithm(&a.positional("ALG")?)?;
+            let purpose = a
+                .value("--for")?
+                .map(|p| {
+                    Purpose::parse(&p).ok_or_else(|| {
+                        format!("unknown purpose '{p}' (sign, encrypt, wrap, agree, mac)")
+                    })
+                })
+                .transpose()?;
+            let (alg, purpose) = match (a.optional_positional(), purpose) {
+                (Some(_), Some(_)) => return Err("give an ALG or --for PURPOSE, not both".into()),
+                (Some(name), None) => (algorithm(&name)?, None),
+                (None, p) => {
+                    let p = p.unwrap_or(Purpose::Sign);
+                    (default_algorithm(p), Some(p))
+                }
+            };
             Cmd::Generate {
                 label,
                 usages: a.usages(alg.name())?,
                 algorithm: alg,
+                purpose,
                 extractable: a.flag("--extractable"),
             }
         }
@@ -531,10 +585,11 @@ mod tests {
     #[test]
     fn generate_defaults_to_every_usage() {
         assert_eq!(
-            p("generate k ecdsa-p256").unwrap(),
+            p("generate k ecdsa-p384").unwrap(),
             Cmd::Generate {
                 label: "k".into(),
-                algorithm: KeyAlgorithm::ECDSA_P256,
+                algorithm: KeyAlgorithm::ECDSA_P384,
+                purpose: None,
                 usages: vec![KeyUsage::Sign, KeyUsage::Verify],
                 extractable: false,
             }
@@ -543,7 +598,7 @@ mod tests {
             usages,
             extractable,
             ..
-        } = p("generate k aes-gcm-128 --usages encrypt,wrapKey --extractable").unwrap()
+        } = p("generate k aes-gcm-256 --usages encrypt,wrapKey --extractable").unwrap()
         else {
             panic!()
         };
@@ -551,8 +606,75 @@ mod tests {
         assert!(extractable);
         assert!(p("generate k rsa").is_err());
         assert!(p("generate k aes-kw --usages frobnicate").is_err());
-        assert!(p("generate k").is_err());
-        assert!(p("generate k ed25519 extra").is_err());
+        assert!(p("generate").is_err());
+        assert!(p("generate k ecdsa extra").is_err());
+    }
+
+    #[test]
+    fn generate_without_an_algorithm_takes_the_cnsa1_default() {
+        assert_eq!(
+            p("generate k").unwrap(),
+            Cmd::Generate {
+                label: "k".into(),
+                algorithm: KeyAlgorithm::ECDSA_P384,
+                purpose: Some(Purpose::Sign),
+                usages: vec![KeyUsage::Sign, KeyUsage::Verify],
+                extractable: false,
+            }
+        );
+        for (purpose, want) in [
+            ("sign", KeyAlgorithm::ECDSA_P384),
+            ("encrypt", KeyAlgorithm::AesGcm { length: 256 }),
+            ("wrap", KeyAlgorithm::AesKw { length: 256 }),
+            ("agree", KeyAlgorithm::ECDH_P384),
+            ("derive", KeyAlgorithm::ECDH_P384),
+            ("mac", KeyAlgorithm::HMAC_SHA384),
+        ] {
+            let Cmd::Generate {
+                algorithm, usages, ..
+            } = p(&format!("generate k --for {purpose}")).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(algorithm, want, "{purpose}");
+            let p = Purpose::parse(purpose).unwrap();
+            assert_eq!(usages, DEFAULT_SUITE.usages(p).to_vec());
+        }
+        assert!(p("generate k --for frob").is_err());
+        assert!(p("generate k ecdsa --for sign").is_err(), "not both");
+        // The bare names are the default suite's.
+        for (name, purpose) in [
+            ("ecdsa", Purpose::Sign),
+            ("aes-gcm", Purpose::Encrypt),
+            ("aes-kw", Purpose::Wrap),
+            ("ecdh", Purpose::Agree),
+            ("hmac", Purpose::Mac),
+        ] {
+            assert_eq!(parse_algorithm(name), Some(default_algorithm(purpose)));
+        }
+    }
+
+    #[test]
+    fn deprecated_algorithms_are_refused_by_name() {
+        for alg in [
+            "ecdsa-p256",
+            "ecdh-p256",
+            "ed25519",
+            "aes-gcm-128",
+            "aes-kw-128",
+            "hmac-sha256",
+        ] {
+            for cmd in [
+                format!("generate k {alg}"),
+                format!("import k {alg} raw"),
+                format!("derive k {alg} --ecdh me --peer f"),
+                format!("unwrap k {alg} --with kek"),
+            ] {
+                let e = p(&cmd).unwrap_err();
+                assert!(e.contains("deprecated: not in CNSA 1.0"), "{cmd}: {e}");
+            }
+            assert!(USAGE.contains(alg), "{alg} is listed as deprecated");
+        }
     }
 
     #[test]
@@ -575,7 +697,7 @@ mod tests {
         assert_eq!(
             algorithm,
             ImportAlgorithm::Hmac {
-                hash: crate::HashAlgorithm::Sha256,
+                hash: crate::HashAlgorithm::Sha384,
                 length: None
             }
         );
