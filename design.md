@@ -7188,6 +7188,26 @@ the same root key, channel and cert as the MCU payloads and firmware
   every second), so the next such event leaves the previous boot's kernel
   log in `/var/log/journal` of partition 2 (`journalctl -k -b -1`, card in
   a reader). Not yet run on the board.
+  - 2026-12-08: "silent" again, and it was not hung: it sat at the U-Boot
+    prompt (`ZynqMP>`) with ten `sys/info` requests typed on its command
+    line. U-Boot's `reset_reason` was `SOFT` (a software reset or a kernel
+    panic under `kernel.panic=10`; not the watchdog this time), and a
+    probe's bytes stopped the 2 s countdown (`bootdelay=2`, QSPI). The
+    earlier "no U-Boot prompt" hang is most likely the same: U-Boot echoes
+    nothing until a carriage return, and the probes send none. Typing
+    `boot` brought it up with its payload running. `just provision` had
+    reported it silent and skipped it; every probe of a KD240 console now
+    listens first and writes nothing while the console prints a boot, and
+    boots a console it finds at the prompt and waits for Linux
+    (`tests/hil/test_discover.py`:
+    `test_a_kd240_stopped_at_uboot_is_booted_and_waited_for`,
+    `test_a_kd240_that_is_booting_is_not_probed_until_its_kernel_starts`,
+    `test_a_console_is_settled_unless_it_is_printing_a_boot`).
+  - The same day, from about 5 minutes after that boot: `sshd` accepted
+    TCP but sent no banner for minutes while the node, already running,
+    answered on the console in 10 ms. New processes could not start, which
+    points at the root filesystem: it is on the card in a USB reader
+    (`usb 0:1`, "Generic Ultra HS-COMBO"). Not confirmed.
   Outstanding: the cause of the watchdog reset and of the hang. Both need
   the kernel's log, which this image puts on `tty0` only
   (`console=tty0`, the UART being the node's link), so a board with no
