@@ -86,6 +86,16 @@ in
   systemd.settings.Manager.RuntimeWatchdogSec = "30s";
   boot.kernel.sysctl."kernel.panic" = 10;
 
+  # The kernel log goes to tty0 only, so a board with no display leaves
+  # nothing to read after a watchdog reset or a hang (design.md KD5).
+  # Keep the journal on the card, flushed every second, so the previous
+  # boot's kernel log survives: `journalctl -k -b -1` with the card in a
+  # reader (`--directory <root>/var/log/journal`).
+  services.journald.extraConfig = ''
+    Storage=persistent
+    SyncIntervalSec=1s
+  '';
+
   # The USB card reader chain: the SD slot is behind a USB5744 hub that
   # requires the onboard-usb-dev driver's SMBus attach, and the hub sits
   # behind a GPIO reset chip on I2C1.

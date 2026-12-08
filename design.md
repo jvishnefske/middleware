@@ -7184,6 +7184,10 @@ the same root key, channel and cert as the MCU payloads and firmware
     the prompt (JC16 names it and `just provision boot` resumes it). The
     image cannot prevent that: the countdown is U-Boot's, in QSPI, before
     `boot.scr` runs.
+  The image keeps the journal on the card (`Storage=persistent`, synced
+  every second), so the next such event leaves the previous boot's kernel
+  log in `/var/log/journal` of partition 2 (`journalctl -k -b -1`, card in
+  a reader). Not yet run on the board.
   Outstanding: the cause of the watchdog reset and of the hang. Both need
   the kernel's log, which this image puts on `tty0` only
   (`console=tty0`, the UART being the node's link), so a board with no
