@@ -7165,6 +7165,31 @@ the same root key, channel and cert as the MCU payloads and firmware
   with `localSerial = "/dev/ttyPS1"`, the `serial-getty@ttyPS1` disabled,
   the firewall open for the listen port and UDP 5353, and the `osSlots` /
   `osState` of the `kd240-ab` card. Not done here.
+- [ ] KD5 The released SD image (`mw-kd240-aarch64.img.zst`, `nix/kd240-sd.nix`)
+  runs unattended on a KD240. Bench record, 2026-12-07, image 26.11.21 from
+  the `main-latest` release, console cable only (no HDMI, no known address
+  on the LAN):
+  - It boots and serves: `mw-posix-node` answers `sys/info` on the console
+    (ttyPS1, 115200) about 33 s after U-Boot starts the kernel, ABI v10,
+    `board: ZynqMP KD240 revA/B/1`, unclaimed. An installed payload is
+    there again after a reset and is started.
+  - It reset itself at least once: the next boot's first-stage loader
+    printed `XFSBL_ERROR_SYSTEM_WDT_RESET`. `RuntimeWatchdogSec = "30s"`
+    is set, so systemd is meant to feed the SoC watchdog; why it expired is
+    not known. A later 7-minute watch saw no reset.
+  - Later it went fully silent for more than 10 minutes: no node, no
+    U-Boot prompt, no reset. The operator reset it by hand and it came up
+    as above. Not explained either.
+  - A request that arrives during U-Boot's countdown stops the boot at
+    the prompt (JC16 names it and `just provision boot` resumes it). The
+    image cannot prevent that: the countdown is U-Boot's, in QSPI, before
+    `boot.scr` runs.
+  Outstanding: the cause of the watchdog reset and of the hang. Both need
+  the kernel's log, which this image puts on `tty0` only
+  (`console=tty0`, the UART being the node's link), so a board with no
+  display and no known address gives none. Not yet done on this board: a
+  mesh identity (`just provision <index>` through an admin server), since
+  the servers were not reachable from the bench that day.
 
 ### Operator commands (`justfile`, JC…)
 
