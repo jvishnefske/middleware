@@ -21,14 +21,16 @@ use zeroize::Zeroizing;
 ///
 /// Every implementation in this crate goes through the same checks
 /// ([`crate::rules`]) before the backend sees a call, so the refusals and
-/// their [`crate::Error`] names do not depend on the backend.
+/// their [`crate::Error`] names do not depend on the backend. That includes
+/// the CNSA 1.0 floor ([`crate::suite`]): no key of a deprecated algorithm
+/// is made, and an existing one only verifies, decrypts and unwraps.
 pub trait SubtleCrypto {
     /// The backend's reference to key material: an `Arc` of the material
     /// in software, an object handle in a token.
     type Handle: Clone + fmt::Debug;
 
     /// `generateKey(algorithm, extractable, keyUsages)`: a secret key
-    /// (AES, HMAC) or a key pair (ECDSA, ECDH, Ed25519). A pair's public
+    /// (AES, HMAC) or a key pair (ECDSA, ECDH). A pair's public
     /// key is always extractable; the usages are split as WebCrypto splits
     /// them (`verify` to the public key, `sign`/`deriveKey`/`deriveBits` to
     /// the private key).
@@ -234,7 +236,8 @@ pub trait Backend {
     /// AES-KW (RFC 3394) of bytes the host holds; `wrap` false unwraps.
     fn aes_kw(&self, wrap: bool, key: &CryptoKey<Self::Handle>, data: &[u8]) -> Result<Vec<u8>>;
 
-    /// A signature (ECDSA `r || s` with low S, Ed25519, HMAC).
+    /// A signature (ECDSA `r || s` with low S, Ed25519, HMAC), the digest
+    /// the key's curve or HMAC hash names.
     fn sign(
         &self,
         algorithm: &SignAlgorithm,
@@ -285,6 +288,81 @@ fn curve_of(algorithm: &KeyAlgorithm) -> Result<Curve> {
     Curve::of(algorithm).ok_or_else(|| operation(format!("{} has no curve", algorithm.name())))
 }
 
+/// `importKey`, with the CNSA 1.0 floor when `policy` (always, except for
+/// `test_support`'s keys, made as a token made before the floor holds
+/// them).
+fn import<B: Backend>(
+    backend: &B,
+    format: KeyFormat,
+    key_data: &[u8],
+    algorithm: &ImportAlgorithm,
+    extractable: bool,
+    key_usages: &[KeyUsage],
+    policy: bool,
+) -> Result<CryptoKey<B::Handle>> {
+    if policy {
+        rules::check_new_import(algorithm)?;
+    }
+    let (kind, usages) = rules::check_import(format, algorithm, extractable, key_usages)?;
+    let (alg, h) = match kind {
+        KeyType::Public | KeyType::Private => {
+            let alg = rules::asymmetric_algorithm(algorithm)
+                .ok_or_else(|| operation("not a key-pair algorithm"))?;
+            let curve = curve_of(&alg)?;
+            let h = if kind == KeyType::Public {
+                let m = PublicMaterial::parse(curve, format, key_data)?;
+                backend.import_public(&alg, &m, usages)?
+            } else {
+                let m = PrivateMaterial::parse_pkcs8(curve, key_data)?;
+                backend.import_private(&alg, &m, extractable, usages)?
+            };
+            (alg, h)
+        }
+        KeyType::Secret => {
+            let alg = rules::secret_algorithm(algorithm, key_data.len())?;
+            if policy {
+                rules::check_new(&alg)?;
+            }
+            (
+                alg,
+                backend.import_secret(&alg, key_data, extractable, usages)?,
+            )
+        }
+    };
+    Ok(CryptoKey::new(
+        kind,
+        alg,
+        extractable,
+        usages,
+        h,
+        backend.label(),
+    ))
+}
+
+/// Keys of deprecated algorithms, made below the CNSA 1.0 floor as a token
+/// made before it holds them, so the tests can check what such keys may
+/// still do. Behind the `test-support` feature, which only the tests turn
+/// on; the CLI never calls it.
+#[cfg(feature = "test-support")]
+pub fn import_deprecated_key<B: Backend>(
+    backend: &B,
+    format: KeyFormat,
+    key_data: &[u8],
+    algorithm: &ImportAlgorithm,
+    extractable: bool,
+    key_usages: &[KeyUsage],
+) -> Result<CryptoKey<B::Handle>> {
+    import(
+        backend,
+        format,
+        key_data,
+        algorithm,
+        extractable,
+        key_usages,
+        false,
+    )
+}
+
 impl<B: Backend> SubtleCrypto for B {
     type Handle = B::Handle;
 
@@ -295,6 +373,7 @@ impl<B: Backend> SubtleCrypto for B {
         key_usages: &[KeyUsage],
     ) -> Result<CryptoKeyOrPair<B::Handle>> {
         let label = self.label();
+        // check_generate refuses deprecated algorithms first.
         match rules::check_generate(algorithm, key_usages)? {
             Generate::Pair { public, private } => {
                 let curve = curve_of(algorithm)?;
@@ -344,7 +423,12 @@ impl<B: Backend> SubtleCrypto for B {
         key_usages: &[KeyUsage],
     ) -> Result<CryptoKey<B::Handle>> {
         rules::check_use(base_key, algorithm.name(), KeyUsage::DeriveKey)?;
+        rules::check_policy_use(base_key, KeyUsage::DeriveKey)?;
+        if let DeriveAlgorithm::Hkdf(p) = algorithm {
+            rules::check_hash(p.hash, "HKDF")?;
+        }
         let len = rules::derived_length(derived_key_type)?;
+        // check_derived refuses a deprecated derived key type.
         let usages = rules::check_derived(derived_key_type, extractable, key_usages)?;
         let h = match algorithm {
             DeriveAlgorithm::Ecdh(p) => {
@@ -358,10 +442,16 @@ impl<B: Backend> SubtleCrypto for B {
                 if public.algorithm() != base_key.algorithm() {
                     return Err(invalid_access("the ECDH keys are on different curves"));
                 }
-                let len = len.unwrap_or(32);
-                if len > 32 {
+                let KeyAlgorithm::Ecdh { named_curve } = base_key.algorithm() else {
+                    return Err(operation("not an ECDH key"));
+                };
+                let size = named_curve.size();
+                let len = len.unwrap_or(size);
+                if len > size {
                     return Err(operation(format!(
-                        "ECDH on P-256 gives 256 bits, not {}",
+                        "ECDH on {} gives {} bits, not {}",
+                        named_curve.name(),
+                        size * 8,
                         len * 8
                     )));
                 }
@@ -369,8 +459,12 @@ impl<B: Backend> SubtleCrypto for B {
             }
             DeriveAlgorithm::Hkdf(p) => {
                 let len = len.ok_or_else(|| operation("HKDF into an HKDF key has no length"))?;
-                if len > 255 * 32 {
-                    return Err(operation("HKDF-SHA-256 gives at most 8160 bytes"));
+                let max = 255 * p.hash.output_len();
+                if len > max {
+                    return Err(operation(format!(
+                        "HKDF-{} gives at most {max} bytes",
+                        p.hash.name()
+                    )));
                 }
                 self.derive_hkdf(base_key, p, derived_key_type, len, extractable, usages)?
             }
@@ -393,37 +487,15 @@ impl<B: Backend> SubtleCrypto for B {
         extractable: bool,
         key_usages: &[KeyUsage],
     ) -> Result<CryptoKey<B::Handle>> {
-        let (kind, usages) = rules::check_import(format, algorithm, extractable, key_usages)?;
-        let (alg, h) = match kind {
-            KeyType::Public | KeyType::Private => {
-                let alg = rules::asymmetric_algorithm(algorithm)
-                    .ok_or_else(|| operation("not a key-pair algorithm"))?;
-                let curve = curve_of(&alg)?;
-                let h = if kind == KeyType::Public {
-                    let m = PublicMaterial::parse(curve, format, key_data)?;
-                    self.import_public(&alg, &m, usages)?
-                } else {
-                    let m = PrivateMaterial::parse_pkcs8(curve, key_data)?;
-                    self.import_private(&alg, &m, extractable, usages)?
-                };
-                (alg, h)
-            }
-            KeyType::Secret => {
-                let alg = rules::secret_algorithm(algorithm, key_data.len())?;
-                (
-                    alg,
-                    self.import_secret(&alg, key_data, extractable, usages)?,
-                )
-            }
-        };
-        Ok(CryptoKey::new(
-            kind,
-            alg,
+        import(
+            self,
+            format,
+            key_data,
+            algorithm,
             extractable,
-            usages,
-            h,
-            self.label(),
-        ))
+            key_usages,
+            true,
+        )
     }
 
     fn export_key(
@@ -432,6 +504,7 @@ impl<B: Backend> SubtleCrypto for B {
         key: &CryptoKey<B::Handle>,
     ) -> Result<Zeroizing<Vec<u8>>> {
         rules::check_export(format, key)?;
+        rules::check_policy_export(key)?;
         match (key.kind(), format) {
             (KeyType::Secret, _) => self.export_secret(key),
             (KeyType::Public, KeyFormat::Raw) => Ok(Zeroizing::new(self.export_public(key)?.raw())),
@@ -448,10 +521,12 @@ impl<B: Backend> SubtleCrypto for B {
         wrap_algorithm: &WrapAlgorithm<'_>,
     ) -> Result<Vec<u8>> {
         rules::check_use(wrapping_key, wrap_algorithm.name(), KeyUsage::WrapKey)?;
+        rules::check_policy_use(wrapping_key, KeyUsage::WrapKey)?;
         if let WrapAlgorithm::AesGcm(p) = wrap_algorithm {
             rules::check_gcm(p)?;
         }
         rules::check_export(format, key)?;
+        rules::check_policy_wrapped(key)?;
         if let Some(w) = self.wrap_native(format, key, wrapping_key, wrap_algorithm)? {
             return Ok(w);
         }
@@ -476,11 +551,30 @@ impl<B: Backend> SubtleCrypto for B {
         key_usages: &[KeyUsage],
     ) -> Result<CryptoKey<B::Handle>> {
         rules::check_use(unwrapping_key, unwrap_algorithm.name(), KeyUsage::UnwrapKey)?;
+        // An existing deprecated key may unwrap, but nothing deprecated
+        // comes out.
+        rules::check_policy_use(unwrapping_key, KeyUsage::UnwrapKey)?;
+        rules::check_new_import(unwrapped_key_algorithm)?;
         if let WrapAlgorithm::AesGcm(p) = unwrap_algorithm {
             rules::check_gcm(p)?;
         }
         let (kind, usages) =
             rules::check_import(format, unwrapped_key_algorithm, extractable, key_usages)?;
+        if kind == KeyType::Secret {
+            // A raw secret's length (so an AES-128 key) follows from the
+            // wrapped length: refuse it before the token makes the key.
+            let overhead = match unwrap_algorithm {
+                WrapAlgorithm::AesKw => 8,
+                WrapAlgorithm::AesGcm(_) => 16,
+            };
+            if let Some(alg) = wrapped_key
+                .len()
+                .checked_sub(overhead)
+                .and_then(|len| rules::secret_algorithm(unwrapped_key_algorithm, len).ok())
+            {
+                rules::check_new(&alg)?;
+            }
+        }
         if let Some((h, alg)) = self.unwrap_native(
             format,
             wrapped_key,
@@ -533,6 +627,7 @@ impl<B: Backend> SubtleCrypto for B {
     ) -> Result<Vec<u8>> {
         let CipherAlgorithm::AesGcm(p) = algorithm;
         rules::check_use(key, algorithm.name(), KeyUsage::Encrypt)?;
+        rules::check_policy_use(key, KeyUsage::Encrypt)?;
         rules::check_gcm(p)?;
         self.aes_gcm(true, key, p, data)
     }
@@ -545,6 +640,7 @@ impl<B: Backend> SubtleCrypto for B {
     ) -> Result<Vec<u8>> {
         let CipherAlgorithm::AesGcm(p) = algorithm;
         rules::check_use(key, algorithm.name(), KeyUsage::Decrypt)?;
+        rules::check_policy_use(key, KeyUsage::Decrypt)?;
         rules::check_gcm(p)?;
         if data.len() < 16 {
             return Err(operation("shorter than the AES-GCM tag"));
@@ -565,6 +661,10 @@ impl<B: Backend> SubtleCrypto for B {
             KeyType::Secret
         };
         rules::check_kind(key, want)?;
+        rules::check_policy_use(key, KeyUsage::Sign)?;
+        if let SignAlgorithm::Ecdsa(p) = algorithm {
+            rules::check_ecdsa_hash(key, p)?;
+        }
         Backend::sign(self, algorithm, key, data)
     }
 
@@ -576,9 +676,17 @@ impl<B: Backend> SubtleCrypto for B {
         data: &[u8],
     ) -> Result<bool> {
         rules::check_use(key, algorithm.name(), KeyUsage::Verify)?;
-        let (want, len) = match algorithm {
-            SignAlgorithm::Ecdsa(_) | SignAlgorithm::Ed25519 => (KeyType::Public, 64),
-            SignAlgorithm::Hmac => (KeyType::Secret, 32),
+        rules::check_policy_use(key, KeyUsage::Verify)?;
+        let (want, len) = match (algorithm, key.algorithm()) {
+            (SignAlgorithm::Ecdsa(p), KeyAlgorithm::Ecdsa { named_curve }) => {
+                rules::check_ecdsa_hash(key, p)?;
+                (KeyType::Public, 2 * named_curve.size())
+            }
+            (SignAlgorithm::Hmac, KeyAlgorithm::Hmac { hash, .. }) => {
+                (KeyType::Secret, hash.output_len())
+            }
+            (SignAlgorithm::Ed25519, _) => (KeyType::Public, 64),
+            _ => return Err(invalid_access("the key does not match the algorithm")),
         };
         rules::check_kind(key, want)?;
         if signature.len() != len {

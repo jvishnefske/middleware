@@ -5901,8 +5901,10 @@ trusts a hardware key.
   `derive_key`, `import_key`, `export_key`, `wrap_key`, `unwrap_key`,
   `encrypt`, `decrypt`, `sign`, `verify`, synchronous (a browser backend
   would wrap them in `async`), with `CryptoKey` `type`, `algorithm`,
-  `extractable` and `usages`. Algorithms: ECDSA P-256 (SHA-256), Ed25519,
-  ECDH P-256, AES-GCM and AES-KW (128/256), HMAC-SHA-256, HKDF-SHA-256.
+  `extractable` and `usages`. Algorithms (CNSA 1.0, TK10): ECDSA P-384
+  (SHA-384), ECDH P-384, AES-256-GCM, AES-256-KW, HMAC-SHA-384,
+  HKDF-SHA-384; keys of the older ones (P-256, Ed25519, AES-128, SHA-256)
+  only verify, decrypt and unwrap.
   Two backends, `soft::SoftCrypto` (RustCrypto, zeroed on drop) and
   `pkcs11::Pkcs11Crypto` (`cryptoki`; `extractable` is `CKA_EXTRACTABLE`
   and `!CKA_SENSITIVE`, usages are the `CKA_SIGN`… flags, the algorithm
@@ -5914,19 +5916,53 @@ trusts a hardware key.
   token keys by label and takes its PINs as mwctl does; `delete` needs
   `--yes`, and `--force` for `mw-release`; `init-token` initialises only an
   uninitialised token — `tests/conformance.rs`: one suite over
-  `T: SubtleCrypto` (RFC 4231, 5869 and 3394 and GCM vectors, round trips,
-  refusals) run on `SoftCrypto` and on SoftHSM2, plus interop (a signature,
-  an ECDH secret and wrapped keys made in one backend and used in the
-  other) and labelled token keys found, listed and deleted. SoftHSM 2.6
-  lacks `CKM_HKDF_DERIVE` (HKDF is `NotSupportedError` there), cannot
+  `T: SubtleCrypto` (RFC 6979 A.2.6, RFC 5903 8.2, RFC 4231, RFC 3394 4.6,
+  GCM test case 14 and an HKDF-SHA-384 vector from `openssl kdf`; round
+  trips, refusals) run on `SoftCrypto` and on SoftHSM2, plus interop (a
+  signature, an ECDH secret and wrapped keys made in one backend and used
+  in the other) and labelled token keys found, listed and deleted. SoftHSM
+  2.6 lacks `CKM_HKDF_DERIVE` (HKDF is `NotSupportedError` there), refuses
+  HMAC-SHA-384 keys shorter than 48 bytes (`NotSupportedError`), cannot
   `C_WrapKey` with AES-GCM (WebCrypto's export + `C_Encrypt` is used
   instead, so there an AES-GCM key with `wrapKey`/`unwrapKey` must also
   have `encrypt`/`decrypt`; a wrap-only one is `NotSupportedError`, never
-  a key whose token flags allow more than its usages) nor wrap an Ed25519
-  private key with AES-KW. Token flags are exactly the key's usages and
-  are read back as nothing more (`CKA_DERIVE` is `deriveKey` only). `--out`
-  files are created new, mode 0600; `--overwrite` replaces one. Not run
-  against the TPM.
+  a key whose token flags allow more than its usages), and AES-KW-wraps a
+  P-384 private key in its own 88-byte PKCS#8 where software refuses the
+  185-byte one (not a multiple of 8). Token flags are exactly the key's
+  usages and are read back as nothing more (`CKA_DERIVE` is `deriveKey`
+  only). `--out` files are created new, mode 0600; `--overwrite` replaces
+  one. Not run against the TPM.
+- [x] TK10 CNSA 1.0 floor in `tools/mw-key`, after NSA's Cybersecurity
+  Advisory of 2026-12-01 "Immediate Actions to Push Toward Post-Quantum
+  Cryptography" (CNSA 1.0 the baseline until CNSA 2.0; flag curves other
+  than P-384/P-521, EdDSA, and the like). One module, `suite`, holds the
+  policy: `Suite::cnsa1()` / `DEFAULT_SUITE` maps a `Purpose` (sign,
+  encrypt, wrap, agree, mac) to ECDSA P-384, AES-256-GCM, AES-256-KW, ECDH
+  P-384, HMAC-SHA-384 (`Suite::generate` makes one with its default
+  usages; the enrolment flow is to pick algorithms there), and
+  `suite::deprecated` names what is below the floor: ECDSA/ECDH P-256,
+  Ed25519, AES-128 (GCM, KW), SHA-256 for HMAC, HKDF and ECDSA. `rules`
+  reads it and refuses, for both backends, with `NotSupportedError`
+  "… deprecated: not in CNSA 1.0": generating, importing (raw, spki,
+  pkcs8), deriving or unwrapping such a key; and, with a key that already
+  exists (a token key made before, found by label), `sign`, `encrypt`,
+  `wrapKey`, `deriveKey`, exporting private or secret material and being
+  wrapped. Such a key may still `verify`, `decrypt`, `unwrapKey` into a
+  CNSA 1.0 key and export its public key; listing and deleting are
+  unaffected. No override. `mw-key generate LABEL` with no algorithm
+  makes ECDSA P-384 (`--for PURPOSE` picks the purpose's default) and
+  prints the algorithm chosen; deprecated names are refused by name. Moving
+  to CNSA 2.0 (ML-DSA-87, ML-KEM-1024, LMS/XMSS) is a change to `suite`
+  once tokens have it — `suite::tests`, `rules::tests`
+  (`deprecated_algorithms_are_refused_before_anything_else`,
+  `existing_deprecated_keys_only_verify_decrypt_and_unwrap`), `cli::tests`
+  (`generate_without_an_algorithm_takes_the_cnsa1_default`,
+  `deprecated_algorithms_are_refused_by_name`), and on `SoftCrypto` and
+  SoftHSM2 `tests/conformance.rs` `defaults`, `deprecated_refused`,
+  `deprecated_existing` (keys made below the policy by
+  `test_support::import_deprecated_key`, feature `test-support`, tests
+  only), `softhsm_deprecated_found_by_label` and the interop check that a
+  token's P-256 key no longer signs while its old signatures verify.
 
 ### No fuse or OTP writes (NF…)
 

@@ -11,8 +11,8 @@ use mw_key::cli::{self, Cmd, DeriveFrom, USAGE};
 use mw_key::material::{hex, unhex};
 use mw_key::pkcs11::{self, ENV_PIN, ENV_SO_PIN, Listed, Location, P11Handle, Pkcs11Crypto};
 use mw_key::{
-    AesGcmParams, CipherAlgorithm, CryptoKey, CryptoKeyOrPair, DeriveAlgorithm,
-    EcdhKeyDeriveParams, HashAlgorithm, HkdfParams, ImportAlgorithm, KeyAlgorithm, KeyFormat,
+    AesGcmParams, CipherAlgorithm, CryptoKey, CryptoKeyOrPair, DEFAULT_SUITE, DeriveAlgorithm,
+    EcdhKeyDeriveParams, EcdsaParams, HkdfParams, ImportAlgorithm, KeyAlgorithm, KeyFormat,
     KeyType, SignAlgorithm, SubtleCrypto, WrapAlgorithm,
 };
 use std::io::{Read as _, Write as _};
@@ -121,7 +121,11 @@ fn open() -> Result<Pkcs11Crypto, Fail> {
 
 fn sign_algorithm(key: &Key) -> Result<SignAlgorithm, Fail> {
     Ok(match key.algorithm() {
-        KeyAlgorithm::Ecdsa { .. } => SignAlgorithm::ECDSA_SHA256,
+        // The curve's digest: SHA-384 on P-384 (SHA-256 on a deprecated
+        // P-256 key, which only verifies).
+        KeyAlgorithm::Ecdsa { named_curve } => SignAlgorithm::Ecdsa(EcdsaParams {
+            hash: named_curve.hash(),
+        }),
         KeyAlgorithm::Ed25519 => SignAlgorithm::Ed25519,
         KeyAlgorithm::Hmac { .. } => SignAlgorithm::Hmac,
         other => return Err(Fail(format!("a {other} key does not sign"), false)),
@@ -218,9 +222,18 @@ fn run(cmd: Cmd) -> Result<bool, Fail> {
         Cmd::Generate {
             label,
             algorithm,
+            purpose,
             usages,
             extractable,
         } => {
+            match purpose {
+                Some(p) => eprintln!(
+                    "algorithm: {algorithm} ({} default for {})",
+                    DEFAULT_SUITE.name,
+                    p.name()
+                ),
+                None => eprintln!("algorithm: {algorithm}"),
+            }
             let t = open()?;
             let made = t
                 .with_label(&label)
@@ -269,9 +282,10 @@ fn run(cmd: Cmd) -> Result<bool, Fail> {
                 DeriveFrom::Ecdh { private, peer } => {
                     let base = pick(&private, t.find(&private)?, KeyType::Private)?;
                     let bytes = binary_or_hex(read_input(Some(&peer))?);
-                    let alg = ImportAlgorithm::Ecdh {
-                        named_curve: mw_key::NamedCurve::P256,
+                    let KeyAlgorithm::Ecdh { named_curve } = base.algorithm() else {
+                        return Err(Fail(format!("'{private}' is not an ECDH key"), false));
                     };
+                    let alg = ImportAlgorithm::Ecdh { named_curve };
                     // The peer's key is a session object, gone at exit.
                     let peer = t
                         .import_key(KeyFormat::Spki, &bytes, &alg, true, &[])
@@ -287,7 +301,7 @@ fn run(cmd: Cmd) -> Result<bool, Fail> {
                 DeriveFrom::Hkdf { base, salt, info } => {
                     let b = pick(&base, t.find(&base)?, KeyType::Secret)?;
                     let params = HkdfParams {
-                        hash: HashAlgorithm::Sha256,
+                        hash: DEFAULT_SUITE.hash(),
                         salt: &salt,
                         info: &info,
                     };

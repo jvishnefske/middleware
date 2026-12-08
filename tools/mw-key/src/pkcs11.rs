@@ -27,7 +27,7 @@
 //! error message.
 
 use crate::error::{Error, Result, data, invalid_access, not_supported, operation};
-use crate::material::{Curve, PrivateMaterial, PublicMaterial, unwrap_octet_string};
+use crate::material::{Curve, PrivateMaterial, PublicMaterial, octet_string, unwrap_octet_string};
 use crate::rules;
 use crate::subtle::Backend;
 use crate::types::{
@@ -48,7 +48,7 @@ use cryptoki::object::{
 use cryptoki::session::{Session, UserType};
 use cryptoki::slot::Slot;
 pub use cryptoki::types::AuthPin;
-use sha2::{Digest as _, Sha256};
+use sha2::{Digest as _, Sha256, Sha384};
 use std::cell::Cell;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -68,6 +68,9 @@ pub const ENV_SO_PIN: &str = "PKCS11_SO_PIN";
 pub const DEFAULT_MODULE: &str = "/usr/lib/x86_64-linux-gnu/opensc-pkcs11.so";
 /// DER of the `prime256v1` OID, `CKA_EC_PARAMS` of a P-256 key.
 pub const P256_PARAMS: [u8; 10] = [0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+/// DER of the `secp384r1` OID (1.3.132.0.34), `CKA_EC_PARAMS` of a P-384
+/// key.
+pub const P384_PARAMS: [u8; 7] = [0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22];
 /// DER of the `id-Ed25519` OID (1.3.101.112), `CKA_EC_PARAMS` of an
 /// Ed25519 key.
 pub const ED25519_PARAMS: [u8; 5] = [0x06, 0x03, 0x2b, 0x65, 0x70];
@@ -144,9 +147,12 @@ fn p11(step: &str, e: P11Error) -> Error {
     let msg = format!("{step}: {e}");
     match &e {
         P11Error::Pkcs11(rv, _) => match rv {
+            // KeySizeRange: e.g. SoftHSM refuses HMAC-SHA-384 keys
+            // shorter than 48 bytes.
             RvError::MechanismInvalid
             | RvError::AttributeTypeInvalid
-            | RvError::KeyNotWrappable => Error::NotSupportedError(msg),
+            | RvError::KeyNotWrappable
+            | RvError::KeySizeRange => Error::NotSupportedError(msg),
             RvError::KeyFunctionNotPermitted
             | RvError::KeyTypeInconsistent
             | RvError::KeyUnextractable
@@ -330,13 +336,14 @@ fn class_of(kind: KeyType) -> ObjectClass {
 fn curve_params(curve: Curve) -> &'static [u8] {
     match curve {
         Curve::P256 => &P256_PARAMS,
+        Curve::P384 => &P384_PARAMS,
         Curve::Ed25519 => &ED25519_PARAMS,
     }
 }
 
 fn ec_key_type(curve: Curve) -> P11KeyType {
     match curve {
-        Curve::P256 => P11KeyType::EC,
+        Curve::P256 | Curve::P384 => P11KeyType::EC,
         Curve::Ed25519 => P11KeyType::EC_EDWARDS,
     }
 }
@@ -348,17 +355,37 @@ fn secret_key_type(name: &str) -> P11KeyType {
     }
 }
 
-/// The mechanisms a key of `name` may be used with (`CKA_ALLOWED_MECHANISMS`).
-fn allowed_mechanisms(name: &str) -> Vec<MechanismType> {
-    match name {
-        "ECDSA" => vec![MechanismType::ECDSA],
-        "ECDH" => vec![MechanismType::ECDH1_DERIVE],
-        "Ed25519" => vec![MechanismType::EDDSA],
-        "AES-GCM" => vec![MechanismType::AES_GCM],
-        "AES-KW" => vec![MechanismType::AES_KEY_WRAP, MechanismType::AES_KEY_WRAP_PAD],
-        "HMAC" => vec![MechanismType::SHA256_HMAC],
-        "HKDF" => vec![MechanismType::HKDF_DERIVE],
-        _ => vec![],
+/// The mechanisms a key of `algorithm` may be used with
+/// (`CKA_ALLOWED_MECHANISMS`; an HMAC key's also tells its digest).
+fn allowed_mechanisms(algorithm: &KeyAlgorithm) -> Vec<MechanismType> {
+    match algorithm {
+        KeyAlgorithm::Ecdsa { .. } => vec![MechanismType::ECDSA],
+        KeyAlgorithm::Ecdh { .. } => vec![MechanismType::ECDH1_DERIVE],
+        KeyAlgorithm::Ed25519 => vec![MechanismType::EDDSA],
+        KeyAlgorithm::AesGcm { .. } => vec![MechanismType::AES_GCM],
+        KeyAlgorithm::AesKw { .. } => {
+            vec![MechanismType::AES_KEY_WRAP, MechanismType::AES_KEY_WRAP_PAD]
+        }
+        KeyAlgorithm::Hmac { hash, .. } => vec![hmac_mechanism(*hash).0],
+        KeyAlgorithm::Hkdf => vec![MechanismType::HKDF_DERIVE],
+    }
+}
+
+/// The HMAC mechanism for `hash`.
+fn hmac_mechanism(hash: HashAlgorithm) -> (MechanismType, Mechanism<'static>) {
+    match hash {
+        HashAlgorithm::Sha256 => (MechanismType::SHA256_HMAC, Mechanism::Sha256Hmac),
+        HashAlgorithm::Sha384 => (MechanismType::SHA384_HMAC, Mechanism::Sha384Hmac),
+    }
+}
+
+/// The digest of `data` that `CKM_ECDSA` signs for a key on `curve`
+/// (SHA-384 on P-384, SHA-256 on P-256).
+fn ecdsa_digest(curve: Option<Curve>, data: &[u8]) -> Result<Vec<u8>> {
+    match curve {
+        Some(Curve::P384) => Ok(Sha384::digest(data).to_vec()),
+        Some(Curve::P256) => Ok(Sha256::digest(data).to_vec()),
+        _ => Err(operation("not an ECDSA key")),
     }
 }
 
@@ -395,12 +422,9 @@ fn secrecy(extractable: bool) -> [Attribute; 3] {
     ]
 }
 
-/// A P-256 point or Ed25519 key as `CKA_EC_POINT`: a DER OCTET STRING.
+/// An EC point or Ed25519 key as `CKA_EC_POINT`: a DER OCTET STRING.
 fn ec_point(public: &PublicMaterial) -> Vec<u8> {
-    let raw = public.raw();
-    let mut der = vec![0x04, raw.len() as u8];
-    der.extend_from_slice(&raw);
-    der
+    octet_string(&public.raw())
 }
 
 fn wrap_mechanism<'a>(
@@ -555,15 +579,17 @@ impl Pkcs11Crypto {
         }
     }
 
-    /// Runs `op` with `CKA_ALLOWED_MECHANISMS` for `name` added to its
+    /// Runs `op` with `CKA_ALLOWED_MECHANISMS` for `algorithm` added to its
     /// template(s), and again without when the token refuses the attribute.
     fn attempt<T>(
         &self,
-        name: &str,
+        algorithm: &KeyAlgorithm,
         op: impl Fn(Option<Attribute>) -> cryptoki::error::Result<T>,
     ) -> cryptoki::error::Result<T> {
         if self.inner.allowed_ok.get() {
-            match op(Some(Attribute::AllowedMechanisms(allowed_mechanisms(name)))) {
+            match op(Some(Attribute::AllowedMechanisms(allowed_mechanisms(
+                algorithm,
+            )))) {
                 Err(P11Error::Pkcs11(RvError::AttributeTypeInvalid, _)) => {
                     self.inner.allowed_ok.set(false);
                 }
@@ -812,13 +838,16 @@ impl Pkcs11Crypto {
             what: format!("{class} {key_type}"),
         };
         let algorithm = if key_type == P11KeyType::EC {
-            if params != P256_PARAMS {
+            let named_curve = if params == P384_PARAMS {
+                NamedCurve::P384
+            } else if params == P256_PARAMS {
+                NamedCurve::P256
+            } else {
                 return Ok(Listed::Other {
                     label,
-                    what: format!("{class} {key_type} on a curve other than P-256"),
+                    what: format!("{class} {key_type} on a curve other than P-384 or P-256"),
                 });
-            }
-            let named_curve = NamedCurve::P256;
+            };
             let ecdh = if has(MechanismType::ECDH1_DERIVE) {
                 true
             } else if has(MechanismType::ECDSA) {
@@ -872,17 +901,24 @@ impl Pkcs11Crypto {
                     || (derives(flags) && !flags.contains(KeyUsage::Sign))))
         {
             KeyAlgorithm::Hkdf
-        } else if key_type == P11KeyType::GENERIC_SECRET || key_type == P11KeyType::SHA256_HMAC {
+        } else if key_type == P11KeyType::GENERIC_SECRET
+            || key_type == P11KeyType::SHA256_HMAC
+            || key_type == P11KeyType::SHA384_HMAC
+        {
             let Ok(length) = u16::try_from(value_len * 8) else {
                 return Ok(other());
             };
             if length == 0 {
                 return Ok(other());
             }
-            KeyAlgorithm::Hmac {
-                hash: HashAlgorithm::Sha256,
-                length,
-            }
+            // The digest from CKA_ALLOWED_MECHANISMS or the key type; a
+            // generic secret that names neither is taken as SHA-384.
+            let hash = if has(MechanismType::SHA256_HMAC) || key_type == P11KeyType::SHA256_HMAC {
+                HashAlgorithm::Sha256
+            } else {
+                HashAlgorithm::Sha384
+            };
+            KeyAlgorithm::Hmac { hash, length }
         } else {
             return Ok(other());
         };
@@ -919,7 +955,9 @@ impl Backend for Pkcs11Crypto {
         private: KeyUsages,
     ) -> Result<(P11Handle, P11Handle)> {
         let (mech_type, mech) = match curve {
-            Curve::P256 => (MechanismType::ECC_KEY_PAIR_GEN, Mechanism::EccKeyPairGen),
+            Curve::P256 | Curve::P384 => {
+                (MechanismType::ECC_KEY_PAIR_GEN, Mechanism::EccKeyPairGen)
+            }
             Curve::Ed25519 => (
                 MechanismType::ECC_EDWARDS_KEY_PAIR_GEN,
                 Mechanism::EccEdwardsKeyPairGen,
@@ -932,7 +970,7 @@ impl Backend for Pkcs11Crypto {
         )?;
         let storage = self.storage()?;
         let (pubh, privh) = self
-            .attempt(algorithm.name(), |allowed| {
+            .attempt(algorithm, |allowed| {
                 let mut pub_t = storage.clone();
                 pub_t.push(Attribute::Private(false));
                 pub_t.push(Attribute::EcParams(curve_params(curve).to_vec()));
@@ -980,7 +1018,7 @@ impl Backend for Pkcs11Crypto {
         self.require(mech_type, MechanismInfo::generate, "generate keys")?;
         let storage = self.storage()?;
         let object = self
-            .attempt(name, |allowed| {
+            .attempt(algorithm, |allowed| {
                 let mut t = storage.clone();
                 t.push(Attribute::Class(ObjectClass::SECRET_KEY));
                 t.push(Attribute::KeyType(secret_key_type(name)));
@@ -1006,7 +1044,7 @@ impl Backend for Pkcs11Crypto {
         let curve = key.curve();
         let storage = self.storage()?;
         let object = self
-            .attempt(algorithm.name(), |allowed| {
+            .attempt(algorithm, |allowed| {
                 let mut t = storage.clone();
                 t.push(Attribute::Class(ObjectClass::PUBLIC_KEY));
                 t.push(Attribute::KeyType(ec_key_type(curve)));
@@ -1035,7 +1073,7 @@ impl Backend for Pkcs11Crypto {
         let value = key.value();
         let storage = self.storage()?;
         let object = self
-            .attempt(algorithm.name(), |allowed| {
+            .attempt(algorithm, |allowed| {
                 let mut t = storage.clone();
                 t.push(Attribute::Class(ObjectClass::PRIVATE_KEY));
                 t.push(Attribute::KeyType(ec_key_type(curve)));
@@ -1071,7 +1109,7 @@ impl Backend for Pkcs11Crypto {
         self.check_gcm_wrapping(name, usages)?;
         let storage = self.storage()?;
         let object = self
-            .attempt(name, |allowed| {
+            .attempt(algorithm, |allowed| {
                 let mut t = storage.clone();
                 t.push(Attribute::Class(ObjectClass::SECRET_KEY));
                 t.push(Attribute::KeyType(secret_key_type(name)));
@@ -1119,36 +1157,42 @@ impl Backend for Pkcs11Crypto {
         self.require(MechanismType::ECDH1_DERIVE, MechanismInfo::derive, "derive")?;
         self.check_gcm_wrapping(derived.name(), usages)?;
         let point = self.public_of(public)?.raw();
+        let size = match private.algorithm() {
+            KeyAlgorithm::Ecdh { named_curve } => named_curve.size(),
+            _ => return Err(operation("not an ECDH key")),
+        };
         let derive = |t: &[Attribute]| {
             let params = Ecdh1DeriveParams::new(EcKdf::null(), &point);
             self.session()
                 .derive_key(&Mechanism::Ecdh1Derive(params), private.handle().object, t)
         };
-        if len < 32 {
+        if len < size {
             // WebCrypto takes the leftmost bits of the shared secret;
             // tokens differ on how CKD_NULL truncates (SoftHSM keeps the
-            // rightmost bytes). So derive all 32 bytes into a session
+            // rightmost bytes). So derive the whole secret into a session
             // object, keep the leftmost `len` and import those.
             let mut t = vec![
                 Attribute::Token(false),
                 Attribute::Class(ObjectClass::SECRET_KEY),
                 Attribute::KeyType(P11KeyType::GENERIC_SECRET),
-                Attribute::ValueLen(32u64.into()),
+                Attribute::ValueLen((size as u64).into()),
             ];
             t.extend(secrecy(true));
             let full = derive(&t).map_err(|e| p11("C_DeriveKey (ECDH)", e))?;
             let value = self.value(full);
             self.destroy(full);
             let value = value?;
-            if value.len() != 32 {
-                return Err(operation("the token's ECDH secret is not 32 bytes"));
+            if value.len() != size {
+                return Err(operation(format!(
+                    "the token's ECDH secret is not {size} bytes"
+                )));
             }
             return self.import_secret(derived, &value[..len], extractable, usages);
         }
         let name = derived.name();
         let storage = self.storage()?;
         let object = self
-            .attempt(name, |allowed| {
+            .attempt(derived, |allowed| {
                 let mut t = storage.clone();
                 t.push(Attribute::Class(ObjectClass::SECRET_KEY));
                 t.push(Attribute::KeyType(secret_key_type(name)));
@@ -1182,14 +1226,18 @@ impl Backend for Pkcs11Crypto {
         let name = derived.name();
         self.check_gcm_wrapping(name, usages)?;
         let storage = self.storage()?;
+        let prf = match params.hash {
+            HashAlgorithm::Sha384 => MechanismType::SHA384,
+            HashAlgorithm::Sha256 => MechanismType::SHA256,
+        };
         let object = self
-            .attempt(name, |allowed| {
+            .attempt(derived, |allowed| {
                 let salt = if params.salt.is_empty() {
                     HkdfSalt::Null
                 } else {
                     HkdfSalt::Data(params.salt)
                 };
-                let p = P11HkdfParams::new(MechanismType::SHA256, Some(salt), Some(params.info));
+                let p = P11HkdfParams::new(prf, Some(salt), Some(params.info));
                 let mut t = storage.clone();
                 t.push(Attribute::Class(ObjectClass::SECRET_KEY));
                 t.push(Attribute::KeyType(secret_key_type(name)));
@@ -1277,29 +1325,46 @@ impl Backend for Pkcs11Crypto {
         match algorithm {
             SignAlgorithm::Ecdsa(_) => {
                 self.require(MechanismType::ECDSA, MechanismInfo::sign, "sign")?;
-                let digest: [u8; 32] = Sha256::digest(data).into();
+                let curve = Curve::of(&key.algorithm());
+                let digest = ecdsa_digest(curve, data)?;
                 let raw = self
                     .session()
                     .sign(&Mechanism::Ecdsa, object, &digest)
                     .map_err(|e| p11("C_Sign (ECDSA)", e))?;
-                let sig = p256::ecdsa::Signature::from_slice(&raw).map_err(|_| {
+                let bad_len = || {
                     operation(format!(
                         "the token returned a {}-byte ECDSA signature",
                         raw.len()
                     ))
-                })?;
-                let sig = sig.normalize_s().unwrap_or(sig);
-                if let Some(PublicMaterial::P256(pk)) = &key.handle().public {
-                    use p256::ecdsa::signature::Verifier as _;
-                    p256::ecdsa::VerifyingKey::from(pk)
-                        .verify(data, &sig)
-                        .map_err(|_| {
-                            operation(
-                                "the token's signature does not verify against its public key",
-                            )
-                        })?;
+                };
+                let mismatch =
+                    || operation("the token's signature does not verify against its public key");
+                match curve {
+                    Some(Curve::P384) => {
+                        use p384::ecdsa::signature::Verifier as _;
+                        let sig =
+                            p384::ecdsa::Signature::from_slice(&raw).map_err(|_| bad_len())?;
+                        let sig = sig.normalize_s().unwrap_or(sig);
+                        if let Some(PublicMaterial::P384(pk)) = &key.handle().public {
+                            p384::ecdsa::VerifyingKey::from(pk)
+                                .verify(data, &sig)
+                                .map_err(|_| mismatch())?;
+                        }
+                        Ok(sig.to_bytes().to_vec())
+                    }
+                    _ => {
+                        use p256::ecdsa::signature::Verifier as _;
+                        let sig =
+                            p256::ecdsa::Signature::from_slice(&raw).map_err(|_| bad_len())?;
+                        let sig = sig.normalize_s().unwrap_or(sig);
+                        if let Some(PublicMaterial::P256(pk)) = &key.handle().public {
+                            p256::ecdsa::VerifyingKey::from(pk)
+                                .verify(data, &sig)
+                                .map_err(|_| mismatch())?;
+                        }
+                        Ok(sig.to_bytes().to_vec())
+                    }
                 }
-                Ok(sig.to_bytes().to_vec())
             }
             SignAlgorithm::Ed25519 => {
                 self.require(MechanismType::EDDSA, MechanismInfo::sign, "sign")?;
@@ -1322,9 +1387,13 @@ impl Backend for Pkcs11Crypto {
                 Ok(raw)
             }
             SignAlgorithm::Hmac => {
-                self.require(MechanismType::SHA256_HMAC, MechanismInfo::sign, "sign")?;
+                let KeyAlgorithm::Hmac { hash, .. } = key.algorithm() else {
+                    return Err(operation("not an HMAC key"));
+                };
+                let (m, mech) = hmac_mechanism(hash);
+                self.require(m, MechanismInfo::sign, "sign")?;
                 self.session()
-                    .sign(&Mechanism::Sha256Hmac, object, data)
+                    .sign(&mech, object, data)
                     .map_err(|e| p11("C_Sign (HMAC)", e))
             }
         }
@@ -1338,15 +1407,19 @@ impl Backend for Pkcs11Crypto {
         data: &[u8],
     ) -> Result<bool> {
         let object = key.handle().object;
-        let digest: [u8; 32];
+        let digest: Vec<u8>;
         let eddsa = Mechanism::Eddsa(EddsaParams::new(EddsaSignatureScheme::Pure));
+        let hmac = match key.algorithm() {
+            KeyAlgorithm::Hmac { hash, .. } => hmac_mechanism(hash),
+            _ => hmac_mechanism(HashAlgorithm::Sha384),
+        };
         let (m, mech, input): (_, &Mechanism, &[u8]) = match algorithm {
             SignAlgorithm::Ecdsa(_) => {
-                digest = Sha256::digest(data).into();
+                digest = ecdsa_digest(Curve::of(&key.algorithm()), data)?;
                 (MechanismType::ECDSA, &Mechanism::Ecdsa, &digest)
             }
             SignAlgorithm::Ed25519 => (MechanismType::EDDSA, &eddsa, data),
-            SignAlgorithm::Hmac => (MechanismType::SHA256_HMAC, &Mechanism::Sha256Hmac, data),
+            SignAlgorithm::Hmac => (hmac.0, &hmac.1, data),
         };
         self.require(m, MechanismInfo::verify, "verify")?;
         match self.session().verify(mech, object, input, signature) {
@@ -1421,7 +1494,8 @@ impl Backend for Pkcs11Crypto {
         }
         let name = key_algorithm.name();
         self.check_gcm_wrapping(name, usages)?;
-        let curve = rules::asymmetric_algorithm(key_algorithm).and_then(|a| Curve::of(&a));
+        let asymmetric = rules::asymmetric_algorithm(key_algorithm);
+        let curve = asymmetric.and_then(|a| Curve::of(&a));
         // A raw secret's length follows from the wrapped length; check it
         // before the token makes the key.
         let secret = match curve {
@@ -1439,9 +1513,14 @@ impl Backend for Pkcs11Crypto {
                 Some((len, rules::secret_algorithm(key_algorithm, len)?))
             }
         };
+        let made = match (asymmetric, &secret) {
+            (Some(a), _) => a,
+            (None, Some((_, a))) => *a,
+            (None, None) => return Err(operation("no algorithm for the unwrapped key")),
+        };
         let storage = self.storage()?;
         let object = self
-            .attempt(name, |allowed| {
+            .attempt(&made, |allowed| {
                 let mut t = storage.clone();
                 t.push(Attribute::Class(class_of(kind)));
                 match curve {

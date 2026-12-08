@@ -2,7 +2,7 @@
 name = "mw-key"
 version = "26.11.21"
 edition = "2024"
-description = "Keys in an HSM or PKCS#11 token behind a WebCrypto-shaped trait (SubtleCrypto): generate, derive, import, export, wrap, unwrap, encrypt, decrypt, sign, verify; a software backend for tests and the `mw-key` CLI (`just key`)"
+description = "Keys in an HSM or PKCS#11 token behind a WebCrypto-shaped trait (SubtleCrypto): generate, derive, import, export, wrap, unwrap, encrypt, decrypt, sign, verify, on the CNSA 1.0 floor (P-384, SHA-384, AES-256; older algorithms only verify, decrypt and unwrap); a software backend for tests and the `mw-key` CLI (`just key`)"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
@@ -10,8 +10,10 @@ license = "MIT OR Apache-2.0"
 # OpenSC, SoftHSM2 in tests): the module is dlopen()ed at run time.
 cryptoki = "0.10"
 # The software backend and the host side of the token backend (SPKI and
-# PKCS#8 encodings, SHA-256 before CKM_ECDSA, the verify-before-return).
-# Versions already in Cargo.lock where the workspace has them.
+# PKCS#8 encodings, SHA-384 before CKM_ECDSA, the verify-before-return).
+# Versions already in Cargo.lock where the workspace has them. p256 and
+# ed25519-dalek stay for keys made before the CNSA 1.0 floor (verify only).
+p384 = { version = "0.13", features = ["ecdsa", "ecdh", "pkcs8", "std"] }
 p256 = { version = "0.13", features = ["ecdsa", "ecdh", "pkcs8", "std"] }
 ed25519-dalek = { version = "2.2", features = ["pkcs8", "rand_core", "zeroize", "std"] }
 sha2 = "0.10.9"
@@ -21,6 +23,16 @@ aes-gcm = "0.10"
 aes-kw = { version = "0.2", features = ["alloc"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 zeroize = "1.8"
+
+[features]
+# `test_support::import_deprecated_key`: makes keys of the deprecated
+# (pre-CNSA 1.0) algorithms below the policy, as a token made before it
+# holds them, so the tests can check what such keys may still do. Only the
+# tests turn it on (the dev-dependency below); the CLI never calls it.
+test-support = []
+
+[dev-dependencies]
+mw-key = { path = ".", features = ["test-support"] }
 
 [[bin]]
 name = "mw-key"

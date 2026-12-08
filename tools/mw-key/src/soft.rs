@@ -7,9 +7,10 @@
 use crate::error::{Result, data, not_supported, operation};
 use crate::material::{Curve, PrivateMaterial, PublicMaterial};
 use crate::subtle::Backend;
-use crate::types::{AesGcmParams, CryptoKey, HkdfParams, KeyAlgorithm, KeyUsages, SignAlgorithm};
+use crate::types::{
+    AesGcmParams, CryptoKey, HashAlgorithm, HkdfParams, KeyAlgorithm, KeyUsages, SignAlgorithm,
+};
 use aes_gcm::aead::{Aead as _, KeyInit as _, Payload};
-use hmac::Mac as _;
 use rand_core::{OsRng, RngCore as _};
 use std::fmt;
 use std::sync::Arc;
@@ -105,6 +106,7 @@ impl Backend for SoftCrypto {
     ) -> Result<(SoftHandle, SoftHandle)> {
         let private = match curve {
             Curve::P256 => PrivateMaterial::P256(p256::SecretKey::random(&mut OsRng)),
+            Curve::P384 => PrivateMaterial::P384(p384::SecretKey::random(&mut OsRng)),
             Curve::Ed25519 => {
                 PrivateMaterial::Ed25519(ed25519_dalek::SigningKey::generate(&mut OsRng))
             }
@@ -177,13 +179,20 @@ impl Backend for SoftCrypto {
         _extractable: bool,
         _usages: KeyUsages,
     ) -> Result<SoftHandle> {
-        let (PrivateMaterial::P256(sk), PublicMaterial::P256(pk)) =
-            (private.handle().private()?, public.handle().public()?)
-        else {
-            return Err(not_supported("ECDH on a curve other than P-256"));
+        let bytes = match (private.handle().private()?, public.handle().public()?) {
+            (PrivateMaterial::P384(sk), PublicMaterial::P384(pk)) => {
+                let shared = p384::ecdh::diffie_hellman(sk.to_nonzero_scalar(), pk.as_affine());
+                Zeroizing::new(shared.raw_secret_bytes().to_vec())
+            }
+            (PrivateMaterial::P256(sk), PublicMaterial::P256(pk)) => {
+                let shared = p256::ecdh::diffie_hellman(sk.to_nonzero_scalar(), pk.as_affine());
+                Zeroizing::new(shared.raw_secret_bytes().to_vec())
+            }
+            _ => return Err(not_supported("ECDH between keys on different curves")),
         };
-        let shared = p256::ecdh::diffie_hellman(sk.to_nonzero_scalar(), pk.as_affine());
-        let bytes = shared.raw_secret_bytes();
+        if len > bytes.len() {
+            return Err(operation("longer than the ECDH secret"));
+        }
         Ok(handle(SoftKey::Secret(Zeroizing::new(
             bytes[..len].to_vec(),
         ))))
@@ -199,10 +208,16 @@ impl Backend for SoftCrypto {
         _usages: KeyUsages,
     ) -> Result<SoftHandle> {
         let salt = (!params.salt.is_empty()).then_some(params.salt);
-        let hk = hkdf::Hkdf::<sha2::Sha256>::new(salt, base.handle().secret()?);
+        let ikm = base.handle().secret()?;
         let mut out = Zeroizing::new(vec![0u8; len]);
-        hk.expand(params.info, &mut out)
-            .map_err(|_| operation("HKDF output too long"))?;
+        match params.hash {
+            HashAlgorithm::Sha384 => hkdf::Hkdf::<sha2::Sha384>::new(salt, ikm)
+                .expand(params.info, &mut out)
+                .map_err(|_| operation("HKDF output too long"))?,
+            HashAlgorithm::Sha256 => hkdf::Hkdf::<sha2::Sha256>::new(salt, ikm)
+                .expand(params.info, &mut out)
+                .map_err(|_| operation("HKDF output too long"))?,
+        }
         Ok(handle(SoftKey::Secret(out)))
     }
 
@@ -273,6 +288,12 @@ impl Backend for SoftCrypto {
         data: &[u8],
     ) -> Result<Vec<u8>> {
         match (algorithm, key.handle().0.as_ref()) {
+            (SignAlgorithm::Ecdsa(_), SoftKey::Private(PrivateMaterial::P384(sk))) => {
+                use p384::ecdsa::signature::Signer as _;
+                let sig: p384::ecdsa::Signature = p384::ecdsa::SigningKey::from(sk).sign(data);
+                let sig = sig.normalize_s().unwrap_or(sig);
+                Ok(sig.to_bytes().to_vec())
+            }
             (SignAlgorithm::Ecdsa(_), SoftKey::Private(PrivateMaterial::P256(sk))) => {
                 use p256::ecdsa::signature::Signer as _;
                 let sig: p256::ecdsa::Signature = p256::ecdsa::SigningKey::from(sk).sign(data);
@@ -283,12 +304,7 @@ impl Backend for SoftCrypto {
                 use ed25519_dalek::Signer as _;
                 Ok(sk.sign(data).to_bytes().to_vec())
             }
-            (SignAlgorithm::Hmac, SoftKey::Secret(k)) => {
-                let mut mac = <hmac::Hmac<sha2::Sha256> as hmac::Mac>::new_from_slice(k)
-                    .map_err(|_| operation("HMAC key"))?;
-                mac.update(data);
-                Ok(mac.finalize().into_bytes().to_vec())
-            }
+            (SignAlgorithm::Hmac, SoftKey::Secret(k)) => Ok(hmac(key, k, data, None)?.0),
             _ => Err(operation("the key's material does not match the algorithm")),
         }
     }
@@ -301,6 +317,15 @@ impl Backend for SoftCrypto {
         data: &[u8],
     ) -> Result<bool> {
         match (algorithm, key.handle().0.as_ref()) {
+            (SignAlgorithm::Ecdsa(_), SoftKey::Public(PublicMaterial::P384(pk))) => {
+                use p384::ecdsa::signature::Verifier as _;
+                let Ok(sig) = p384::ecdsa::Signature::from_slice(signature) else {
+                    return Ok(false);
+                };
+                Ok(p384::ecdsa::VerifyingKey::from(pk)
+                    .verify(data, &sig)
+                    .is_ok())
+            }
             (SignAlgorithm::Ecdsa(_), SoftKey::Public(PublicMaterial::P256(pk))) => {
                 use p256::ecdsa::signature::Verifier as _;
                 let Ok(sig) = p256::ecdsa::Signature::from_slice(signature) else {
@@ -315,14 +340,43 @@ impl Backend for SoftCrypto {
                     ed25519_dalek::Signature::from_slice(signature).map_err(|_| data_err())?;
                 Ok(pk.verify_strict(data, &sig).is_ok())
             }
-            (SignAlgorithm::Hmac, SoftKey::Secret(k)) => {
-                let mut mac = <hmac::Hmac<sha2::Sha256> as hmac::Mac>::new_from_slice(k)
-                    .map_err(|_| operation("HMAC key"))?;
-                mac.update(data);
-                Ok(mac.verify_slice(signature).is_ok())
-            }
+            (SignAlgorithm::Hmac, SoftKey::Secret(k)) => Ok(hmac(key, k, data, Some(signature))?.1),
             _ => Err(operation("the key's material does not match the algorithm")),
         }
+    }
+}
+
+/// HMAC of `data` with the digest `key`'s algorithm names: the tag, or
+/// (with `expected`) whether it matches, compared in constant time by
+/// `hmac`'s `verify_slice`.
+fn hmac(
+    key: &CryptoKey<SoftHandle>,
+    k: &[u8],
+    data: &[u8],
+    expected: Option<&[u8]>,
+) -> Result<(Vec<u8>, bool)> {
+    fn run<M: hmac::Mac + hmac::digest::KeyInit>(
+        k: &[u8],
+        data: &[u8],
+        expected: Option<&[u8]>,
+    ) -> Result<(Vec<u8>, bool)> {
+        let mut mac = <M as hmac::Mac>::new_from_slice(k).map_err(|_| operation("HMAC key"))?;
+        mac.update(data);
+        Ok(match expected {
+            Some(e) => (Vec::new(), mac.verify_slice(e).is_ok()),
+            None => (mac.finalize().into_bytes().to_vec(), true),
+        })
+    }
+    match key.algorithm() {
+        KeyAlgorithm::Hmac {
+            hash: HashAlgorithm::Sha384,
+            ..
+        } => run::<hmac::Hmac<sha2::Sha384>>(k, data, expected),
+        KeyAlgorithm::Hmac {
+            hash: HashAlgorithm::Sha256,
+            ..
+        } => run::<hmac::Hmac<sha2::Sha256>>(k, data, expected),
+        _ => Err(operation("not an HMAC key")),
     }
 }
 

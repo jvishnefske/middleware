@@ -25,22 +25,23 @@
 //!
 //! # Algorithms and mechanisms
 //!
+//! The floor is CNSA 1.0 (CNSSP-15): AES-256, SHA-384, ECDH and ECDSA on
+//! P-384 ([`suite`]).
+//!
 //! | WebCrypto | software | PKCS#11 |
 //! |---|---|---|
-//! | `generateKey` ECDSA P-256 | `p256` | `CKM_EC_KEY_PAIR_GEN`, `CKA_EC_PARAMS` prime256v1 |
-//! | `generateKey` ECDH P-256 | `p256` | `CKM_EC_KEY_PAIR_GEN`, private `CKA_DERIVE` |
-//! | `generateKey` Ed25519 | `ed25519-dalek` | `CKM_EC_EDWARDS_KEY_PAIR_GEN`, id-Ed25519 |
-//! | `generateKey` AES-GCM, AES-KW (128, 256) | `OsRng` | `CKM_AES_KEY_GEN`, `CKA_VALUE_LEN` |
-//! | `generateKey` HMAC SHA-256 | `OsRng` | `CKM_GENERIC_SECRET_KEY_GEN` |
-//! | `sign`/`verify` ECDSA SHA-256 | `p256::ecdsa` | SHA-256 on the host, then `CKM_ECDSA`; low S; verified before it is returned |
-//! | `sign`/`verify` Ed25519 | `ed25519-dalek` (`verify_strict`) | `CKM_EDDSA` (pure) |
-//! | `sign`/`verify` HMAC | `hmac` | `CKM_SHA256_HMAC` |
+//! | `generateKey` ECDSA P-384 | `p384` | `CKM_EC_KEY_PAIR_GEN`, `CKA_EC_PARAMS` secp384r1 |
+//! | `generateKey` ECDH P-384 | `p384` | `CKM_EC_KEY_PAIR_GEN`, private `CKA_DERIVE` |
+//! | `generateKey` AES-GCM, AES-KW (256) | `OsRng` | `CKM_AES_KEY_GEN`, `CKA_VALUE_LEN` |
+//! | `generateKey` HMAC SHA-384 | `OsRng` | `CKM_GENERIC_SECRET_KEY_GEN` |
+//! | `sign`/`verify` ECDSA P-384 SHA-384 | `p384::ecdsa` | SHA-384 on the host, then `CKM_ECDSA`; low S; verified before it is returned |
+//! | `sign`/`verify` HMAC SHA-384 | `hmac` | `CKM_SHA384_HMAC` |
 //! | `encrypt`/`decrypt` AES-GCM | `aes-gcm` | `CKM_AES_GCM` (`CK_GCM_PARAMS`) |
-//! | `deriveKey` ECDH | `p256::ecdh` | `CKM_ECDH1_DERIVE`, `CKD_NULL`, `CKA_VALUE_LEN` |
-//! | `deriveKey` HKDF SHA-256 | `hkdf` | `CKM_HKDF_DERIVE` (where the token has it) |
+//! | `deriveKey` ECDH P-384 | `p384::ecdh` | `CKM_ECDH1_DERIVE`, `CKD_NULL`, `CKA_VALUE_LEN` |
+//! | `deriveKey` HKDF SHA-384 | `hkdf` | `CKM_HKDF_DERIVE`, PRF `CKM_SHA384` (where the token has it) |
 //! | `wrapKey`/`unwrapKey` AES-KW | `aes-kw` (RFC 3394) | `C_WrapKey`/`C_UnwrapKey` with `CKM_AES_KEY_WRAP` |
 //! | `wrapKey`/`unwrapKey` AES-GCM | export + `aes-gcm` | `C_WrapKey`/`C_UnwrapKey` with `CKM_AES_GCM`, else (as WebCrypto defines it) export + `C_Encrypt`, `C_Decrypt` + import, for a key that also has `encrypt`/`decrypt`: a wrap-only AES-GCM key is `NotSupportedError` on such a token |
-//! | `importKey`/`exportKey` raw, spki, pkcs8 | `p256`, `ed25519-dalek`, `pkcs8` | `C_CreateObject`; export reads `CKA_EC_POINT` or `CKA_VALUE` and encodes on the host |
+//! | `importKey`/`exportKey` raw, spki, pkcs8 | `p384`, `pkcs8` | `C_CreateObject`; export reads `CKA_EC_POINT` or `CKA_VALUE` and encodes on the host |
 //!
 //! Key properties map to attributes: `extractable` is `CKA_EXTRACTABLE`
 //! (and `CKA_SENSITIVE` is its negation); the usages are `CKA_ENCRYPT`,
@@ -48,12 +49,45 @@
 //! `CKA_DERIVE` (for `deriveKey`), set to exactly the key's usages and
 //! read back (by label) as no more than those; the algorithm is
 //! also kept as `CKA_ALLOWED_MECHANISMS` where the token takes it, so a
-//! token reads an AES-KW key back as AES-KW. A token mechanism that is
-//! missing is a `NotSupportedError`, never a panic.
+//! token reads an AES-KW key back as AES-KW and an HMAC key with its
+//! digest (a generic secret without it reads as HMAC SHA-384). A token
+//! mechanism that is missing is a `NotSupportedError`, never a panic.
 //!
-//! Limits: P-256 is the only ECDSA/ECDH curve, SHA-256 the only digest,
-//! AES-GCM takes a 96-bit IV and a 128-bit tag, there is no JWK, no
-//! `deriveBits` and no RSA.
+//! Limits: AES-GCM takes a 96-bit IV and a 128-bit tag, there is no
+//! P-521, no JWK, no `deriveBits` and no RSA.
+//!
+//! # Defaults
+//!
+//! [`Suite`] maps a [`Purpose`] to an algorithm, and [`DEFAULT_SUITE`]
+//! (CNSA 1.0) is what callers without an opinion use:
+//! `Suite::cnsa1().for_purpose(Purpose::Sign)` is ECDSA P-384, `Encrypt`
+//! AES-256-GCM, `Wrap` AES-256-KW, `Agree` ECDH P-384, `Mac`
+//! HMAC-SHA-384; [`Suite::generate`] makes such a key with its default
+//! usages. `mw-key generate LABEL` with no algorithm uses it (`--for
+//! PURPOSE`). Moving to CNSA 2.0 (ML-DSA-87, ML-KEM-1024, LMS/XMSS for
+//! firmware) once tokens have it is a change to [`suite`] only.
+//!
+//! # Deprecated
+//!
+//! NSA's Cybersecurity Advisory of 2026-12-01, "Immediate Actions to Push
+//! Toward Post-Quantum Cryptography"
+//! (<https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF>),
+//! makes CNSA 1.0 the baseline for systems not yet on CNSA 2.0 and flags
+//! what is in neither. Deprecated here ([`suite::deprecated`]): ECDSA and
+//! ECDH on P-256, Ed25519, AES-128 (GCM and KW), HMAC, HKDF and ECDSA
+//! with SHA-256. [`rules`] refuses, for both backends alike, with a
+//! `NotSupportedError` saying "deprecated: not in CNSA 1.0":
+//!
+//! * generating, importing (any format), deriving or unwrapping such a key;
+//! * with an existing one (a token key made before the floor, found by
+//!   label): `sign`, `encrypt`, `wrapKey`, `deriveKey`, exporting its
+//!   private or secret material, and wrapping it. It may still `verify`,
+//!   `decrypt`, `unwrapKey` (into a CNSA 1.0 key) and export a public key.
+//!
+//! There is no override. Listing and deleting token keys are unaffected.
+//! The tests make such keys below the policy with
+//! `test_support::import_deprecated_key` (feature `test-support`, which
+//! only the tests enable).
 //!
 //! # PINs
 //!
@@ -73,10 +107,20 @@ pub mod pkcs11;
 pub mod rules;
 pub mod soft;
 mod subtle;
+pub mod suite;
 mod types;
+
+/// Test support: keys of deprecated algorithms made below the CNSA 1.0
+/// floor, as a token made before it holds them (`test-support` feature,
+/// which only the tests turn on; the CLI never calls it).
+#[cfg(feature = "test-support")]
+pub mod test_support {
+    pub use crate::subtle::import_deprecated_key;
+}
 
 pub use error::{Error, Result};
 pub use subtle::{Backend, SubtleCrypto};
+pub use suite::{DEFAULT_SUITE, Purpose, Suite};
 pub use types::{
     AesGcmParams, CipherAlgorithm, CryptoKey, CryptoKeyOrPair, CryptoKeyPair, DeriveAlgorithm,
     EcdhKeyDeriveParams, EcdsaParams, HashAlgorithm, HkdfParams, ImportAlgorithm, KeyAlgorithm,
