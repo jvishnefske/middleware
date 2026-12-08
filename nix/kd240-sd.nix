@@ -26,7 +26,7 @@ let
   # U-Boot runs this from the bootable FAT partition.
   bootScr = pkgs.runCommand "kd240-boot.scr" { nativeBuildInputs = [ pkgs.buildPackages.ubootTools ]; } ''
     cat > boot.cmd <<'EOF'
-    echo KD240: initrd at 0x18000000, clear of the kernel; booting the NixOS menu on ''${devtype} ''${devnum}:2
+    echo KD240: initrd at 0x18000000, clear of the kernel, booting the NixOS menu on ''${devtype} ''${devnum}:2
     setenv ramdisk_addr_r 0x18000000
     sysboot ''${devtype} ''${devnum}:2 any ''${pxefile_addr_r} /boot/extlinux/extlinux.conf
     EOF
