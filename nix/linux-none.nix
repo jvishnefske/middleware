@@ -138,6 +138,13 @@ let
     export CARGO_TARGET_DIR=$NIX_BUILD_TOP/cargo-target
     export CC_${targetLower}=${ccPrefix}cc
     export AR_${targetLower}=${ccPrefix}ar
+  '' + lib.optionalString (targetCpu == "aarch64") ''
+    # GCC's default outline atomics call libgcc's __aarch64_cas*/ldadd*
+    # helpers, which a libc-free link does not have (aws-lc-sys, under
+    # mw-wsgw's rustls: "undefined symbol: __aarch64_cas4_acq_rel"). Inline
+    # LSE-free atomics run on every ARMv8 core, the KD240's A53 included.
+    export CFLAGS_${targetLower}="-mno-outline-atomics"
+  '' + ''
     # C libraries built with cmake: there is no libc.a for its compiler
     # checks to link, so they build a static library instead.
     cat > $TMPDIR/linux-none.cmake <<EOF

@@ -7,6 +7,8 @@ let
   svc = cfg.systemd.services;
   fail = msg: throw "kd240-eval: ${msg}";
   need = cond: msg: if cond then true else fail msg;
+  servicePackages = [ cfg.services.mw-posix-node.package cfg.mw.zenohd.package ]
+    ++ lib.optional (cfg.services.mw-gateway.enable or false) cfg.services.mw-gateway.package;
 
   checks = [
     # Every expected service exists.
@@ -40,8 +42,22 @@ let
     # The zenohd router runs on loopback.
     (need (svc ? mw-zenohd) "no mw-zenohd service")
 
+    # Every service binary is built for the board: an x86_64 package
+    # evaluates, builds and flashes, then fails on the board with
+    # "Exec format error" (it did, for zenohd).
+    (need (lib.all (p: (p.passthru.target or null) == "aarch64-unknown-linux-none") servicePackages)
+      "a service package is not built for aarch64-unknown-linux-none: ${toString (map (p: "${p.name}=${p.passthru.target or "?"}") servicePackages)}")
+
     # No getty on the serial port the node owns.
     (need (!(svc."serial-getty@ttyPS1".enable or true)) "getty still on ttyPS1")
+
+    # The PSCI power-down idle state hard-locks a core within minutes.
+    (need (lib.elem "cpuidle.off=1" cfg.boot.kernelParams) "cpuidle not off (PSCI idle locks up the KD240)")
+
+    # A lockup panics and a panic reboots: the board never stays dead.
+    (need (lib.all (p: lib.elem p cfg.boot.kernelParams) [ "nmi_watchdog=panic" "softlockup_panic=1" "panic=10" ])
+      "lockup/panic kernel parameters missing: ${toString cfg.boot.kernelParams}")
+    (need (cfg.systemd.settings.Manager.RuntimeWatchdogSec or null != null) "no hardware watchdog")
 
     # The SD image is zstd-compressed.
     (need (cfg.image.extension == "img.zst") "image not img.zst")
