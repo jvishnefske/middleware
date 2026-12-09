@@ -39,6 +39,16 @@ jobs:
         with:
           extra_nix_config: |
             extra-platforms = aarch64-linux
+      # The Nix store, restored from and saved to the GitHub Actions cache,
+      # so the cross-compiled kernel and the Rust toolchain are not rebuilt
+      # on every run. Saved only after a successful job and only when the
+      # key (the Nix files and lock files) changed; GC keeps it under
+      # 5G, keeping what the build's out-links root.
+      - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-kd240-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'Cargo.lock', '**/*.nix') }}
+          restore-prefixes-first-match: nix-kd240-${{ runner.os }}-${{ runner.arch }}-
+          gc-max-store-size-linux: 5G
       - name: Evaluate and build the image
         run: |
           nix build -L --no-link .#checks.x86_64-linux.kd240-eval
