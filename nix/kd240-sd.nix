@@ -78,11 +78,23 @@ in
 
   # console=tty0: the USB-UART (ttyPS1) is left free for the middleware
   # node's local serial link (mwctl over serial). earlycon prints early
-  # boot messages; clk_ignore_unused keeps PL clocks alive.
-  boot.kernelParams = [ "console=tty0" "earlycon" "clk_ignore_unused" ];
+  # boot messages; clk_ignore_unused keeps PL clocks alive. The lockup and
+  # panic parameters are explained with the watchdog below.
+  #
+  # cpuidle.off=1: the DTB's only idle state, CPU_SLEEP_0, is a PSCI
+  # power-down through the factory QSPI firmware. With it, this mainline
+  # kernel hard-locked a core ("hard LOCKUP on cpu 3") 1-10 min after
+  # every boot; with cpuidle off the same board and image ran 30 min
+  # (and on). The cores idle in WFI instead: a little more power, no RT
+  # wake-up latency from a power-down.
+  boot.kernelParams = [ "console=tty0" "earlycon" "clk_ignore_unused" "cpuidle.off=1" ]
+    ++ [ "nmi_watchdog=panic" "softlockup_panic=1" "panic=10" ];
 
   # A hang reboots instead of leaving the board dead until someone power
-  # cycles it. systemd pets the SoC's hardware watchdog.
+  # cycles it. systemd pets the SoC's hardware watchdog. A hard or soft
+  # lockup panics (the default only logs it, and a board seen with "hard
+  # LOCKUP on cpu 3" stayed dead), and a panic reboots after 10 s. They
+  # are kernel parameters so they hold from boot, before sysctl runs.
   systemd.settings.Manager.RuntimeWatchdogSec = "30s";
   boot.kernel.sysctl."kernel.panic" = 10;
 

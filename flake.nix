@@ -211,7 +211,7 @@
           ./nix/kd240-sd.nix
           {
             services.mw-posix-node.package = rustArmCross.binaries.mw-posix-node;
-            mw.zenohd.package = rust.zenohd;
+            mw.zenohd.package = rustArmCross.zenohd;
             services.mw-gateway = lib.mkIf (binaryList ? mw-gateway) {
               enable = true;
               package = rustArmCross.binaries.mw-gateway;
@@ -392,7 +392,7 @@
         aarch64-static = import ./nix/tests/linux-none-elf.nix {
           inherit pkgs lib;
           name = "aarch64-static";
-          binaries = rustArmCross.binaries;
+          binaries = rustArmCross.binaries // { inherit (rustArmCross) zenohd; };
           machine = "AArch64";
         };
 
