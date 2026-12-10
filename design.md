@@ -6027,6 +6027,175 @@ Requirements, in implementation order:
 - [ ] ID6 The issuing CA and leaves reissued on P-384 (the first exception
   closed); `mw-pki` signs P-384 through `mw-key`.
 
+### A node trusts a code-signing CA, not one key (CS…)
+
+Today a node pins one payload key at `sys/trust/claim` (`loader::trust`),
+so every tool that deploys must hold *that* key: a file copied between
+machines, a token passed around, or a browser key no other tool can use.
+Here a node pins a **code-signing CA** instead, and accepts a commit or a
+control request signed by any key that CA certified for code signing. The
+CA certifies only keys enrolled through the identity flow (ID…), so OAuth
+decides who may sign and the node verifies a signature chain without ever
+talking to the issuer.
+
+Each tool (`mwctl`, aluda, the admin UI, a page) logs in on its own,
+generates its own key in its own store, enrols it with the `code-signing`
+profile and signs with it. They share nothing but the issuer and the CA.
+
+**CNSA 1.0 only.** Every signature in this section is ECDSA over P-384
+with SHA-384, and every digest is SHA-384: the suite `mw-key` already has
+(TK10, ID1). One algorithm, fixed by the pinned CA's kind, so a signature
+still cannot choose its own algorithm.
+
+Rejected, and why:
+
+- **The OAuth token verified on the node.** A token says "this user signed
+  in", not "this user approved this image": anything that holds it (the
+  wsgw endpoint, a tool's process, a log) could replay it for any image
+  while it is valid, which is the one thing wsgw must never be able to do.
+  A key-bound token (DPoP, `cnf`) fixes that and is then a certificate
+  with the issuer's key rotation, JSON and a clock added to the node.
+- **RSA-3072**, also CNSA 1.0. A 384-byte signature on the commit and
+  another in the certificate, with a 384-byte key in it, does not fit one
+  1024-byte frame (`MAX_RAW_FRAME`), and a second algorithm would let a
+  body choose which one is checked.
+- **P-256 and Ed25519.** Not CNSA 1.0. The `mw-payload-v1` boards that use
+  them are the existing exception (ID…); nothing new is built on them.
+- **Pinning the offline root.** The node would verify three signatures per
+  request (root → issuing CA → signer → message) and carry a second
+  certificate. It pins the code-signing issuing CA; replacing that CA
+  means re-claiming, with presence.
+
+#### The certificate
+
+A compact certificate, not X.509: a microcontroller verifies it with no
+ASN.1 parser, and its bytes are what is signed.
+
+| Field | Bytes | |
+| --- | --- | --- |
+| tag | 11 | `b"mw-cert-v1\0"` |
+| profile | 1 | 1 = code-signing; anything else is refused |
+| serial | 8 | u64 LE, unique per CA |
+| not_before, not_after | 8 + 8 | Unix seconds, u64 LE |
+| subject_len, subject | 1 + 0..64 | UTF-8, the enrolled name (`tool-<name>`) |
+| subject key | 49 | P-384, SEC1 compressed |
+| issuer key id | 48 | SHA-384 of the issuing CA's compressed key |
+| signature | 96 | ECDSA P-384/SHA-384 over every byte above, raw `r ‖ s` |
+
+230 to 294 bytes. The subject is asserted by the CA after an OAuth sign-in,
+so an evidence record can name the operator as *issuer-authenticated and
+node-verified*, where today the CN is only transport-asserted
+(`aluda/docs/fleet-rung.md` §3.1).
+
+#### What is signed, and the bodies
+
+- Commit: `b"mw-payload-v2\0" ‖ len u32 LE ‖ version u32 LE ‖ sha384(image)`
+  (70 bytes). The device hashes the image with SHA-384 while chunks stream
+  in. Body: `version u32 ‖ signature 96 ‖ certificate`, at most 394 bytes.
+- Control: `b"mw-control-v2\0" ‖ op u8 ‖ target 6 ‖ counter u64 LE`. Body:
+  `counter u64 ‖ signature 96 ‖ certificate`, at most 398 bytes.
+- Time: `b"mw-time-v1\0" ‖ now u64 LE` (see below). Body:
+  `now u64 ‖ signature 96 ‖ certificate`.
+- Claim: the CA's compressed key, 49 bytes. The length tells it from a v1
+  claim (32 or 33).
+
+All fit one frame with room for the link overhead, so no request is split.
+
+#### Rules on the node
+
+The trust record adds the CA key (kind P-384 CA) and `time_floor`, the
+latest time the node has seen vouched for. A request is accepted only if:
+
+1. the certificate's tag and profile are right, its issuer key id is
+   SHA-384 of the pinned CA key, and the CA's signature verifies;
+2. `not_before ≤ not_after`, and `not_after ≥ time_floor`: a certificate
+   that expired before a time the node has already seen is refused;
+3. where the node has authenticated time (a Linux node with NTS), also
+   `not_before ≤ now ≤ not_after`;
+4. the request's signature verifies with the certificate's subject key;
+5. the existing replay rules hold: `version > min_version` for a commit,
+   `counter` above the last accepted for a control request.
+
+Then `time_floor = max(time_floor, not_before)`, persisted with the record
+before the request takes effect. Any failure is `Denied`.
+
+A node claimed with a CA refuses every v1 body: no downgrade. A node
+claimed with a v1 key keeps the v1 rules unchanged.
+
+#### Time without a clock
+
+A microcontroller has no trusted clock, so it cannot ask "has this
+certificate expired?". It can ask "did it expire before something I have
+already seen?", which is what `time_floor` answers: every accepted
+certificate's `not_before` moves the floor forward. An idle node's floor
+does not move, though, so a leaked key keeps working on it until another
+signer comes along. `sys/trust/time` closes that gap: any code-signing
+certificate holder sends a signed `now`, and the node raises `time_floor`
+to it, never lowering it. The fleet tool does this on every contact. A
+`now` ahead of the true time can only make the node refuse valid
+certificates early, which costs availability, not integrity, and
+re-claiming fixes it.
+
+#### Revocation
+
+Code-signing certificates are short-lived: 24 hours by default, set per
+profile in the issuer's mapping (ID4). Removing a user's role stops the
+next issuance; their certificate stops working everywhere a time statement
+or a newer certificate has reached. There is no revocation list on the
+node.
+
+#### On the host
+
+- `mwctl enroll --profile code-signing` once per key; `mwctl` renews the
+  certificate itself before it expires while the OAuth session is valid
+  (`auth.json`), so an operator is not asked to sign in daily.
+- `MW_SIGNER` names the enrolled key; the certificate is read from beside
+  it (`cert`, as `enroll` writes it). The UX stays "name the signer once".
+- Keys are generated where they cannot be read back (ID step 2). P-384 is
+  required of the store: WebCrypto has it; PKCS#11 tokens and TPMs must be
+  checked (`tpm2_getcap ecc-curves`), since TPM 2.0 makes only P-256
+  mandatory. A store without P-384 cannot hold a code-signing key.
+- The code-signing issuing CA is P-384, separate from the mesh TLS issuing
+  CA, so a mesh leaf can never be a code-signing certificate. It lives in
+  an HSM or a TPM that has P-384; the offline root (already P-384) signs it.
+
+#### Costs
+
+- Two P-384 verifications per commit and per control request, on every
+  firmware: RP2350, ESP32 family, nRF52833, STM32G0B1, i.MX RT1050. They
+  must be measured (CS10). A board whose figure misses the budget is
+  listed as an exception here, not silently slow.
+- SHA-384 of the image on every board, replacing SHA-256 for v2.
+- The trust record grows by the CA key and `time_floor`.
+
+Requirements, in implementation order:
+
+- [ ] CS1 `mw-cert-v1`: encode, decode, sign and verify in `loader::trust`
+  (no_std), with a golden vector shared with the browser and `mw-key`.
+- [ ] CS2 The node rules above (`TrustState::claim_ca`, `accept_commit_v2`,
+  `accept_control_v2`, `accept_time`), each refusal tested, including a
+  v1 body on a CA-claimed node, a certificate under `time_floor`, a
+  certificate from another CA and a non-code-signing profile.
+- [ ] CS3 Streaming SHA-384 of the image in the loader for v2 commits.
+- [ ] CS4 The trust record carries the CA kind and `time_floor`, persisted
+  before acting, on every firmware.
+- [ ] CS5 The admin server issues `mw-cert-v1` for the `code-signing`
+  profile (ID5) from a P-384 code-signing issuing CA, lifetime from the
+  profile mapping (ID4).
+- [ ] CS6 `mwctl trust claim --ca <CERT|KEY>` pins the code-signing CA;
+  `mwctl` signs v2 commits and controls with `MW_SIGNER` plus its
+  certificate, and renews the certificate before expiry.
+- [ ] CS7 `sys/trust/time`; `mwctl` and aluda send it on every contact
+  with a claimed v2 node.
+- [ ] CS8 The page signs v2 with a WebCrypto P-384 key (`extractable:
+  false`) and its own enrolled certificate.
+- [ ] CS9 `sys/trust/info` reports the pinned CA, `time_floor` and the
+  last accepted certificate's subject and serial, for evidence records.
+- [ ] CS10 P-384 verification time measured on each firmware; budget 2 s
+  per request on the slowest supported board.
+- [ ] CS11 aluda's evidence record names the signer as the certificate's
+  subject and serial, verified by the node (CS9), not tool-asserted.
+
 ### No fuse or OTP writes (NF…)
 
 Nothing in this repository burns a microcontroller's one-time-programmable
