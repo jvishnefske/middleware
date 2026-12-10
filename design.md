@@ -6196,6 +6196,379 @@ Requirements, in implementation order:
 - [ ] CS11 aluda's evidence record names the signer as the certificate's
   subject and serial, verified by the node (CS9), not tool-asserted.
 
+### CNSA 1.0 along the signal path (CN…)
+
+An audit of every place the path from a microcontroller's reset vector to
+an operator's browser authenticates or encrypts something, bottom-up, and
+what each needs for CNSA 1.0 (ECDSA and ECDH P-384, SHA-384, AES-256-GCM)
+and TLS 1.3 only. On TLS that means one cipher suite,
+`TLS_AES_256_GCM_SHA384`, one group, `secp384r1`, and one signature scheme,
+`ecdsa_secp384r1_sha384`. Payloads, control requests and certificates are
+already specified on CNSA 1.0 (CS…, ID…); this section lists the rest and
+cross-references those instead of repeating them.
+
+**Firmware images are ECDSA P-384 / SHA-384 too**, signed by a release
+key (CN6) in an `mw-firmware-v2` trailer whose `alg` byte leaves room for
+another kind later (CN3). What does not fit is the bootloader:
+
+- A P-384 verifier does not fit a small bootloader. Measured: a
+  `thumbv7em-none-eabihf` binary that verifies one ECDSA P-384/SHA-384
+  signature with `p384` 0.13.1 has 113 528 bytes of `.text` at
+  `opt-level = "z"` (the largest functions are `fiat_p384_scalar_mul` and
+  `fiat_p384_mul`); SHA-384 alone is about 12 KiB, and the builds measured
+  in the audit came to about 111–154 KB of `.text` for verify plus
+  SHA-384. The nRF52 bootloader is 6 776 bytes of `.text` today, in a
+  16 KiB region; the STM32G0B1 (`stm32g0b1cb`) has 128 KiB of flash in all.
+- So the **application** verifies the signature, before commit, as
+  `fw_ota` does today, and writes a **commit record** naming the image's
+  digest only after the signature verified. The bootloader checks at every
+  boot only that the slot's digest matches that record (CN5): integrity,
+  and "only an image that passed verification gets a record".
+- What the record does not protect: anyone who can write flash writes an
+  image and a record alike, through SWD, DFU or BOOTSEL (the table below),
+  and so can code running in the application. That is the same physical
+  boundary as NF…, not a second one.
+- Where a board has room (the RP2350's slots, the i.MX RT1050's flash; the
+  nRF52 only if its bootloader region is grown and that is judged worth
+  the application space), `mw-boot` also verifies the P-384 trailer at
+  every boot. That is a per-board requirement, decided on the size
+  measured in CN2.
+
+Everything here is CNSA 1.0: payloads, control requests, time statements,
+certificates (CS…) and firmware (CN3, CN6) are ECDSA P-384/SHA-384. The
+CNSA 2.0 change points are LMS (or XMSS) for software and firmware signing,
+a new `alg` kind in the same trailer and bodies, and
+ML-DSA-87 for the rest, made in `mw-key`'s suite (ID step 2).
+
+#### The root of trust without fuses
+
+NF… forbids every fuse and OTP write, and every ROM-enforced secure boot
+here needs one: the RP2350 bootrom checks a signature only against a key
+hash in OTP (`BOOTKEY`) with secure boot enabled in OTP; ESP32 Secure Boot
+v2 keeps its key digest in eFuse; i.MX RT HAB keeps the SRK hash in fuses;
+the STM32G0's securable area and RDP level 2 are option bytes (NF5). So no
+boot ROM here verifies anything, and the **first mutable stage is the root
+of trust**: `mw-boot` (CN4) on every board, and the boot ROM's image check
+only for integrity. Where `mw-boot` has no P-384 verifier, it trusts the
+commit record the verifying application wrote (CN5), so the root there is
+`mw-boot` plus the application that wrote the record.
+
+That root is only as good as physical access control to the paths that
+replace it, all of which stay open:
+
+| Board | Path that bypasses `mw-boot` | Needs |
+| --- | --- | --- |
+| micro:bit v2 (nRF52833) | SWD through the DAPLink, on the same USB cable as the VCOM (`0d28:0204`, probe-rs) | the USB port |
+| RP2350 | BOOTSEL (USB mass storage, PICOBOOT), SWD | the button or the debug pins |
+| STM32G0B1 | the ROM bootloader's USB DFU (BOOT0 / `nBOOT` selection), SWD | the BOOT pin or the debug pins |
+| i.MX RT1050 | the serial downloader (BOOT_MODE pins), SWD/JTAG | the pins |
+| ESP32 family | ROM UART download mode (only an eFuse disables it) | the UART and the strapping pin |
+
+Classification under NF:
+
+- **nRF52 UICR** (APPROTECT, the protection of the bootloader's pages) is
+  not OTP: `ERASEALL` through the CTRL-AP clears it together with all
+  flash. NF does not forbid it; this design does not write it either
+  (`bootloader-nrf52` never writes UICR, `lib.rs:17`). A lock that a full
+  erase removes protects secrets against readout, but the same erase lets
+  the bootloader be replaced, so it adds nothing to the root. The ACL
+  peripheral, set by `mw-boot` at every reset and volatile, is allowed: it
+  keeps the *application* from rewriting the bootloader's pages (CN7).
+- **STM32 option bytes** are flash-backed and rewritable, except RDP
+  level 2, which is permanent. NF5 forbids writing them at all, and this
+  section keeps that: no WRP over `mw-boot`.
+- **Flash anti-rollback.** The version floor lives in flash (the update
+  record), so someone with physical access can roll a board back by
+  rewriting it. Over the mesh, rollback stays refused.
+
+What can be claimed, and what cannot:
+
+- Yes: **"every firmware image is ECDSA P-384-verified before commit,
+  and checked against its commit record at every boot"** (and
+  signature-verified at every boot on the boards CN2 lists);
+  **"authenticated updates"** over every link; **"no downgrade over the
+  mesh"**; payloads and control requests authenticated by a code-signing
+  CA (CS…).
+- No: **"secure boot"**, "hardware root of trust", "tamper-resistant",
+  "rollback protection" against someone holding the board. Anyone with the
+  paths in the table above can run any code, including a different
+  `mw-boot` with a different pinned key.
+
+#### The layers, bottom-up
+
+| # | Layer | Today | CNSA 1.0 / TLS 1.3 | Gap |
+| --- | --- | --- | --- | --- |
+| 1 | Boot ROM, first stage | RP2350 bootrom A/B + TBYB, no signature; nRF52 own bootloader, unsigned; STM32 ROM DFU; RT1050 ROM → `imxrt-boot`; ESP ROM → esp-idf second stage; ESP8266 ROM | not applicable (no ROM verification without fuses) | no common bootloader; none verifies a signature |
+| 2 | Firmware image | `fw_ota` commit: Ed25519 or P-256 over `mw-firmware-v1` with SHA-256; boot-time checks are SHA-256 integrity only (nRF52, RT1050) | no | signature at commit only, not at boot; not on nRF52, STM32, ESP |
+| 3 | Payloads | `loader::trust` `mw-payload-v1`: Ed25519 / P-256, SHA-256 | no | CS1–CS4 |
+| 4 | MCU links | serial/UDP: CRC only; ESP-NOW `encrypt: false`; `mtls_lite` TLS 1.3 `TLS_AES_128_GCM_SHA256`, ECDHE P-256, CertificateVerify P-256 | TLS 1.3 yes; CNSA no | suite, group, scheme (CN13, CN14) |
+| 5 | Gateway, posix node, KD240 | zenoh `tls/` client with mTLS; sshd OpenSSH defaults; `timesyncd` NTP | TLS 1.3 yes; CNSA no; SSH no | provider (CN15), sshd (CN19), NTS (CN20) |
+| 6 | Zenoh router, mesh TLS | `zenoh-link-tls` 1.10.1: TLS 1.3 only with mTLS; ring defaults (AES-128, ChaCha20, X25519); leaves P-256; plaintext `tcp/0.0.0.0:7447` in `deploy/zenoh` | partly | provider (CN15, CN16), listeners (CN17), ID6 |
+| 7 | wsbridge, wsgw, browser | wsbridge rustls safe defaults + `tls12`; wsgw behind an ingress; page signs with P-256 / Ed25519, key backup PBKDF2-HMAC-SHA-256 | no | CN18, CN21, CN22, CS8 |
+| 8 | Host tools, PKI | `mw-key` CNSA 1.0; `mwctl` PKCS#11 P-256 / Ed25519 only; `mw-pki` root P-384, issuing CA P-256 | partly | ID2, ID5, ID6, CS6, CN6 |
+
+**1. Boot ROM and first stage.** Per board, today:
+
+- RP2350 (`firmware-rp`): the bootrom picks partition A or B from the
+  partition table and runs the image with try-before-you-buy
+  (`fw_ota::picobin`, `firmware-rp/src/ota`). No second stage. Without OTP
+  secure boot the bootrom verifies no signature; an image may carry a
+  SHA-256 hash, which is integrity only.
+- nRF52833 (`bootloader-nrf52`, 16 KiB at `0x0`): jumps to `0x4000`, or,
+  with button A held or an invalid vector table, reflashes over the VCOM
+  UART. The `MWFW` header's CRC-32 protects the header, SHA-256 the image
+  (`lib.rs:36–53`, `parse_header`, `digest_matches`); there is no
+  signature, so the reflash path is authenticated only by the button.
+- STM32G0B1 (`firmware-stm32`, `stm32g0b1cb`: 128 KiB flash): the
+  application is linked at `0x0800_0000` (embassy `memory-x`); updates
+  are the ROM's USB DFU (`just provision-stm32-dfu`). No `fw_ota`, no
+  `trust`.
+- i.MX RT1050 (`firmware-imxrt`): the ROM boots `imxrt-boot` from block 0
+  (`boot_header`), which copies a slot into SDRAM and checks its SHA-256
+  (`ab::header::check_copy`) before jumping. Integrity only.
+- ESP32 family (`firmware/`): ROM → esp-idf's second stage
+  (`esp-bootloader-esp-idf` 0.6, Secure Boot v2 off) → the app. No
+  `fw_ota`; flashing is espflash over the ROM's download mode.
+- ESP8266 (`firmware-esp8266`): ROM → image; download mode. Out of scope
+  for CN (no secure storage, no room): it stays an unauthenticated-boot
+  board, listed here.
+
+Fix: one bootloader, `mw-boot`, checking the commit record at every boot
+and, where the board has room, the P-384 signature (CN3–CN11).
+
+**2. Firmware image.** `fw_ota` (`src/fw_ota.rs:46–88`): `sys/fw/begin`
+carries `[len][version][sha256 32]`; `sys/fw/commit` carries an Ed25519
+signature by the pinned payload key over the 64-byte
+`b"mw-firmware-v1\0" ‖ len ‖ version ‖ slot ‖ node id 8 ‖ sha256`
+(`fw_ota::wire::signed_message`, `MESSAGE_LEN` 64), or a release
+certificate (`loader::release`, `mw-release-v1`, SHA-256) signed by the
+same key. An unclaimed device accepts any commit (trust on first use). The
+signature is checked once, at commit; nothing checks it at boot, so an
+image written over SWD or by a bug runs. Neither algorithm is CNSA.
+
+Fix: `mw-firmware-v2`, an ECDSA P-384/SHA-384 signature by the release
+key in the image's trailer, verified by the application before commit; at
+every boot the commit record, and the signature on boards with room (CN3,
+CN5, CN2).
+
+**3. Payloads.** `loader::trust` (`src/loader/trust.rs:13–117`):
+`mw-payload-v1` and `mw-control-v1`, Ed25519 or P-256 (`KeyKind`),
+SHA-256. Not CNSA. Fixed by CS1–CS4 (P-384 code-signing CA,
+`mw-payload-v2`, streaming SHA-384); the verification cost is CS10. No new
+requirement here.
+
+**4. MCU links.**
+
+- Serial (`serial::frame`, COBS) and UDP (`src/udp.rs`, one frame per
+  datagram): CRC-16/CCITT for errors, no authentication or encryption.
+- ESP-NOW: peers are added with `encrypt: false`, `lmk: None`
+  (`firmware/src/shell/radio.rs:302–304`). Its CCMP would be AES-128 with
+  a shared key, which is not CNSA, so it stays off.
+- BLE: no pairing or link encryption is used.
+
+These links carry no secret and grant no authority: a claimed node acts on
+`sys/fw`, `sys/payload` and control keys only with a signature (layer 2,
+CS…), whatever link it came over. That is the claim, and the only one:
+**authenticated, not confidential**. A link that needs confidentiality uses
+`mtls_lite`.
+
+`mtls_lite` (`src/mtls_lite/tls.rs`, feature `mtls-lite`, no firmware
+enables it yet): embedded-tls 0.19.0, TLS 1.3 only, `pub type Suite =
+Aes128GcmSha256` (`tls.rs:44`), CertificateVerify by the `SecureChip` as
+`EcdsaSecp256r1Sha256` (`tls.rs:118–176`). The chain check already
+verifies a P-384 anchor (`x509.rs:18`, `:260`; the feature enables
+`embedded-tls?/p384`). What embedded-tls 0.19.0 has:
+
+- `Aes256GcmSha384` (`config.rs:54`, `Hash = Sha384`): the CNSA suite is
+  a type swap.
+- `SignatureScheme::EcdsaSecp384r1Sha384` (`signature_algorithms.rs:19`)
+  and its verification behind the `p384` feature (`pki.rs:185`); the
+  provider's signer returns any scheme (`CryptoProvider::signer`).
+- **Not** P-384 key exchange: the ephemeral key is `p256::ecdh::
+  EphemeralSecret` (`handshake/client_hello.rs:6`, `:52`), the key share
+  is hard-coded `NamedGroup::Secp256r1` (`client_hello.rs:113`) and the
+  shared secret is P-256 (`server_hello.rs:10`). `NamedGroup::Secp384r1`
+  exists only as a code point.
+
+Fix: CN13 (suite and scheme), CN14 (a P-384 key share in embedded-tls).
+The board key on P-384 needs a P-384 `SecureChip` (ID6, the first
+exception).
+
+**5. Gateway, posix node, KD240.** `gateway` and `mw-posix-node` speak
+zenoh over `tls/` with `enable_mtls=true;verify_name_on_connect=true`
+(`zenoh::ClientTls`, `src/zenoh.rs:337`, `:445`), so layer 6 applies to
+them. The KD240 image adds:
+
+- sshd with key-only login (`nix/common/ssh.nix`) on OpenSSH's default
+  algorithms (curve25519, ChaCha20-Poly1305, AES-128, Ed25519): not CNSA.
+- `services.timesyncd.enable = true` (`nix/kd240.nix:99`): unauthenticated
+  NTP, so CS rule 3 (certificate dates against authenticated time) is not
+  available on the KD240 today.
+- Istio (`grpc::istio`): plaintext h2c to the sidecar (I5); mesh mTLS is
+  Envoy's, with Istio's default minimum TLS 1.2.
+
+Fix: CN15, CN19, CN20, CN23.
+
+**6. Zenoh router and mesh TLS.** `deploy/zenoh/mtls/zenohd.json5`
+listens on `tls/0.0.0.0:7447` with `enable_mtls: true`. `zenoh-link-tls`
+1.10.1 then builds `ServerConfig::builder_with_protocol_versions(&[&TLS13])`
+(`utils.rs:244`) and the client likewise (`:405`), so TLS 1.3 only. It
+does not restrict suites or groups: it installs ring's default provider
+(`utils.rs:229`), which offers AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305
+and X25519, secp256r1, secp384r1. Without mTLS it uses
+`ServerConfig::builder()` (TLS 1.2 and 1.3). The install ignores an
+already-installed provider (`utils.rs:233–236`), so a process that installs
+a CNSA provider first gets it on every zenoh TLS link. Leaves and the
+issuing CA are P-256 (ID6). `deploy/zenoh/config.json5:6` and
+`deploy/zenoh/zenohd.yaml:28` listen on plaintext `tcp/0.0.0.0:7447`.
+
+Fix: CN15 (in-process), CN16 (the router binary, with ZK2's fork), CN17
+(no plaintext listener off loopback), ID6.
+
+**7. wsbridge, wsgw, browser.** `zenoh::wsbridge::connector`
+(`src/zenoh/wsbridge.rs:207–219`): ring's default provider and
+`with_safe_default_protocol_versions()`, with `tokio-rustls` built with
+`tls12` (`Cargo.toml:138`, dev `:181`), so TLS 1.2 and every default suite
+are accepted. `mw-wsgw` listens on loopback behind an ingress that
+terminates the browser's TLS (`docs/wsgw.md`), and calls the issuer with
+`reqwest` (`rustls`, `wsgw/Cargo.toml:38`). The page signs payloads with
+P-256 or Ed25519 (`web/src/trust/crypto.ts:39–44`, SHA-256) and wraps its
+key backup in AES-256-GCM under PBKDF2-HMAC-**SHA-256** (`crypto.ts:17–19`).
+
+Fix: CN18 (wsbridge), CN21 (ingress), CN22 (backup KDF), CS8 and ID3 (page
+signing key).
+
+**8. Host tools and PKI.**
+
+- `mw-key`: CNSA 1.0 suite (`tools/mw-key/src/suite.rs:88–99`): met (ID1).
+- `mwctl` PKCS#11 signing: P-256 or Ed25519 only; a P-384 key is refused
+  (`tools/mwctl/src/pkcs11.rs:221–223`, test `:631–632`). Fixed by CS6/ID5.
+- `mw-pki`: offline root P-384 (`PKCS_ECDSA_P384_SHA384`); issuing CA and
+  leaves P-256 through `SecureChip` (`tools/mw-pki/src/main.rs:93`). ID6.
+- Enrolment (`mwctl enroll`, `auth`): `reqwest` with its default rustls
+  provider and versions. CN18 covers it.
+- Firmware signing: new, a P-384 release key (CN6).
+
+#### Requirements, in implementation order
+
+Starting at the bootloader. Each is closed by a test named beside it.
+
+- [ ] CN1 One ECDSA P-384/SHA-384 verify-only function (no_std, no
+  allocation, no unsafe) over `(key, message, signature)` with streaming
+  SHA-384, shared by `loader::trust` (CS1, CS2) and `mw-boot`, so the
+  bootloader links the same code, not a second copy. Its vectors and
+  refusals are CS1's and CS2's, not repeated; CN3 adds the trailer's.
+- [ ] CN2 Size and time per board, for the RP2350, nRF52833, STM32G0B1,
+  i.MX RT1050 and ESP32 family: `.text` of CN1 in a bootloader build and
+  in the application, and the time to verify one CN3 trailer. Verify time
+  per request is CS10's measurement, recorded once for both. The figures
+  fix, per board, whether `mw-boot` verifies at boot (CN5) and whether
+  the STM32G0B1 can hold an application verifier (CN9); both are written
+  here.
+- [ ] CN3 `mw-firmware-v2`: an image trailer `b"mw-firmware-v2\0" ‖ alg
+  u8 ‖ len u32 LE ‖ version u32 LE ‖ chip u32 LE ‖ sha384(image) ‖
+  signature`, the signature over everything before it. `alg` 1 is ECDSA
+  P-384/SHA-384, raw `r ‖ s`, 96 bytes (a 172-byte trailer); every other
+  value is refused (2 is reserved for HSS/LMS). Encode, decode and
+  verify on the host and the device, one golden vector shared with
+  `mwctl`.
+- [ ] CN4 `mw-boot`: one no_std crate holding the boot decision extracted
+  from `fw_ota::record`/`machine`, `firmware-imxrt`'s `ab::boot` and
+  `bootloader-nrf52`'s, behind a board seam (flash read/write/erase,
+  watchdog, reset cause, jump). The existing decision and power-cut tests
+  (RT6, RT8, the nRF52 crate's) run against it unchanged.
+- [ ] CN5 Commit record and boot check. `fw_ota` verifies the slot's CN3
+  trailer against the release key (CN6) before commit and only then
+  writes the commit record `slot ‖ len ‖ version ‖ digest`, persisted
+  before the commit takes effect; it stops accepting v1 commits on a
+  `mw-boot` board. The digest is SHA-256 of the image (the hash the
+  bootloaders already have, in hardware on the RP2350 and RT1050), or
+  SHA-384 on a board that verifies at boot; it is an integrity check, not
+  a CNSA claim. `mw-boot` hashes the chosen slot before every jump and
+  boots it only if the digest matches its record; on a board CN2 lists as
+  verifying at boot it also verifies the trailer. A failure falls back to
+  the other slot, else stays in update mode. Tested with a valid, a
+  corrupted, a foreign-key and an unrecorded image.
+- [ ] CN6 Release signer: an ECDSA P-384 key labelled `mw-release`,
+  generated in an HSM or PKCS#11 token (ID step 2) at `mw-pki`'s ceremony;
+  `mwctl fw sign` signs CN3 trailers through PKCS#11 (P-384 there comes
+  with CS6/ID5). ECDSA keeps no signer state. The public key is compiled
+  into `fw_ota` and `mw-boot`. Tested: a round trip against CN3's vector,
+  and a P-256 or Ed25519 key refused.
+- [ ] CN7 nRF52 port: `bootloader-nrf52` runs `mw-boot` in its 16 KiB
+  region with the commit-record check (SHA-256, as today). It verifies no
+  signature unless CN2's figure and the application space given up make
+  growing the region worth it, decided here. The UART reflash path stays
+  a physical path (button A), like SWD in the table above. It sets the
+  ACL write protection over its own pages at every reset and still never
+  writes UICR.
+- [ ] CN8 i.MX RT port: `imxrt-boot` runs `mw-boot`, which verifies the
+  P-384 trailer at every boot (size and time from CN2); the record's
+  SHA-256 by the DCP.
+- [ ] CN9 STM32G0B1 port: `mw-boot` at `0x0800_0000` with the
+  commit-record check, the application above it, within the 128 KiB of the
+  `stm32g0b1cb`; `fw_ota` on the application only if CN2 shows the
+  verifier and the application fit a slot, otherwise the board has no
+  firmware update over the mesh and is listed here as an exception. ROM
+  DFU stays a physical bypass (table above); no option byte is written
+  (NF5).
+- [ ] CN10 RP2350 port: the bootrom chain-loads `mw-boot` from its
+  partition (`rom_chain_image`); the A/B choice and try-before-you-buy
+  move into `mw-boot`, which verifies the P-384 trailer at every boot
+  (size and time from CN2). NF4 holds: no image carries an OTP rollback
+  version.
+- [ ] CN11 ESP32 family: a Rust second stage running `mw-boot` replaces
+  esp-idf's, with the commit-record check, and the P-384 trailer at boot
+  only if CN2 shows it fits the second stage's region; last, after
+  CN7–CN10. ESP8266 is excluded.
+- [ ] CN12 `mwctl`/`mw-release` produce only CN3 images for a `mw-boot`
+  board and refuse a v1 commit for one.
+- [ ] CN13 `mtls_lite` on `Aes256GcmSha384` and
+  `EcdsaSecp384r1Sha384` for its CertificateVerify, refusing any other
+  suite or scheme from the router; tested against a rustls server offering
+  only AES-128. The board's P-384 key waits for ID6.
+- [ ] CN14 P-384 key share in embedded-tls (ephemeral key, key share and
+  shared secret generic over the group), proposed upstream, a pinned fork
+  in `[patch.crates-io]` until merged; `mtls_lite` offers `secp384r1`
+  only. Tested by a handshake with a rustls server restricted to
+  `secp384r1`.
+- [ ] CN15 One CNSA rustls provider in `middleware` (ring:
+  `TLS13_AES_256_GCM_SHA384`, `SECP384R1`, ECDSA P-384/SHA-384 verification),
+  installed with `install_default` before zenoh opens in `gateway`,
+  `mw-posix-node`, `mw-wsgw` and `mwctl`. Tested: a session to a router
+  offering only AES-128 or X25519 fails.
+- [ ] CN16 The router uses the same provider: built from this repository
+  on ZK2's `zenoh-link-tls` fork, which also makes a router without mTLS
+  TLS 1.3 only.
+- [ ] CN17 No zenoh listener on a non-loopback `tcp/`, `udp/` or `ws/`
+  locator in `deploy/` or `nix/` (`deploy/zenoh/config.json5`,
+  `zenohd.yaml` fixed); WS sits behind CN21.
+- [ ] CN18 `wsbridge` and every `reqwest` client (`mwctl auth`, `enroll`,
+  `mw-wsgw`) use the CN15 provider with TLS 1.3 only; the `tls12` feature
+  of `tokio-rustls` is removed from `Cargo.toml`. Tested: a TLS 1.2-only
+  server is refused.
+- [ ] CN19 KD240 and every appliance image: sshd with `Ciphers
+  aes256-gcm@openssh.com`, `KexAlgorithms ecdh-sha2-nistp384`, host and
+  user keys `ecdsa-sha2-nistp384` (`nix/common/ssh.nix`, a NixOS test
+  that `ssh -Q`-negotiates nothing else).
+- [ ] CN20 KD240: chrony with NTS instead of `timesyncd`, so CS rule 3
+  applies on Linux nodes.
+- [ ] CN21 The wsgw ingress: TLS 1.3 minimum, curves `secp384r1`, an ECDSA
+  P-384 certificate. If the ingress cannot exclude
+  `TLS_AES_128_GCM_SHA256` or ChaCha20 for TLS 1.3 (Go's `crypto/tls`
+  cannot), that is listed here as an exception with its end.
+- [ ] CN22 The page's key backup: PBKDF2-HMAC-SHA-384 for new files;
+  version 1 files still open.
+- [ ] CN23 Istio mesh mTLS: `minProtocolVersion: TLSV1_3` and ECDH curve
+  P-384 in the mesh configuration shipped here.
+- [ ] CN24 CI guard `scripts/check-tls.sh`: lists every TLS configuration
+  site (rustls and embedded-tls builders, `tokio-rustls`/`reqwest`
+  features, zenoh endpoints and listeners, sshd and ingress settings) and
+  fails on `tls12`, `with_safe_default_protocol_versions`, a rustls
+  builder without the CN15 provider, `Aes128GcmSha256`, a non-loopback
+  plaintext listener or a site not on the list. Checked against planted
+  violations, as NF1.
+
 ### No fuse or OTP writes (NF…)
 
 Nothing in this repository burns a microcontroller's one-time-programmable
