@@ -6046,6 +6046,7 @@ profile and signs with it. They share nothing but the issuer and the CA.
 with SHA-384, and every digest is SHA-384: the suite `mw-key` already has
 (TK10, ID1). One algorithm, fixed by the pinned CA's kind, so a signature
 still cannot choose its own algorithm.
+CNSA 2.0 change point: LMS, see LM… (deferred).
 
 Rejected, and why:
 
@@ -6237,7 +6238,7 @@ another kind later (CN3). What does not fit is the bootloader:
 Everything here is CNSA 1.0: payloads, control requests, time statements,
 certificates (CS…) and firmware (CN3, CN6) are ECDSA P-384/SHA-384. The
 CNSA 2.0 change points are LMS (or XMSS) for software and firmware signing,
-a new `alg` kind in the same trailer and bodies, and
+a new `alg` kind in the same trailer and bodies (LM…, deferred), and
 ML-DSA-87 for the rest, made in `mw-key`'s suite (ID step 2).
 
 #### The root of trust without fuses
@@ -6469,7 +6470,7 @@ Starting at the bootloader. Each is closed by a test named beside it.
   u8 ‖ len u32 LE ‖ version u32 LE ‖ chip u32 LE ‖ sha384(image) ‖
   signature`, the signature over everything before it. `alg` 1 is ECDSA
   P-384/SHA-384, raw `r ‖ s`, 96 bytes (a 172-byte trailer); every other
-  value is refused (2 is reserved for HSS/LMS). Encode, decode and
+  value is refused (2 is reserved for HSS/LMS, LM…). Encode, decode and
   verify on the host and the device, one golden vector shared with
   `mwctl`.
 - [ ] CN4 `mw-boot`: one no_std crate holding the boot decision extracted
@@ -6568,6 +6569,426 @@ Starting at the bootloader. Each is closed by a test named beside it.
   builder without the CN15 provider, `Aes128GcmSha256`, a non-loopback
   plaintext listener or a site not on the list. Checked against planted
   violations, as NF1.
+
+### Every node-checked signature is LMS (LM…) — deferred
+
+**Deferred (2026-12-09) to the CNSA 2.0 transition: not the plan, not
+built now.** CNSA 2.0 requires software and firmware signing on LMS/XMSS
+(or ML-DSA) by 2030. The current design is CNSA 1.0: payloads, control
+requests and certificates on operators' ECDSA P-384 hardware keys under a
+code-signing CA (CS…), and firmware on a P-384 release key (CN3, CN6).
+This section is the backlog for that transition, kept so it starts from a
+reviewed design; its requirements are backlog, not open work, and CS…
+stands until it is un-deferred. It is un-deferred when any of these holds:
+
+- a customer or contract sets a CNSA 2.0 deadline for software or
+  firmware signing that the P-384 design cannot meet;
+- a board's ROM or bootloader size forces a hash-only verifier where
+  verification at boot is required and P-384 does not fit (CN2);
+- the HSM selected for signing has PKCS#11 3.1 `CKM_HSS`, so the signing
+  service below costs little to stand up.
+
+The LMS-only parts of CN's first draft (the LMS verifier, its size spike,
+the stateful firmware signer) are folded in here, as LM1 and LM11.
+
+The earlier decision (2026-12-09, now deferred): "update all to LMS, or
+fall back to XMSS if any needs are found". This section is the
+recommended reading of it, written down for review: **every signature a
+node verifies is HSS/LMS** (RFC 8554,
+NIST SP 800-208): firmware images (CN3), payload commits, control requests
+(`sys/payload/start|stop`, `sys/fw/reboot|confirm|abort`,
+`sys/os/reboot|confirm|abort`), bindings (BD2) and release certificates
+(UP, OS1). Built, it would supersede CS… for all of them. No XMSS need
+has been found; the conditions that would switch are listed below, and
+the switch is a parameter, not a protocol change.
+
+LMS is stateful: a leaf (`q`) that signs twice breaks the key. A TPM, a
+PKCS#11 smart card and WebCrypto cannot hold an LMS key, and a key file
+per operator would be both the copied-key problem CS set out to end and a
+leaf reused by every backup restore. So **operators hold no signing key**.
+One **signing service**, `mw-signer`, holds the HSS private keys in an HSM;
+`mwctl`, aluda and the page each sign in on their own (ID step 1) and ask
+it for a signature over one exact request. Who may ask for what is the
+role → profile mapping (ID4), and every signature is logged.
+
+#### What a node verifies
+
+| Signature | Today | Under LM | Key |
+| --- | --- | --- | --- |
+| Firmware image | `mw-firmware-v1`, Ed25519/P-256, at commit | CN3 trailer, at commit and every boot | release |
+| Linux root, release certificate | `mw-release-v1`, SHA-256, root key | `mw-release-v2`, the same trailer rule | release |
+| Payload commit | `mw-payload-v1`, Ed25519/P-256 | `mw-payload-v3` | operations |
+| Control request | `mw-control-v1` | `mw-control-v3` | operations |
+| Binding | `mw-binding-v1` | `mw-binding-v2` | operations |
+| Time statement | CS7 (not built) | none | — |
+
+Two HSS keys, so the online HSM that signs a thousand control requests a
+day cannot sign firmware:
+
+- **release**: firmware, Linux roots, release certificates. Compiled into
+  `mw-boot` (CN5) and the updates channel; low volume.
+- **operations**: payload commits, control requests, bindings. Pinned at
+  `sys/trust/claim` with presence, as the payload key is today.
+
+A release signature is fleet-wide by necessity (`mw-boot` checks it at
+every boot, with no node to name). What makes it run on one node is a
+node-bound control request (`fw/reboot`, `fw/confirm`, `os/reboot`) naming
+the image's digest, so a staged release image is inert until an operator
+asks the service to activate it on that node.
+
+#### The signing service
+
+- **Sign-in.** OAuth 2.0 against `MW_AUTH_ISSUER` (ID step 1), access token
+  with the audience `mw-signer`, over TLS 1.3 with the CN15 suite. Each
+  tool has its own session; tools share nothing but the issuer and the
+  service. The reasons CS rejected tokens on a node (bearer, replayable,
+  JWKS rotation, a clock) do not apply to a server that has all four.
+- **Requests are fields, not bytes.** `POST /v1/sign` takes the kind
+  (`payload-commit`, `control`, `binding`, `release`), the node id and the
+  kind's fields (op, counter, version, digests), builds the message itself
+  and returns `message ‖ signature ‖ leaf`. It never signs an opaque byte
+  string, so the log says what was signed.
+- **Policy.** Profiles in the ID4 mapping: `payload-signer` (commits,
+  bindings), `operator` (control ops, listed per op), `release` (release
+  key); each may name node-id patterns. Anything unlisted is refused before
+  the HSM is called.
+- **Audit log.** Append-only, hash-chained, shipped off the host. Per
+  signature: time, the token's subject and client id (which tool), kind,
+  node id, every field, the key, the leaf `(q_top, q_lower)` and
+  SHA-256 of the signature. The leaf is unique per key, so it joins a
+  node's report (LM5) to one log entry. The entry is written before the
+  signature is returned; a failed write returns nothing (the leaf is spent,
+  which is harmless).
+- **Revocation** is the service refusing: removing a role stops the next
+  signature. Nothing on a node expires, so there is no `time_floor`.
+- **HSM.** PKCS#11 3.1 `CKM_HSS`, each tree a separate one-level key
+  object; the service assembles the two-level HSS signature from the lower
+  tree's signature and the top tree's stored signature over that tree's
+  public key (RFC 8554 §6), the split across modules that SP 800-208
+  allows for HSS. A software signer (LM11's rules: persist the next `q`
+  before releasing, refuse a state older than the last signature) is the
+  one listed exception, **lab only** (below).
+- **Availability.** One active lower tree per key, so one active signer;
+  high availability is a standby holding the next lower tree (higher
+  `q_top`), and failover is one-way (LM12).
+
+#### Keys, trees and their sizes
+
+`LMS_SHA256_M24` (SHA-256/192), two-level HSS. Signature sizes, from RFC
+8554's formulas (LMS public key 48 B, HSS adds 4 B):
+
+| Top / lower | W8 / W8 | W8 top / W4 lower | W4 / W4 |
+| --- | --- | --- | --- |
+| H10 / H10 | 1 852 | 2 452 | 3 052 |
+| H10 / H15 | 1 972 | 2 572 | 3 172 |
+| H10 / H20 | 2 092 | 2 692 | 3 292 |
+
+Verification per level is about `p·(2^w−1)/2` SHA-256 compressions on
+average: 383 for W4 (`p` = 51), 3 315 for W8 (`p` = 26). W8 saves
+1 200 bytes per signature and costs about 9× the hashing; LM1 measures both and picks.
+
+Sizing, stated as assumptions to be corrected by the log: a fleet of
+≤ 200 nodes, four signatures per deploy (commit, bind, stop, start), HIL
+runs on the lab key (not here), at most 2 000 operations signatures a day.
+
+- **operations: H10 top / H15 lower**, W from LM1. A lower tree is 32 768
+  signatures, ≥ 16 days at that rate; the top tree certifies 1 024 lower
+  trees, decades. H20 lower trees (1 048 576) would last years each but
+  take about 2^20 × 6 630 ≈ 7·10^9 compressions to generate in the HSM
+  (W8), unmeasured; H15 is 32× less.
+- **release: H10 top / H10 lower.** About a million releases.
+- The top trees are generated and kept offline (the root ceremony,
+  `mw-pki`); the lower trees are generated in the online HSM, and a
+  ceremony signs a stock of their public keys (default 8) in `q_top`
+  order.
+
+Exhaustion: a used-up lower tree is replaced by the next one in stock;
+the HSS signature carries the new lower public key and its top signature,
+so **a node needs nothing**. The service alerts at two left. A used-up top
+tree (1 024 lower trees) is a new key and a re-claim of every node, with
+presence; at the rate above, not in the life of the hardware.
+
+#### Messages and frames
+
+Every message starts with its tag and `alg u8`, the kind of the key that
+signs it (2 = HSS/LMS, as in CN3's trailer; 3 reserved for XMSS^MT; 1 is
+ECDSA P-384). The alg byte is covered by the signature and must equal the
+pinned key's kind: a message cannot choose its algorithm. Digests are
+SHA-256, the hash the verifier already has (LM1) and the one with hardware
+on the RP2350 and the RT1050.
+
+| Message | Layout | Bytes |
+| --- | --- | --- |
+| payload commit | `b"mw-payload-v3\0" ‖ alg ‖ node id 8 ‖ len u32 ‖ version u32 ‖ sha256(image)` | 63 |
+| control | `b"mw-control-v3\0" ‖ alg ‖ node id 8 ‖ op u8 ‖ counter u64 ‖ subject 32` | 64 |
+| binding | `b"mw-binding-v2\0" ‖ alg ‖ node id 8 ‖ sha256(image) ‖ version u32 ‖ sha256(record)` | 91 |
+
+The control `subject` is the digest of what the op acts on (the payload
+for start/stop, the trial image for `fw/*` and `os/*`), zero for op 9,
+`Touch` (no action; it only raises the floors, LM12). The node id
+replaces v1's 6-byte target. Counters stay host Unix milliseconds,
+strictly increasing per node.
+
+**The signature does not fit a frame.** 1 852 to 3 292 bytes against
+`MAX_RAW_FRAME` = 1 024 (`serial::frame`, 5 bytes of frame overhead). It
+is staged first, in chunks, at `sys/sig`:
+
+| Field | Bytes | |
+| --- | --- | --- |
+| sig_id | 4 | u32 LE, chosen by the sender |
+| offset | 2 | u16 LE, bytes already received |
+| total | 2 | u16 LE, ≤ `SIG_MAX` = 4 096 |
+| bytes | 1..768 | |
+
+776 bytes of body and a 7-byte key leave ≥ 236 bytes of the frame for
+link overhead; at most 6 chunks. The node keeps one staging buffer in RAM
+(4 KiB): chunks must arrive in order; a new `sig_id` restarts it; it is
+cleared by the next signed request whatever its result, after 30 s idle,
+and by a reboot. Two senders staging at once make one of them retry
+(`Denied`), never a wrong verification. `sys/sig` grants nothing, so it is
+classified as open in wsgw (WG1) and needs no signature itself.
+
+Request bodies then carry `sig_id u32` instead of a signature:
+
+| Request | Body | Bytes |
+| --- | --- | --- |
+| `sys/loader/commit` | `version u32 ‖ sig_id` | 8 |
+| control keys | `counter u64 ‖ subject 32 ‖ sig_id` | 44 |
+| `sys/payload/bind` | record ‖ `version u32 ‖ sig_id` | record + 8 |
+| `sys/trust/claim` | `kind u8 ‖ HSS public key` (`L u32 ‖ 48`) | 53 |
+
+A bind trailer shrinks from 68 to 8 bytes, so every record that fits a
+frame today still does. Firmware and Linux roots need no staging: the
+signature is in the image's trailer (CN3), which streams with the image.
+
+#### Rules on the node
+
+The trust record adds the key kind, the HSS public key (52 B), `top_floor`
+(the highest `q_top` accepted) and `last_leaf` (`q_top << 32 | q_lower`).
+A signed request is accepted only if:
+
+1. a complete staged signature with the body's `sig_id` exists;
+2. it parses as HSS with `L` = 2, the top tree's type codes equal the
+   pinned key's, and the lower tree's are in LM1's set;
+3. `HbsVerifier` verifies it over the message the node rebuilds from its
+   own node id and the body, with the pinned key;
+4. `q_top ≥ top_floor`;
+5. the replay rules: `version > min_version` (commit, binding), `counter`
+   above the last accepted (control).
+
+Then `top_floor = q_top`, `last_leaf` and the counters are persisted
+before the request takes effect. Any failure is `Denied`. An HSS-claimed
+node refuses every v1 body: no downgrade. A node claimed with a v1 key
+keeps the v1 rules (ID's exception). Over serial, the keys keep their
+empty bodies (physical access is the authority there, as today).
+
+`top_floor` is the revocation a node can do without a clock: once a node
+has accepted a signature from lower tree `k + 1`, tree `k` is refused
+there. Node leaf reuse is not checked; that is the service's invariant.
+
+#### The verifier seam, and XMSS
+
+One interface, in `loader::trust` (no_std):
+
+    trait HbsVerifier {
+        fn verify(&self, key: &PinnedKey, msg: &[u8], sig: &[u8])
+            -> Result<Leaf, Refused>;
+    }
+
+`PinnedKey`'s kind picks the implementation (2 = HSS/LMS, LM1;
+3 = XMSS^MT); the `alg` byte in every message and trailer must equal it.
+`Leaf` is `(q_top, q_lower)` for both. Swapping to XMSS is a new kind
+byte, a second implementation and a re-claim: no message, trailer,
+staging or service API changes.
+
+XMSS/XMSS^MT (RFC 8391, also SP 800-208) replaces LMS **only if**:
+
+- the HSM chosen for `mw-signer` or the ceremony has SP 800-208 XMSS but
+  not HSS/LMS (the model is not chosen yet: LM7);
+- a reviewer or accreditor requires XMSS's tighter security proof
+  (standard-model, multi-target bounds via bitmasks) over LMS's;
+- a customer or CNSA profile names XMSS alone.
+
+It would not help with anything else: it is as stateful (the same
+service), slower to verify (WOTS+ with bitmasks costs about three hash
+calls per chain step, plus an L-tree per signature) and adds the L-tree
+and bitmask code to every MCU verifier. Its SHA-256/192 sets fit
+`SIG_MAX`: XMSS^MT-SHA2_20/2_192 signs in 2 955 bytes; an n = 32 set
+(4 963 B) would need `SIG_MAX` = 5 120. **No such need found
+(2026-12-09).**
+
+#### Bench and tests
+
+- **Bench and HIL:** a lab `mw-signer` on the bench host, with its own lab
+  keys, on the software signer (the lab-only exception). Bench boards are
+  claimed with the lab operations key and run firmware built with the lab
+  release key. A board moves between lab and production only by re-claim
+  with presence (and a release-key change is a reflash over the physical
+  path, CN's table).
+- **Unit and host tests:** an in-process software signer with throwaway
+  H5/H10 keys; no service.
+- Offline bench work therefore needs the bench host, not the network.
+
+#### What stays ECDSA P-384 (CNSA 1.0)
+
+LMS cannot sign a handshake: a TLS CertificateVerify is one signature per
+connection, made by the endpoint itself, which would put leaf state in
+every node and every tool. So these stay ECDSA P-384 / SHA-384, with
+ML-DSA-87 as their CNSA 2.0 change point (`mw-key`'s suite):
+
+- mesh TLS identities and handshakes: zenoh, `mtls_lite`, wsgw ingress
+  (CN13–CN18, CN21; keys in hardware per ZK…, "Mesh TLS keys held in
+  hardware");
+- the enrolment of those identities and the issuing CAs (ID…, ID6);
+- `mw-signer`'s own TLS certificate, and sshd (CN19).
+
+#### CNSA framing
+
+LMS and XMSS are CNSA 2.0 algorithms for **software and firmware
+signing**. Firmware, Linux roots, releases and payload images are inside
+that scope. Bindings (configuration of software) are at its edge; control
+requests are outside it: CNSA 2.0's general-purpose signature is
+ML-DSA-87. SP 800-208 itself names firmware as the intended use but states
+its conditions as key generation and signing in a hardware module that
+does not export the private key, with state managed there, not as a list
+of message kinds; this design meets those conditions in production. It is
+still beyond CNSA 2.0's stated use, and **marked for review**. Reasons
+kept: one verifier on every node instead of two (the P-384 verifier is
+113 KiB of `.text`, CN2); ML-DSA-87 (4 627-byte signatures, 2 592-byte
+keys) has no TPM, token or WebCrypto support to give operators keys
+either; and a central signer gives attribution and immediate revocation
+that per-operator keys did not. The lab software signer is outside SP
+800-208 and is never used for production keys.
+
+#### CS, mapped (if un-deferred)
+
+| CS | Under LM |
+| --- | --- |
+| CS1 `mw-cert-v1` | dropped: no operator certificates |
+| CS2 node rules | replaced: LM4 (same refusal tests, HSS instead of a chain) |
+| CS3 streaming SHA-384 | replaced: SHA-256 digests in LM2 (the LMS hash) |
+| CS4 record with CA and `time_floor` | replaced: LM5 (key kind, `top_floor`, `last_leaf`) |
+| CS5 issuer issues `mw-cert-v1` | replaced: LM7 (`mw-signer`, ID4 profiles) |
+| CS6 `claim --ca`, `MW_SIGNER` | replaced: LM9 (`claim --hss`, `MW_SIGNER_URL`) |
+| CS7 `sys/trust/time` | dropped: nothing expires; LM12 retires trees |
+| CS8 page signs with WebCrypto P-384 | replaced: LM10 (page asks `mw-signer`) |
+| CS9 `sys/trust/info` subject, serial | replaced: LM5 (fingerprint, `top_floor`, `last_leaf`) |
+| CS10 P-384 verify time | replaced: LM1's measurement |
+| CS11 evidence names cert subject | replaced: LM13 (audit log joined on `last_leaf`) |
+| 24 h certificates, `time_floor` | dropped with CS1/CS7 |
+| OAuth-on-node, RSA, P-256 rejections | kept |
+
+#### Rejected, and why
+
+- **LMS keys held by operators.** No TPM, smart card or WebCrypto holds
+  LMS state; a software key per operator reuses leaves on every backup
+  restore and is a file to copy.
+- **CS for payloads and control, LMS for firmware only** (CN's first
+  draft). Two verifiers on every node, certificates, `time_floor` and
+  `sys/trust/time`; the deferred decision is all-LMS, and today's design
+  is all-P-384 (CS…, CN…).
+- **ML-DSA-87 now.** Larger than LMS on the wire, no hardware or browser
+  key stores yet, and a second verifier beside LM1.
+- **One key for release and operations.** The online HSM would then be
+  able to sign firmware.
+- **The signature inside the payload image stream** (a trailer, like
+  CN3). Control and bind requests have no stream; one staging mechanism
+  serves all three, and a per-node payload signature would make the image
+  bytes per-node.
+- **The service signs opaque bytes.** The log could not say what was
+  signed, and a tool could get any message signed under a permitted kind.
+
+#### Costs and open risks
+
+- **Availability.** Deploying, starting, stopping, binding and activating
+  firmware over a network all need the signing service. Stopping a payload
+  remotely during an outage is not possible; serial (physical) still
+  works. Open decision: whether a per-node, single-use pre-signed stop is
+  wanted.
+- Leaves: every request spends one; a runaway tool spends a lower tree in
+  hours. The service rate-limits per subject.
+- 4 KiB of RAM for staging on every MCU, and LMS verify time per request
+  (LM1) instead of at boot only.
+- The HSM model is open, and so is whether it supports `LMS_SHA256_M24`;
+  with only `M32` (SHA-256/256) an H10/H15 W8 signature is 3 124 bytes,
+  inside `SIG_MAX`.
+- SHA-256 image digests where CNSA 2.0 lists SHA-384/512 for general
+  hashing: chosen to keep one hash in the verifier; for review.
+- The verifier is our code (LM1), not validated; say "CNSA algorithms".
+
+#### Requirements, deferred (backlog, in implementation order)
+
+Backlog: none of these is open work until this section is un-deferred.
+
+- [ ] LM1 LMS verify-only module (no_std, no allocation, no unsafe):
+  HSS with one or two levels of `LMS_SHA256_M24_H10`/`_H15` and LM-OTS
+  `SHA256_N24_W4`/`_W8`, every other type code refused, behind
+  `HbsVerifier` and `PinnedKey` in `loader::trust` as kind 2; kind 3
+  refused until implemented. Tested against RFC 8554 Appendix F (the
+  SHA-256/256 path of the same code) and NIST SP 800-208 SHA-256/192
+  vectors, with refusals for a flipped bit in each field, a wrong type
+  code, `q` out of range, a truncated signature and an `alg` byte other
+  than the pinned kind; `Leaf` returned for an RFC 8554 vector. Spike
+  first: its code size and verify time on the RP2350 and the nRF52833
+  (bootloader build, SHA-256 in hardware on the RP2350), for H10 and H15
+  with W4 and W8; the chosen parameter set is written here.
+- [ ] LM2 Codecs for `mw-payload-v3`, `mw-control-v3` (op 9 `Touch`
+  added) and `mw-binding-v2`, with streaming SHA-256 of the image in the
+  loader; one golden vector each shared by the node, `mwctl`, `mw-signer`
+  and the page.
+- [ ] LM3 `sys/sig` staging: codec and state machine with `SIG_MAX`,
+  768-byte chunks, in-order offsets, `sig_id` restart, 30 s idle and
+  clear-after-use; each refusal tested, and a test that the largest chunk
+  with its key fits `MAX_RAW_FRAME` with the link overhead.
+- [ ] LM4 Node rules (`claim_hss`, `accept_commit_hss`,
+  `accept_control_hss`, `accept_binding_hss`), each refusal tested: a v1
+  body on an HSS node, another node id, a swapped op or subject, a lower
+  counter or version, `q_top` under `top_floor`, a staged signature for
+  another `sig_id`, a truncated one.
+- [ ] LM5 The trust record carries the kind, the HSS key, `top_floor` and
+  `last_leaf`, persisted before acting, on every firmware;
+  `sys/trust/info` reports the key's fingerprint, `top_floor` and
+  `last_leaf`.
+- [ ] LM6 Per firmware (ESP family, RP, nRF52, RT1050, posix-node; STM32
+  with CN9): `sys/sig` and the v3 handlers wired, staging in RAM, the
+  request's verify time from LM1 within the board's budget or listed here
+  as an exception.
+- [ ] LM7 `mw-signer`: the API from fields, token validation (issuer,
+  audience), the ID4 profiles with every unlisted combination refused, the
+  hash-chained audit log written before release, a per-subject rate
+  limit, and two backends (PKCS#11 3.1 `CKM_HSS`, the software signer for
+  the lab). Tested: a crash between persist and release never reuses a
+  leaf; a failed log write returns no signature. The HSM model is chosen
+  here and its `LMS_SHA256_M24` support recorded.
+- [ ] LM8 Tree lifecycle: `mw-pki` generates the offline top trees and
+  signs a stock of lower-tree public keys; `mw-signer` switches to the
+  next in `q_top` order on exhaustion and alerts at two left. Tested with
+  H5 trees in the software backend.
+- [ ] LM9 `mwctl trust claim --hss <KEY>`; `MW_SIGNER_URL` named once
+  (flag > env > config), `mwctl signer` prints it, its source and the
+  pinned-key fingerprints; `mwctl` asks the service, stages, then sends
+  the request. aluda calls `mwctl` with no flag.
+- [ ] LM10 The page asks `mw-signer` with its own OAuth session and sends
+  `sys/sig` and the request through wsgw; WG1 classifies `sys/sig` open.
+  wsgw still never signs.
+- [ ] LM11 Release key on LMS: `mwctl fw sign --lms` (and `mw-pki` for
+  the top tree), HSS with an offline top tree; the bottom tree in an HSM
+  through PKCS#11 3.1 `CKM_HSS` (`mw-signer`'s `release` profile or the
+  offline release ceremony), or a software signer that persists and syncs
+  the next `q` before releasing a signature and refuses to start on a
+  state older than its last signature. Tested: a crash between persist
+  and release never reuses a leaf. CN3 trailers then carry `alg` 2,
+  `mw-boot`'s compiled-in key is the release HSS key, and `mw-release-v2`
+  replaces `mw-release-v1` for UP and OS1 on an HSS node.
+- [ ] LM12 Retiring a lower tree: after a switch, the fleet tool sends
+  `Touch` to every reachable node. Tested: a node that accepted tree
+  `k + 1` refuses tree `k`.
+- [ ] LM13 aluda's evidence record names the signer from the audit-log
+  entry for the node-reported `last_leaf`; a missing or mismatched entry
+  fails the record.
+- [ ] LM14 Bench: `just signer-lab` runs the lab service on the bench
+  host; `just provision` claims bench boards with the lab key and HIL uses
+  it; `mwctl trust claim` refuses a lab key without `--lab`.
 
 ### No fuse or OTP writes (NF…)
 
