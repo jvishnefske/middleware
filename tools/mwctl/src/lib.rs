@@ -10,6 +10,9 @@
 //!   hook.
 //! * [`sign`] — key seeds, public keys and signed commits: SHA-256 of the
 //!   image and an Ed25519 signature over the device's 54-byte message.
+//! * [`signer`] — the signer named once (`MW_SIGNER`, else `signer` in
+//!   `config.toml`) for every command that signs, and the explanation of a
+//!   claimed board's refusal from the key it pinned.
 //! * [`link`] — the [`link::Transport`] byte-stream trait and
 //!   [`link::Link`]: frames requests with [`middleware::serial::frame`],
 //!   cuts the reply stream with its `Splitter` (resynchronising on garbage
@@ -93,6 +96,7 @@ pub mod reflash;
 pub mod report;
 pub mod scout;
 pub mod sign;
+pub mod signer;
 pub mod udp;
 pub mod wire;
 #[cfg(feature = "zenoh")]

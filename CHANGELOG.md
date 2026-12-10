@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### mwctl: the signer is named once
+
+- `MW_SIGNER` names the key that signs, else `signer = "..."` in `$XDG_CONFIG_HOME/mwctl/config.toml` (`~/.config/mwctl/config.toml`, beside `auth.json`). The value is `pkcs11:<LABEL>`, `file:<PATH>` or a path. `--key` and `--pkcs11` on a command still win, then `MW_SIGNER`, then the file; an empty `MW_SIGNER` is unset. Every command that signs takes it when no flag is given: `upload`, `bind`, `fw update`, `trust claim`, `wire --port`, and `start`, `stop`, `fw reboot|confirm|abort` and `os reboot|confirm|abort` where they are signed (`--espnow`, `--zenoh`). Over a serial port or UDP `start` and `stop` stay unsigned. A board that is unclaimed accepts a signed commit as it accepts an unsigned one, so a signer that is always set changes nothing there.
+- A mesh identity key cannot be the signer: `p256:` (and `--p256` on `mwctl signer`) is refused, as `--p256` already was for payload signing. Any other `<word>:` prefix is refused rather than read as a file name. A bad value is a usage error that names `MW_SIGNER` or the file, and only a command that needs a signer reports it, so `info` still works with a broken setting.
+- `mwctl signer [--key <KEYFILE> | --pkcs11 <LABEL>]` prints the signer in effect, where it was named (the command line, `MW_SIGNER` or the file's path), the key's kind and its public key as `key pub` prints it, which is what a board pins. With no signer it says how to name one and exits 1.
+- A refusal from a claimed board now says why when it can: after a `Denied` on a signed request (or an unsigned one a claimed board needs signed), mwctl reads `sys/trust/info` and adds `this board trusts <hex> (<kind>); your signer pkcs11:<LABEL> is <hex> (<kind>)`, or that the board is claimed and requires a signer. Nothing is added when the board pinned the signer's own key (the refusal is a version or a counter), and nothing is asked before a refusal, so a success costs no extra request. The error is `untrusted_signer` in `--json` and keeps its cause's exit status, 4.
+- Errors for a missing key name the setting: `... needs a signer: set MW_SIGNER (pkcs11:<LABEL> or a key file) or pass --key/--pkcs11`. The help had `trust claim --key <KEYFILE>` only, though `--pkcs11` was accepted; it now shows both and has a THE SIGNER section.
+- The config file is read by a small reader of the one top-level `signer` string (a basic or literal string on one line), not a TOML crate: mwctl gains no dependency.
+- The justfile exports `MW_SIGNER`, from `MW_HIL_PKCS11` or `MW_HIL_KEY` when it is unset; the recipes no longer build `--key`/`--pkcs11` themselves. `tests/hil` resolves the signer the same way (`boards.signer`, which also reads `config.toml`). `MW_HIL_PKCS11` and `MW_HIL_KEY` keep working and are deprecated.
+- Not run on hardware: tested against the fake device (a claimed board refusing another key, an unsigned commit, a stale version) and with `mwctl signer` on a key file.
+
 ### The bench commands say what comes next
 
 - `just` with no argument prints three steps before the recipe list: `just discover`, `just provision [index]`, `just push lan <file>|hello [index]`.

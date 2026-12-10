@@ -60,6 +60,7 @@ USAGE:
     mwctl key new --pkcs11 <LABEL> | key pub --pkcs11 <LABEL> | key init-token <TOKEN>
     mwctl key new --p256 <KEYFILE> | key pub --p256 <KEYFILE>   (a mesh identity key)
     mwctl key csr <KEYFILE> | --pkcs11 <LABEL> --cn <CN> [--dns <NAME>]... [--out <FILE>]
+    mwctl signer [--key <KEYFILE> | --pkcs11 <LABEL>]   (the payload signer, see THE SIGNER)
     mwctl auth login [--short] | auth token | auth logout | auth status   (sign-in, below)
     mwctl enroll --profile node|tool|router --cn <CN> <KEY> [--dns <NAME>]... --out-dir <DIR>
                                                     (a mesh certificate, see below)
@@ -78,14 +79,16 @@ COMMANDS:
                                imu:<rate>[:<range>[:mag]] or adapt:<adapter>:<TARGET>;
                                applies at the payload's next start
         --key <KEYFILE>            sign it (required over Zenoh on a claimed board)
+                                   [default: the signer, see THE SIGNER]
         --version <N>              binding version (default: the Unix time)
     binding                    Print the stored binding (sys/payload/binding)
     peers                      Print the node ids the board has heard (sys/peers)
         manifest --of <ID>         a peer's manifest, asked through the board
                                    (sys/peer/<ID>/manifest; the RT1050 over Zenoh)
     upload <FILE.wasm>         Install a payload (sys/loader begin/chunk/commit)
-        --key <KEYFILE>            sign the commit (Ed25519); without it the commit is
-                                   unsigned, which only an unclaimed device accepts
+        --key <KEYFILE>            sign the commit (Ed25519) [default: the signer, see
+                                   THE SIGNER]; with no signer the commit is unsigned,
+                                   which only an unclaimed device accepts
         --pkcs11 <LABEL>           sign with that key in a PKCS#11 token instead (P-256
                                    or Ed25519; see KEYS IN A TOKEN)
         --version <N>              signed version, must exceed the device's last one
@@ -96,8 +99,10 @@ COMMANDS:
                                    declare the original CRC, so commit must fail
     start                      sys/payload/start
     stop                       sys/payload/stop
-        --key <KEYFILE>            (with --espnow, required) sign the request for the
-                                   device named by --espnow (Ed25519 control request)
+        --key <KEYFILE>            (with --espnow or --zenoh, required) sign the request
+                                   for the device named by --espnow (Ed25519 control
+                                   request) [default: the signer; over a serial port
+                                   start and stop are not signed]
         --counter <N>              control counter, must exceed the last one the device
                                    accepted [default: current Unix time in milliseconds]
     net [--link <N>]           Colorlight 5A-75B: print one link's addresses (sys/net/addr):
@@ -115,15 +120,17 @@ COMMANDS:
                                deasserted (EN pulse through the DTR/RTS auto-reset circuit)
     trust info                 Print the root of trust: unclaimed, or the pinned key and
                                the last signed version installed
-    trust claim --key <KEYFILE>
-                               Pin KEYFILE's public key (sys/trust/claim). Accepted when
-                               unclaimed, or within 60 s after BOOT was held for 3 s
+    trust claim [--key <KEYFILE> | --pkcs11 <LABEL>]
+                               Pin the signer's public key (sys/trust/claim) [default:
+                               the signer, see THE SIGNER]. Accepted when unclaimed, or
+                               within 60 s after BOOT was held for 3 s
     fw info                    Firmware update state, running slot, slot versions (RP2350,
                                RT1050, and every board with A/B firmware updates)
     fw update <IMAGE>          Install a firmware image (UF2, .bin, .slot) in the
                                inactive A/B slot, reboot into it on trial, reconnect to the
                                same --port and confirm it once its self-test passes
         --key <KEYFILE>            sign the commit (a claimed device requires it)
+                                   [default: the signer, see THE SIGNER]
         --version <MAJOR.MINOR>    expected image version (checked against its IMAGE_DEF)
         --no-reboot                stop after the commit (then fw reboot, fw confirm)
     request <KEY> [TEXT]       Send one request (body TEXT, UTF-8, or empty) and print the
@@ -245,6 +252,11 @@ COMMANDS:
     auth token                 Print a valid access token (renewed first when it is about
                                to expire), for a service that takes a bearer token
     auth logout | auth status  Forget (and revoke) the sign-in | say whether one is held
+    signer                     Print the signer in effect (see THE SIGNER): its setting,
+                               where that came from, the key's kind and its public key
+                               as a board pins it (what `key pub` prints). With
+                               --key/--pkcs11, that key instead. Exit status 1 when no
+                               signer is named. Needs no --port
     key new <KEYFILE>          Create a signing key: 32 random bytes (the Ed25519 seed),
                                mode 0600, never overwriting; prints the public key
     key pub <KEYFILE>          Print a key file's public key (hex)
@@ -342,6 +354,21 @@ OPTIONS:
     --profile <KIND>   What `enroll` asks for: node, tool or router
     --url <URL>        The admin server `enroll` asks [default: MW_ADMIN_URL]
     -h, --help         Print this help
+
+THE SIGNER:
+    The key that signs payload and firmware commits, bindings, control requests and
+    trust claim is named once: MW_SIGNER, else a line such as
+    signer = \"pkcs11:mw-payload\" in $XDG_CONFIG_HOME/mwctl/config.toml [default
+    ~/.config/mwctl/config.toml, beside auth.json]. The value is pkcs11:<LABEL> (a key
+    in a token, below), file:<PATH> or a path (a key file; give a path with a colon as
+    file:<PATH>). --key or --pkcs11 on a command wins over MW_SIGNER, and MW_SIGNER
+    over the file; an empty MW_SIGNER is unset. A mesh identity key (--p256) is never
+    the signer. Every command that signs takes it when no --key or --pkcs11 is given:
+    upload, bind, fw update, trust claim and wire --port, and start, stop,
+    fw reboot|confirm|abort and os reboot|confirm|abort where they are signed
+    (--espnow, --zenoh). `mwctl signer` prints the one in effect. When a claimed board
+    refuses a signed request, mwctl reads its sys/trust/info and says which key it
+    pinned and which key signed.
 
 KEYS IN A TOKEN:
     Every --key option also takes --pkcs11 <LABEL> (the release key is mw-release). The
@@ -665,6 +692,9 @@ pub enum Parsed {
     Auth(AuthCmd),
     /// `enroll ...`: a mesh certificate from the admin server.
     Enroll(EnrollCli),
+    /// `signer [--key <KEYFILE> | --pkcs11 <LABEL>]`: print the signer in
+    /// effect ([`crate::signer`]); `None` when none is named anywhere.
+    Signer(Option<crate::signer::Setting>),
     /// Print [`HELP`] and exit successfully.
     Help,
     /// `--json` on a command that has no machine output yet: `main` answers
@@ -724,7 +754,11 @@ fn command_word(args: &[String]) -> Option<&str> {
 
 /// `wire` and `probe`: commands with options of their own, parsed apart
 /// from the device commands.
-fn parse_wire_or_probe(word: &str, args: Vec<String>) -> Result<Parsed, String> {
+fn parse_wire_or_probe(
+    word: &str,
+    args: Vec<String>,
+    signer: &Result<Option<KeySpec>, String>,
+) -> Result<Parsed, String> {
     let mut args = args.into_iter().peekable();
     let mut port = None;
     let mut baud = DEFAULT_BAUD;
@@ -871,6 +905,9 @@ fn parse_wire_or_probe(word: &str, args: Vec<String>) -> Result<Parsed, String> 
                     .into(),
             );
         }
+    } else if key.is_none() {
+        // Written to a board: signed by the signer setting, if any.
+        key = signer.clone()?;
     }
     Ok(Parsed::Wire(WireCli {
         request,
@@ -1138,9 +1175,92 @@ fn number<T: std::str::FromStr>(flag: &str, v: Option<String>) -> Result<T, Stri
         .map_err(|_| format!("{flag}: '{v}' is not a valid number"))
 }
 
-/// Parses the arguments (without the program name).
+/// Parses the arguments (without the program name), with no signer
+/// setting: [`parse_with`] and `Ok(None)`.
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> {
+    parse_with(args, &Ok(None))
+}
+
+/// The signer for a command that signs and was given no `--key` or
+/// `--pkcs11`: the setting's key, or the setting's error.
+fn setting_key(
+    signer: &Result<Option<crate::signer::Setting>, String>,
+) -> Result<Option<KeySpec>, String> {
+    match signer {
+        Ok(s) => Ok(s.as_ref().map(|s| s.key.clone())),
+        Err(e) => Err(e.clone()),
+    }
+}
+
+/// `signer [--key <KEYFILE> | --pkcs11 <LABEL>] [--json]`: a flag, else the
+/// setting.
+fn parse_signer(
+    rest: &[String],
+    signer: &Result<Option<crate::signer::Setting>, String>,
+) -> Result<Parsed, String> {
+    let mut key = None;
+    let mut keys = 0;
+    let mut json = false;
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-h" | "--help" => return Ok(Parsed::Help),
+            "--json" => json = true,
+            "--key" => {
+                keys += 1;
+                key = Some(KeySpec::File(PathBuf::from(
+                    it.next().ok_or("--key needs a key file")?,
+                )));
+            }
+            "--pkcs11" => {
+                keys += 1;
+                key = Some(KeySpec::Pkcs11(
+                    it.next()
+                        .ok_or("--pkcs11 needs a key label, e.g. mw-release")?
+                        .clone(),
+                ));
+            }
+            "--p256" => {
+                return Err(
+                    "--p256 names a mesh identity key, which signs certificate requests, not \
+                     payloads or control requests: it cannot be the signer"
+                        .into(),
+                );
+            }
+            s if s.starts_with('-') => return Err(format!("unknown option '{s}' for signer")),
+            s => return Err(format!("unexpected argument '{s}'")),
+        }
+    }
+    if keys > 1 {
+        return Err("give one key: --key <KEYFILE> or --pkcs11 <LABEL>".into());
+    }
+    let setting = match key {
+        Some(key) => Some(crate::signer::Setting {
+            key,
+            source: crate::signer::Source::Flag,
+        }),
+        None => signer.clone()?,
+    };
+    if json {
+        return Ok(json_unsupported("signer".into()));
+    }
+    Ok(Parsed::Signer(setting))
+}
+
+/// Parses the arguments (without the program name). `signer` is the signer
+/// setting ([`crate::signer::load`]): a command that signs and is given no
+/// `--key` or `--pkcs11` takes its key, and its error is reported only by
+/// such a command (or by `signer`).
+pub fn parse_with<I: IntoIterator<Item = String>>(
+    args: I,
+    signer: &Result<Option<crate::signer::Setting>, String>,
+) -> Result<Parsed, String> {
     let args: Vec<String> = args.into_iter().collect();
+    if let Some((first, rest)) = args.split_first()
+        && first == "signer"
+    {
+        return parse_signer(rest, signer);
+    }
     // `auth` talks to the sign-in provider, never to a device: none of the
     // link flags below apply, so it is parsed on its own.
     if let Some((first, rest)) = args.split_first()
@@ -1163,7 +1283,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
     }
     if let Some(word @ ("wire" | "probe")) = command_word(&args) {
         let word = word.to_owned();
-        return parse_wire_or_probe(&word, args);
+        return parse_wire_or_probe(&word, args, &setting_key(signer));
     }
     let mut args = args.into_iter();
     let mut port = None;
@@ -1465,6 +1585,14 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
         Some(KeySpec::P256File(_)) => only("--p256", true, &["key new", "key pub"])?,
         None => {}
     }
+    let control = matches!(name.as_str(), "start" | "stop");
+    // A command that signs and was given no key takes the signer setting.
+    // Over a serial port or UDP, start and stop are not signed.
+    let signs =
+        key_cmds.contains(&name.as_str()) && !(control && espnow.is_none() && zenoh.is_none());
+    if key.is_none() && signs {
+        key = setting_key(signer)?;
+    }
     only(
         "--version",
         version.is_some(),
@@ -1518,7 +1646,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
         );
         if signed && key.is_none() {
             return Err(format!(
-                "over Zenoh a claimed board accepts '{name}' only signed by its pinned key: pass --key <KEYFILE> or --pkcs11 <LABEL>"
+                "over Zenoh a claimed board accepts '{name}' only signed by its pinned key, so it needs a signer: {}",
+                crate::signer::HOW
             ));
         }
     }
@@ -1526,12 +1655,17 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
         && key.is_none()
         && !matches!(name.as_str(), "bind" | "reflash" | "os update")
     {
-        return Err("--version needs --key (only signed commits carry a version)".into());
+        return Err(format!(
+            "--version needs a signer: {} (only signed commits carry a version)",
+            crate::signer::HOW
+        ));
     }
     if counter.is_some() && key.is_none() {
-        return Err("--counter needs --key (only signed control requests carry a counter)".into());
+        return Err(format!(
+            "--counter needs a signer: {} (only signed control requests carry a counter)",
+            crate::signer::HOW
+        ));
     }
-    let control = matches!(name.as_str(), "start" | "stop");
     if control && key.is_some() && espnow.is_none() && zenoh.is_none() {
         return Err(format!(
             "'{name} --key' signs a control request for --espnow or --zenoh; over serial '{name}' needs no signature"
@@ -1539,7 +1673,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
     }
     if espnow.is_some() && key.is_none() && (control || name == "upload") {
         return Err(format!(
-            "over ESP-NOW a claimed device accepts '{name}' only signed by its pinned key: pass --key <KEYFILE> or --pkcs11 <LABEL>"
+            "over ESP-NOW a claimed device accepts '{name}' only signed by its pinned key, so it needs a signer: {}",
+            crate::signer::HOW
         ));
     }
     let key_arg = |pos: &mut std::vec::IntoIter<String>, key: Option<KeySpec>, cmd: &str| match key
@@ -1594,7 +1729,12 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> 
         },
         "trust info" => Cmd::TrustInfo,
         "trust claim" => Cmd::TrustClaim {
-            key: key.ok_or("trust claim needs --key <KEYFILE> or --pkcs11 <LABEL>")?,
+            key: key.ok_or_else(|| {
+                format!(
+                    "trust claim pins the signer's public key, so it needs a signer: {}",
+                    crate::signer::HOW
+                )
+            })?,
         },
         "start" => Cmd::Start { key, counter },
         "stop" => Cmd::Stop { key, counter },
@@ -2012,6 +2152,228 @@ mod tests {
 
     fn p(s: &str) -> Result<Parsed, String> {
         parse(s.split_whitespace().map(String::from))
+    }
+
+    /// [`parse_with`] with the signer setting `value` from MW_SIGNER.
+    fn ps(s: &str, value: &str) -> Result<Parsed, String> {
+        let setting = crate::signer::resolve(Some(value), None);
+        parse_with(s.split_whitespace().map(String::from), &setting)
+    }
+
+    fn runs(s: &str, value: &str) -> Cli {
+        match ps(s, value) {
+            Ok(Parsed::Run(c)) => c,
+            other => panic!("{s}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_signer_setting_signs_every_command_that_signs() {
+        let tok = || Some(KeySpec::Pkcs11("mw-payload".into()));
+        let v = "pkcs11:mw-payload";
+        match runs("--port p upload a.wasm", v).cmd {
+            Cmd::Upload { key, .. } => assert_eq!(key, tok()),
+            other => panic!("{other:?}"),
+        }
+        match runs("--port p bind a.wasm x=key:a/b", v).cmd {
+            Cmd::Bind { key, .. } => assert_eq!(key, tok()),
+            other => panic!("{other:?}"),
+        }
+        match runs("--port p fw update a.uf2", v).cmd {
+            Cmd::FwUpdate { key, .. } => assert_eq!(key, tok()),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            runs("--port p trust claim", v).cmd,
+            Cmd::TrustClaim {
+                key: KeySpec::Pkcs11("mw-payload".into())
+            }
+        );
+        // --version and --counter need a signer, and have one.
+        match runs("--port p upload a.wasm --version 3", v).cmd {
+            Cmd::Upload { key, version, .. } => assert_eq!((key, version), (tok(), Some(3))),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            runs("--port p --espnow e4:b0:63:81:d3:24 stop --counter 5", v).cmd,
+            Cmd::Stop {
+                key: tok(),
+                counter: Some(5)
+            }
+        );
+        for (s, want) in [
+            (
+                "--zenoh tcp/h:7447 --node 310441d265f82484 fw reboot",
+                Cmd::FwReboot { key: tok() },
+            ),
+            (
+                "--zenoh tcp/h:7447 --node 310441d265f82484 fw confirm",
+                Cmd::FwConfirm { key: tok() },
+            ),
+            (
+                "--zenoh tcp/h:7447 --node 310441d265f82484 fw abort",
+                Cmd::FwAbort { key: tok() },
+            ),
+            (
+                "--zenoh tcp/h:7447 --node 310441d265f82484 os reboot",
+                Cmd::OsReboot { key: tok() },
+            ),
+            (
+                "--zenoh tcp/h:7447 --node 310441d265f82484 start",
+                Cmd::Start {
+                    key: tok(),
+                    counter: None,
+                },
+            ),
+        ] {
+            assert_eq!(runs(s, v).cmd, want, "{s}");
+        }
+        // The setting is a bare path, a file key.
+        match runs("--port p upload a.wasm", "/k/a.key").cmd {
+            Cmd::Upload { key, .. } => assert_eq!(key, Some(KeySpec::File("/k/a.key".into()))),
+            other => panic!("{other:?}"),
+        }
+        // wire signs what it writes to a board, and nothing without one.
+        let w = |s: &str| match ps(s, v) {
+            Ok(Parsed::Wire(w)) => w,
+            other => panic!("{s}: {other:?}"),
+        };
+        assert_eq!(w("--port p wire gpio25=1").key, tok());
+        assert_eq!(w("wire gpio25=1 -o a.wasm").key, None);
+    }
+
+    #[test]
+    fn a_flag_wins_over_the_setting_and_unsigned_requests_stay_unsigned() {
+        let v = "pkcs11:mw-payload";
+        match runs("--port p upload a.wasm --key k.key", v).cmd {
+            Cmd::Upload { key, .. } => assert_eq!(key, Some(KeySpec::File("k.key".into()))),
+            other => panic!("{other:?}"),
+        }
+        match runs("--port p upload a.wasm --pkcs11 other", v).cmd {
+            Cmd::Upload { key, .. } => assert_eq!(key, Some(KeySpec::Pkcs11("other".into()))),
+            other => panic!("{other:?}"),
+        }
+        // Over a serial port start and stop are not signed: no key, no error.
+        assert_eq!(
+            runs("--port p start", v).cmd,
+            Cmd::Start {
+                key: None,
+                counter: None
+            }
+        );
+        assert_eq!(
+            runs("--udp 10.0.0.2 stop", v).cmd,
+            Cmd::Stop {
+                key: None,
+                counter: None
+            }
+        );
+        // Commands that never sign take nothing from it.
+        assert_eq!(runs("--port p info", v).cmd, Cmd::Info);
+        assert_eq!(
+            runs("--port p fw reboot", v).cmd,
+            Cmd::FwReboot { key: None }
+        );
+    }
+
+    #[test]
+    fn a_bad_setting_is_an_error_only_where_a_signer_is_needed() {
+        let bad = "p256:/k/id.key";
+        assert_eq!(runs("--port p info", bad).cmd, Cmd::Info);
+        assert!(
+            runs("--port p start", bad).cmd
+                == Cmd::Start {
+                    key: None,
+                    counter: None
+                }
+        );
+        let e = ps("--port p upload a.wasm", bad).unwrap_err();
+        assert!(
+            e.starts_with("MW_SIGNER: ") && e.contains("mesh identity key"),
+            "{e}"
+        );
+        // A flag needs no setting, so a bad one does not matter.
+        assert!(ps("--port p upload a.wasm --key k", bad).is_ok());
+    }
+
+    #[test]
+    fn a_missing_signer_names_the_one_setting() {
+        for s in [
+            "--port p trust claim",
+            "--port p upload a.wasm --version 3",
+            "--port p --espnow e4:b0:63:81:d3:24 start",
+            "--zenoh tcp/h:7447 --node 310441d265f82484 upload a.wasm",
+            "--zenoh tcp/h:7447 --node 310441d265f82484 os abort",
+        ] {
+            let e = p(s).unwrap_err();
+            assert!(
+                e.contains(
+                    "needs a signer: set MW_SIGNER (pkcs11:<LABEL> or a key file) or pass --key/--pkcs11"
+                ),
+                "{s}: {e}"
+            );
+        }
+    }
+
+    #[test]
+    fn signer_prints_the_setting_in_effect() {
+        let env = |v: &str| crate::signer::resolve(Some(v), None);
+        let sig = |s: &str, v: &str| parse_with(s.split_whitespace().map(String::from), &env(v));
+        assert_eq!(
+            sig("signer", "pkcs11:mw-payload"),
+            Ok(Parsed::Signer(Some(crate::signer::Setting {
+                key: KeySpec::Pkcs11("mw-payload".into()),
+                source: crate::signer::Source::Env,
+            })))
+        );
+        assert_eq!(p("signer"), Ok(Parsed::Signer(None)));
+        assert_eq!(
+            sig("signer --key k.key", "pkcs11:mw-payload"),
+            Ok(Parsed::Signer(Some(crate::signer::Setting {
+                key: KeySpec::File("k.key".into()),
+                source: crate::signer::Source::Flag,
+            })))
+        );
+        assert_eq!(
+            p("signer --pkcs11 mw"),
+            Ok(Parsed::Signer(Some(crate::signer::Setting {
+                key: KeySpec::Pkcs11("mw".into()),
+                source: crate::signer::Source::Flag,
+            })))
+        );
+        for (s, why) in [
+            ("signer --p256 id.key", "mesh identity key"),
+            ("signer --key a --pkcs11 b", "give one"),
+            ("signer extra", "unexpected argument 'extra'"),
+            ("signer --port p", "unknown option '--port' for signer"),
+            ("signer --key", "--key needs"),
+        ] {
+            let e = p(s).unwrap_err();
+            assert!(e.contains(why), "{s}: {e}");
+        }
+        assert!(
+            sig("signer", "nope:x")
+                .unwrap_err()
+                .starts_with("MW_SIGNER: ")
+        );
+        assert_eq!(
+            p("signer --json"),
+            Ok(Parsed::JsonUnsupported {
+                command: "signer".into()
+            })
+        );
+    }
+
+    #[test]
+    fn help_names_the_signer_setting() {
+        assert!(
+            HELP.contains("trust claim [--key <KEYFILE> | --pkcs11 <LABEL>]"),
+            "stale trust claim"
+        );
+        assert!(HELP.contains("mwctl signer"));
+        assert!(HELP.contains("MW_SIGNER"));
+        assert!(HELP.contains("~/.config/mwctl/config.toml"));
+        assert!(HELP.contains("signer = \"pkcs11:"));
     }
 
     fn run(s: &str) -> Cli {
@@ -2510,7 +2872,7 @@ mod tests {
     #[test]
     fn rejects_bad_trust_and_key_usage() {
         for (args, why) in [
-            ("--port p trust claim", "needs --key"),
+            ("--port p trust claim", "needs a signer: set MW_SIGNER"),
             ("--port p trust", "needs a subcommand"),
             ("--port p trust frob", "unknown command"),
             ("key", "needs a subcommand"),
@@ -2518,7 +2880,7 @@ mod tests {
             ("key pub", "needs a key file"),
             ("key new a b", "unexpected"),
             ("trust info", "--port"),
-            ("--port p upload a.wasm --version 3", "needs --key"),
+            ("--port p upload a.wasm --version 3", "needs a signer"),
             (
                 "--port p upload a.wasm --key k --version x",
                 "not a valid number",
@@ -2547,7 +2909,7 @@ mod tests {
             ),
             (
                 "--port p --espnow e4:b0:63:81:d3:24 stop --counter 5",
-                "needs --key",
+                "needs a signer",
             ),
             ("--port p upload a.wasm --key k --counter 5", "only to"),
             (

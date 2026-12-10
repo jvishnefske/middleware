@@ -528,7 +528,7 @@ console that does not answer is checked for that prompt, and the line is then
 | `just provision [index]` | Installs the current base firmware on every board that needs it. With an index it installs on that board, also when it is already current. Arguments that start with `--` go to `tests/hil/provision.py` (`--build`, `--all`, `--no-lan`, `--no-mdns`, `--env-only`, `--enroll-lan`, `--mwctl`, `--scout-seconds`). Sub-commands: `udev` (udev rules for picotool and espflash, uses sudo), `wasm [--no-xtensa]` (both interpreter backends for every platform), `build <chip> [variant]` (build one chip's firmware; no chip lists them), `erase <index>` (remove a board's pinned key; an index or a name, and none lists the boards), `os <image> <cert> <version>` (a Linux root onto the KD240 over the LAN), `check [pytest args]` (the hardware-in-the-loop tests), `image` (the Raspberry Pi SD image), `x86 <target> [--reboot]` (the generic x86_64 system onto a machine's USB stick), `flash [index] [--chip <chip>] [--build] [--all] [--dry-run]` (a board's first firmware through whatever USB shows of it: RP BOOTSEL, the ESP ROM, the STM32 ROM's DFU, or a debug probe over SWD; nothing of ours has to be on the board, and `--dry-run` lists what would be done). |
 | `just remote [auth <issuer-url>] [admin <url>] [router <tls/host:port>] [tls <dir>] [clear]` | Stores the remote servers in `~/.config/mwctl/remote.env`. No argument prints what is in effect and where each value came from. |
 | `just auth [login [--short]\|status\|token\|logout]` | `mwctl auth ...` against `MW_AUTH_ISSUER`. The default is `login`, which asks for an offline session: a sign-in that outlives the browser session that approved it (30 days where the realm sets that cap). `--short` asks for the browser-length one instead; see below. |
-| `just push lan <file> [index]` and `just push remote <file> <node>` | Sends a file to a board. A `.wasm` file is a payload (`mwctl upload --start`); a `.uf2`, `.bin` or `.slot` file is a firmware image (`mwctl fw update`). Both are signed with `MW_HIL_PKCS11` or, when that is unset, `MW_HIL_KEY`. `remote` reaches node `<node>` through `MW_ZENOH_ROUTER` over mutual TLS. |
+| `just push lan <file> [index]` and `just push remote <file> <node>` | Sends a file to a board. A `.wasm` file is a payload (`mwctl upload --start`); a `.uf2`, `.bin` or `.slot` file is a firmware image (`mwctl fw update`). Both are signed by the signer (`MW_SIGNER`, see [The signer](#the-signer-mwctl-signer)). `remote` reaches node `<node>` through `MW_ZENOH_ROUTER` over mutual TLS. |
 | `just key [--help]` | Keys in an HSM or PKCS#11 token through `tools/mw-key`. |
 | `just demo [all\|up\|provision\|verify\|down\|updates]` | The end-to-end demo (`docs/demo.md`); no argument runs all of it. `updates` is the updates channel demo (`scripts/updates-demo.sh`). |
 
@@ -567,7 +567,7 @@ just provision           # every board that needs it
 Push a payload or a firmware image to a discovered board, on USB or the LAN:
 
 ```sh
-export MW_HIL_KEY=~/keys/release.key     # or MW_HIL_PKCS11=mw-release
+export MW_SIGNER=pkcs11:mw-release       # or a key file: MW_SIGNER=~/keys/release.key
 just push lan blink.wasm 2               # upload and start on board 2
 just push lan rp-base-rp2350-0.61-update.uf2 2
 ```
@@ -590,8 +590,44 @@ just auth                # sign in (device login); just auth status shows who
 just push remote blink.wasm 310441d265f82484
 ```
 
-`push remote` needs a router of the form `tls/host:port`, a signing key
-(`MW_HIL_PKCS11` or `MW_HIL_KEY`) and a node id of 16 hex digits.
+`push remote` needs a router of the form `tls/host:port`, a signer
+(`MW_SIGNER` or `signer` in `config.toml`) and a node id of 16 hex digits.
+
+### The signer (`mwctl signer`)
+
+A claimed board takes payload and firmware commits, bindings and, over
+ESP-NOW or Zenoh, control requests only signed by the key it pinned at
+`trust claim`. That key is named once, not on every command:
+
+1. `--key <KEYFILE>` or `--pkcs11 <LABEL>` on the command, for that command;
+2. else `MW_SIGNER`;
+3. else `signer` in `$XDG_CONFIG_HOME/mwctl/config.toml`, else
+   `~/.config/mwctl/config.toml` (beside `auth.json`).
+
+The value is `pkcs11:<LABEL>` (a key in a PKCS#11 token; module, token and PIN
+from `PKCS11_MODULE`, `PKCS11_TOKEN`, `PKCS11_PIN`), `file:<PATH>` or a path (a
+32-byte Ed25519 seed file). An empty `MW_SIGNER` is unset. A mesh identity key
+(`p256:`, `--p256`) is refused: it signs certificate requests, not payloads.
+Any other `<word>:` prefix is refused too; a path with a colon is
+`file:<PATH>`. A bad value is a usage error that names `MW_SIGNER` or the file,
+reported only by a command that needs a signer.
+
+```sh
+mkdir -p ~/.config/mwctl
+echo 'signer = "pkcs11:mw-release"' >> ~/.config/mwctl/config.toml
+mwctl signer             # signer, from, kind, public key (as `key pub` prints it)
+mwctl --port /dev/ttyACM0 trust claim
+mwctl --port /dev/ttyACM0 upload blink.wasm --start
+```
+
+`mwctl signer` exits 1 when nothing names a signer. Over a serial port or UDP
+`start` and `stop` are not signed, so they do not use it. When a claimed board
+refuses a signed request, `mwctl` reads its `sys/trust/info` (after the
+refusal, never before) and adds the line
+`this board trusts <hex>; your signer pkcs11:mw-release is <hex>`, or that the
+board requires a signer when none was named. `MW_HIL_PKCS11` and
+`MW_HIL_KEY` are deprecated names for `MW_SIGNER`; the justfile and
+`tests/hil` use them only when `MW_SIGNER` is unset.
 
 ### A sign-in that lasts: `auth login`
 
@@ -760,7 +796,7 @@ and the ceilings on subprocesses are not shortened.
 | `firmware-imxrt/`   | i.MX RT1050-EVKB base firmware: A/B bootloader in HyperFlash, the protocol on LPUART1 and USB CDC, a Zenoh node on Ethernet, WASM payloads with IMU and microphone source routes (`tests/payloads/{imu,mic_levels,mic_pcm}.wat`; `mwctl monitor --samples`, `tools/mic_capture.py`), `mwctl fw update`: `./build.sh image`, `./build.sh flash boot a` (SWD) |
 | `gateware-5a75b/`    | Colorlight 5A-75B v7.0 (ECP5) gateware, no CPU: two Ethernet links, frame core, bridge engine, WASM core (`nix develop ./gateware-5a75b`, `pytest tests`, `python soc.py`); work in progress, see design.md CL… |
 | `wasm-hdl-ref/`      | the gateware WASM core as a no_std Rust model, tested against wasmi; writes the gateware's golden vectors |
-| `tools/mwctl/`       | host CLI for one serial port: `cargo run -p mwctl -- --port /dev/ttyUSB0 info`, or one UDP node with `--udp <host>[:port]`; over the air through the bridge with `--espnow <MAC>` (claimed devices, signed uploads); over Zenoh with `--features zenoh` and `--zenoh[-listen] <ENDPOINT> --node <ID>`; `scout` (`just discover lan`) lists the Zenoh nodes on the LAN; signs with a key file (`--key`) or a key in a PKCS#11 token such as the TPM (`--pkcs11 mw-release`) |
+| `tools/mwctl/`       | host CLI for one serial port: `cargo run -p mwctl -- --port /dev/ttyUSB0 info`, or one UDP node with `--udp <host>[:port]`; over the air through the bridge with `--espnow <MAC>` (claimed devices, signed uploads); over Zenoh with `--features zenoh` and `--zenoh[-listen] <ENDPOINT> --node <ID>`; `scout` (`just discover lan`) lists the Zenoh nodes on the LAN; signs with the signer named once in `MW_SIGNER` or `~/.config/mwctl/config.toml` (`mwctl signer`), or per command with a key file (`--key`) or a key in a PKCS#11 token such as the TPM (`--pkcs11 mw-release`) |
 | `keys/`              | public halves of the release keys (`mw-release.pub`: P-256 in the release workstation's TPM) |
 | `tools/espnow-bridge/` | ESP8266 USB↔ESP-NOW bridge sketch for `mwctl --espnow` (`check.sh`: codec test and build; upload with `arduino-cli upload --fqbn esp8266:esp8266:generic -p <port>`) |
 | `wasm-host/`         | WASM payload runtime (wasmi) implementing `wasm_abi`          |
