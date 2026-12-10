@@ -36,8 +36,13 @@
 //!   and the installs over `mwctl::device::Device`; [`run`] — one pass
 //!   over every device.
 //! * [`config`] — the binaries' environment.
+//! * [`cli`] — the binaries' entry points, one function per bin
+//!   ([`updates_cli_main`], [`updater_cli_main`], [`release_cli_main`]),
+//!   so the multicall `mw` executable and the bins share one
+//!   implementation; each bin's `main` is a shim.
 #![forbid(unsafe_code)]
 
+pub mod cli;
 pub mod client;
 pub mod config;
 pub mod keys;
@@ -48,6 +53,10 @@ pub mod server;
 pub mod store;
 pub mod updater;
 pub mod wire;
+
+pub use cli::release::release_cli_main;
+pub use cli::updater::updater_cli_main;
+pub use cli::updates::updates_cli_main;
 
 /// Hex of `bytes`, lower case.
 pub fn hex(bytes: &[u8]) -> String {

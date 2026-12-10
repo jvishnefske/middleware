@@ -93,7 +93,7 @@ pub use endpoints::{StaticEndpoint, StaticEndpoints};
 pub use error::ServiceError;
 pub use lifecycle::{Action, Event, Lifecycle, Monotonic, Outcome};
 pub use manifest::{ManifestError, ManifestOptions, PullPolicy, Route};
-pub use run::{ArgsError, Command, RunOptions};
+pub use run::{ArgsError, Command, Parsed, RunOptions};
 pub use spec::{Mebibytes, MilliCpu, Resources, ServiceSpec, SpecError};
 pub use stack::block_on_thread;
 pub use zenoh_router::{RouterBundle, RouterError, RouterOptions, RouterPlan, render_router};

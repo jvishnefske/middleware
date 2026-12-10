@@ -15,7 +15,11 @@
 //! The stages depend on [`page::PageFetcher`], not on a browser:
 //! [`browser::Browser`] implements it over WebDriver, and any other fetcher
 //! (a cache, a fixture) works the same way.
+//!
+//! The `mw-scraper` command itself is [`cli_main`] ([`app`]): the
+//! standalone binary and the multicall binary both run it.
 
+pub mod app;
 pub mod browser;
 pub mod error;
 pub mod evaluate;
@@ -23,6 +27,7 @@ pub mod page;
 pub mod pipeline;
 pub mod source;
 
+pub use app::cli_main;
 pub use browser::{Browser, BrowserConfig};
 pub use error::{Error, Result};
 pub use evaluate::{Combine, Composite, Criteria, Evaluator, Verdict};

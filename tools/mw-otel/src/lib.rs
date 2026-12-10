@@ -6,9 +6,11 @@
 //!   forwards events as OTLP logs. Any host service built with the
 //!   `middleware` feature `zenoh-otel` then exports the backend's spans and
 //!   metrics (`middleware::zenoh::otel`) once it calls this.
-//! * The pure pieces of the bridge (`mw-otel-bridge`, `src/main.rs`):
+//! * The pure pieces of the bridge (`mw-otel-bridge`, [`app`]):
 //!   subscription parsing ([`parse_filter`]), board log lines
 //!   ([`log_text`]) and node records from `sys/info` ([`Nodes`]).
+//! * The bridge command itself ([`cli_main`]): `src/main.rs` and the
+//!   multicall binary both run it.
 //!
 //! # Where the data goes
 //!
@@ -26,6 +28,10 @@
 //!
 //! A signal can be switched off with [`Signals`] (for example metrics only,
 //! when the backend has no trace or log store yet).
+
+pub mod app;
+
+pub use app::cli_main;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};

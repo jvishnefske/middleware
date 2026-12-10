@@ -63,10 +63,12 @@
 //! | [`ticket`] | the one-time ticket, because a browser cannot set a header on a WebSocket handshake |
 //! | [`session`] | one connection's state machine, over a socket, a clock and a node it can be given fakes of |
 //! | [`server`] | the `axum` wiring: four routes, the introspection client, and the structured log |
+//! | [`boot`] | the entry ([`cli_main`]): the environment, the runtime, the probes, serve — shared by the `mw-wsgw` bin and the multicall `mw` executable |
 
 #![forbid(unsafe_code)]
 
 pub mod auth;
+pub mod boot;
 pub mod frames;
 pub mod limits;
 pub mod mesh;
@@ -76,3 +78,5 @@ pub mod proto;
 pub mod server;
 pub mod session;
 pub mod ticket;
+
+pub use boot::cli_main;
