@@ -124,7 +124,7 @@ def writable(board: Board, mwctl: Mwctl, pytestconfig) -> list[str]:
     claimed = "unclaimed" not in r.stdout
     sign = B.signing_args()
     if (claimed or board.transport != "usb") and not sign:
-        pytest.skip("board is claimed (or remote): set MW_HIL_KEY or MW_HIL_PKCS11")
+        pytest.skip(f"board is claimed (or remote): {B.NO_SIGNER}")
     return sign
 
 

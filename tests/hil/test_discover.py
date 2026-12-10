@@ -288,7 +288,7 @@ def test_next_step_follows_the_boards_state():
     (line,) = step(_usb(CURRENT), trust="unclaimed")
     assert line.startswith("next: just push lan hello 2 ") and "unsigned payload is accepted" in line
     (line,) = step(_usb(CURRENT), trust="claimed")
-    assert "it pinned a key: set MW_HIL_KEY or MW_HIL_PKCS11 first" in line
+    assert "it pinned a key: set MW_SIGNER (pkcs11:<LABEL> or a key file) first" in line
     (line,) = B.next_step(_usb(CURRENT), 2, trust="claimed", signing=True, router=False)
     assert "signed with the key that is set" in line
     (line,) = step(B.Board("zenoh", "tcp/10.0.0.5:7447", node=N1, info=CURRENT), trust="unclaimed")
@@ -320,8 +320,9 @@ def test_trust_info_is_read_as_claimed_or_unclaimed():
 
 
 def test_the_listing_puts_each_boards_next_step_under_it(monkeypatch):
-    monkeypatch.delenv("MW_HIL_KEY", raising=False)
-    monkeypatch.delenv("MW_HIL_PKCS11", raising=False)
+    for name in ("MW_SIGNER", "MW_HIL_KEY", "MW_HIL_PKCS11", "XDG_CONFIG_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", "/nonexistent")
     board = _usb(CURRENT)
     lines = D.report([board], ("usb",), 1, trust={id(board): "unclaimed"})
     assert lines[1].split()[0] == "1" and lines[2].strip().startswith("next: just push lan hello 1 ")
