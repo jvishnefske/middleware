@@ -6990,6 +6990,59 @@ Backlog: none of these is open work until this section is un-deferred.
   host; `just provision` claims bench boards with the lab key and HIL uses
   it; `mwctl trust claim` refuses a lab key without `--lab`.
 
+### Mesh TLS keys held in hardware (ZK…)
+
+Backlog. Every signing key and CA can already be held where it cannot be
+read back (a PKCS#11 token, a TPM through `tpm2-pkcs11`, WebCrypto with
+`extractable: false`). The mesh TLS identities cannot. `ClientTls` is
+three PEM paths; zenoh 1.10 (`zenoh-link-tls` 1.10.1) reads them from the
+endpoint configuration and builds its own rustls config, with no hook for
+a key held elsewhere. So an operator's `tool-*` identity, a node's mesh
+identity (even when `mw-posix-node` keeps its board key in the TPM through
+`Chip::Pkcs11`), `mw-wsgw` and the router all hold a key file
+(`docs/wsgw.md` §3, `aluda/docs/fleet-rung.md` §6).
+
+rustls 0.23 needs no key bytes: a `ResolvesClientCert` /
+`ResolvesServerCert` returns a `CertifiedKey` whose `SigningKey` can sign
+through PKCS#11. The gap is that zenoh does not let a caller supply one.
+
+Options, in order of preference:
+
+- **A rustls resolver in zenoh's TLS link.** Patch `zenoh-link-tls` so a
+  session or router can be given a client and server certificate resolver
+  instead of key paths, and offer it upstream. Every zenoh process gets a
+  hardware key, and the router keeps seeing the client certificate it
+  applies access rules to. Until it lands upstream, a pinned fork in
+  `[patch.crates-io]`, tracked against each zenoh upgrade.
+- **A local TLS sidecar** holding the key through PKCS#11 (ghostunnel or
+  similar), zenoh speaking plain TCP to it on loopback. Works for clients
+  only: on the router it would hide the client certificate from zenoh's
+  access control, so the router keeps in-process TLS. A stopgap, not the
+  design.
+
+Rejected: keeping the key file and encrypting it at rest. The process
+still holds the plaintext key in memory and the unlock secret beside it;
+it moves the problem, it does not remove it.
+
+The key is ECDSA P-384 for CNSA 1.0 once the mesh CA is reissued (ID6);
+the store must have P-384 (see CS, "On the host").
+
+- [ ] ZK1 Spike: a zenoh 1.10 client session whose TLS client key signs
+  through a PKCS#11 token (SoftHSM in the test), connecting to a router
+  that checks it; measure the handshake against a file key.
+- [ ] ZK2 `zenoh-link-tls` accepts a client and a server certificate
+  resolver; proposed upstream, carried as a pinned fork until merged.
+- [ ] ZK3 `ClientTls` gains a key source: a PEM file (tests only) or
+  `pkcs11:<LABEL>`, the same syntax as `MW_SIGNER`.
+- [ ] ZK4 `mw-posix-node` uses its `Chip::Pkcs11` board key for its mesh
+  identity: one key per board, in the TPM, for both the CSR and TLS.
+- [ ] ZK5 `mwctl --zenoh` and aluda's fleet form take the operator's mesh
+  identity from a token; `enroll` stops writing a key file for it.
+- [ ] ZK6 `mw-wsgw` and the router hold their keys in a TPM or HSM.
+- [ ] ZK7 A check fails the build if a production image or NixOS module
+  configures a mesh key file (tests and the demo VM, which has no TPM,
+  are exempt and listed).
+
 ### No fuse or OTP writes (NF…)
 
 Nothing in this repository burns a microcontroller's one-time-programmable
