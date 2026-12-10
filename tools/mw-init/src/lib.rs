@@ -38,6 +38,10 @@
 pub mod config;
 pub mod init;
 pub mod mount;
+// The libc symbols the libc-free release target lacks (mount, umount2,
+// reboot, sync, sigtimedwait), defined as raw syscalls there; the module
+// is empty on every other target (see raw.rs's cfg).
+mod raw;
 pub mod supervise;
 pub mod sys;
 
