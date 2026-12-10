@@ -100,7 +100,9 @@ impl Lab {
             path.push_str(&outer);
         }
         let mut c = Command::new(env!("CARGO_BIN_EXE_mw"));
-        c.args(args)
+        // Through the multicall: the cluster ops live under `mw cluster`.
+        c.arg("cluster")
+            .args(args)
             .env_clear()
             .env("PATH", path)
             .env("HOME", "/home/test")

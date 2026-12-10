@@ -9,10 +9,10 @@
 
 /// Usage text.
 pub const HELP: &str = "\
-mw - cluster ops for mw-service binaries (build, load, apply, inspect, trace, robots)
+mw cluster - cluster ops for mw-service binaries (build, load, apply, inspect, trace, robots)
 
 USAGE:
-    mw [--dry-run] <COMMAND>
+    mw cluster [--dry-run] <COMMAND>
 
 COMMANDS:
     build <bin>...             nix build .#<bin> and .#image-<bin> (docker archive)
