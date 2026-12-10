@@ -74,6 +74,7 @@ import re
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 from types import ModuleType
 
@@ -512,13 +513,53 @@ class Mwctl:
         return parse_scout(r.stdout)
 
 
-def signing_args() -> list[str]:
-    """--key/--pkcs11 for a claimed board, from MW_HIL_KEY or MW_HIL_PKCS11."""
-    if os.environ.get("MW_HIL_PKCS11"):
-        return ["--pkcs11", os.environ["MW_HIL_PKCS11"]]
-    if os.environ.get("MW_HIL_KEY"):
-        return ["--key", os.environ["MW_HIL_KEY"]]
-    return []
+# What to tell someone with no signer, wherever one is needed.
+NO_SIGNER = "set MW_SIGNER (pkcs11:<LABEL> or a key file)"
+
+
+def signer(env=None) -> tuple[str, str] | None:
+    """The payload signer and where it was named, as mwctl resolves it
+    (tools/mwctl/src/signer.rs): MW_SIGNER, else the deprecated MW_HIL_PKCS11
+    (as pkcs11:<LABEL>) or MW_HIL_KEY (as file:<PATH>), else `signer` in
+    $XDG_CONFIG_HOME/mwctl/config.toml (~/.config when unset). An empty
+    variable is unset. None when nothing names one."""
+    env = os.environ if env is None else env
+    if env.get("MW_SIGNER"):
+        return env["MW_SIGNER"], "MW_SIGNER"
+    if env.get("MW_HIL_PKCS11"):
+        return "pkcs11:" + env["MW_HIL_PKCS11"], "MW_HIL_PKCS11"
+    if env.get("MW_HIL_KEY"):
+        return "file:" + env["MW_HIL_KEY"], "MW_HIL_KEY"
+    if env.get("XDG_CONFIG_HOME"):
+        path = Path(env["XDG_CONFIG_HOME"]) / "mwctl" / "config.toml"
+    elif env.get("HOME"):
+        path = Path(env["HOME"]) / ".config" / "mwctl" / "config.toml"
+    else:
+        return None
+    try:
+        value = tomllib.loads(path.read_text()).get("signer")
+    except (OSError, ValueError):
+        # Missing or unreadable: mwctl reads it again and names any error.
+        return None
+    return (value, str(path)) if isinstance(value, str) and value else None
+
+
+def signing_args(env=None) -> list[str]:
+    """--key/--pkcs11 for the signer (signer()), so the command line shows the
+    key; [] when there is none, or for a value mwctl refuses, which mwctl then
+    reports itself (it reads MW_SIGNER and config.toml as well)."""
+    found = signer(env)
+    if found is None:
+        return []
+    value = found[0]
+    kind, sep, rest = value.partition(":")
+    if sep and kind == "pkcs11" and rest:
+        return ["--pkcs11", rest]
+    if sep and kind == "file" and rest:
+        return ["--key", rest]
+    if sep and len(kind) > 1 and re.fullmatch(r"[A-Za-z0-9_-]+", kind):
+        return []
+    return ["--key", value]
 
 
 # ---------------------------------------------------------------- payload
@@ -1106,12 +1147,12 @@ def next_step(b: Board, index: int, trust: str | None = None, signing: bool | No
         over_zenoh = b.transport in ("zenoh", "zenoh-listen")
         if trust == "claimed" or over_zenoh:
             why = "it pinned a key" if trust == "claimed" else "over Zenoh only signed uploads are taken"
-            key = "signed with the key that is set" if signing else "set MW_HIL_KEY or MW_HIL_PKCS11 first"
+            key = "signed with the key that is set" if signing else f"{NO_SIGNER} first"
             note = f"{why}: {key}"
         elif trust == "unclaimed":
             note = "unclaimed: an unsigned payload is accepted over this cable"
         else:
-            note = "signed with MW_HIL_KEY or MW_HIL_PKCS11 when the board has pinned a key"
+            note = "signed with MW_SIGNER when the board has pinned a key"
         status = b.info.get("payload status", "")
         if status == "empty":
             lines.append(f"next: just push lan hello {index}   (no payload yet; hello is the built-in test "

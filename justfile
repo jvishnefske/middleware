@@ -1,5 +1,11 @@
 set positional-arguments
 
+# The payload signer, named once (mwctl's THE SIGNER, `mwctl signer`):
+# MW_SIGNER, pkcs11:<LABEL> or a key file. MW_HIL_PKCS11 and MW_HIL_KEY are
+# deprecated names for it, used only when MW_SIGNER is unset; with none of the
+# three, mwctl reads `signer` in ~/.config/mwctl/config.toml.
+export MW_SIGNER := if env("MW_SIGNER", "") != "" { env("MW_SIGNER") } else if env("MW_HIL_PKCS11", "") != "" { "pkcs11:" + env("MW_HIL_PKCS11") } else if env("MW_HIL_KEY", "") != "" { "file:" + env("MW_HIL_KEY") } else { "" }
+
 # Seven commands; `just --list` shows them. Each takes its first argument as a
 # subcommand and prints its usage for one it does not know. Three of them are
 # the steps a board goes through, and `just` alone prints those first:
@@ -36,8 +42,10 @@ set positional-arguments
 # writes (~/.config/mwctl/remote.env), else the command that needs one stops
 # and names it (tests/hil/remote.py).
 #
-# Signing: MW_HIL_PKCS11 (a token key label) or MW_HIL_KEY (a key file); the
-# token wins when both are set.
+# Signing: MW_SIGNER (pkcs11:<LABEL> or a key file), else `signer` in
+# ~/.config/mwctl/config.toml; `mwctl signer` prints the one in effect.
+# MW_HIL_PKCS11 and MW_HIL_KEY still work when MW_SIGNER is unset (deprecated;
+# the token wins when both are set).
 #
 # Waits, each a default the environment overrides: the scan window 1 s (the
 # `seconds` argument), one request 300 ms (MW_USB_TIMEOUT_MS on a serial port,
@@ -68,7 +76,7 @@ discover *args:
 # The current base firmware through each board's bootloader (ESP ROM, RP
 # BOOTSEL or A/B partitions, the RT1050's HyperFlash bootloader); a Linux
 # board gets its mesh identity instead. Never fuses or OTP (design.md
-# NF1-NF4). Claimed boards sign with MW_HIL_PKCS11 or MW_HIL_KEY.
+# NF1-NF4). Claimed boards sign with MW_SIGNER (or mwctl's config.toml).
 # Arguments that start with -- go to tests/hil/provision.py (--build, --all,
 # --no-lan, --no-mdns, --env-only, --enroll-lan, --mwctl, --scout-seconds).
 [doc("Install the current firmware on every board that needs it, or on board [index]. Subcommands: flash [index] [--chip <chip>] [--build] [--all] [--dry-run] | boot [index] | udev | wasm [--no-xtensa] | build <chip> [variant] | erase <index> | os <image> <cert> <version> | check [pytest args] | image | x86 <target> [--reboot] | stm32 <probe> | stm32-dfu")]
@@ -105,7 +113,7 @@ remote *args:
 # file is a firmware image (mwctl fw update). `lan`: a board `just discover`
 # lists, by its index (none needed when there is one board). `remote`: node
 # <node> through MW_ZENOH_ROUTER with the certificate in MW_ZENOH_TLS_DIR.
-[doc("Send a payload (.wasm) or a firmware image to a board, signed with MW_HIL_PKCS11 or MW_HIL_KEY: just push lan <file>|hello [index] (hello = the built-in test payload) | just push remote <file> <node> (through MW_ZENOH_ROUTER, mTLS)")]
+[doc("Send a payload (.wasm) or a firmware image to a board, signed with MW_SIGNER: just push lan <file>|hello [index] (hello = the built-in test payload) | just push remote <file> <node> (through MW_ZENOH_ROUTER, mTLS)")]
 [no-exit-message]
 push *args:
     @python3 tests/hil/push.py "$@"
@@ -301,15 +309,14 @@ _install-rp2350 port="-" serial="":
     if [[ -n "$serial" && ! "$serial" =~ ^[0-9A-Za-z]{1,64}$ ]]; then echo "!!! serial $serial: expected 1-64 letters or digits" >&2; exit 1; fi
     out=firmware-rp/target/thumbv8m.main-none-eabihf/release
     mwctl="${MWCTL:-target/release/mwctl}"
-    sign=(); [[ -n "${MW_HIL_PKCS11:-}" ]] && sign=(--pkcs11 "$MW_HIL_PKCS11")
-    [[ -z "${MW_HIL_PKCS11:-}" && -n "${MW_HIL_KEY:-}" ]] && sign=(--key "$MW_HIL_KEY")
     ser=(); [[ -n "$serial" ]] && ser=(--ser "$serial")
     # A person holding a button: seconds (BOOTSEL_WAIT is the older name).
     wait="${MW_HIL_BOOTSEL_WAIT_S:-${BOOTSEL_WAIT:-30}}"
     update="$(ls -t $out/rp-base-rp2350-*-update.uf2 | head -1)"
     factory="$(ls -t $out/rp-base-rp2350-*-factory.uf2 | head -1)"
     if [[ "$port" != "-" ]] && "$mwctl" --port "$port" --timeout "${MW_USB_TIMEOUT_MS:-300}" fw info >/dev/null 2>&1; then
-      exec "$mwctl" --port "$port" --timeout "${MW_USB_TIMEOUT_MS:-300}" fw update "$update" "${sign[@]}"
+      # Signed by MW_SIGNER (exported above) or mwctl's config.toml.
+      exec "$mwctl" --port "$port" --timeout "${MW_USB_TIMEOUT_MS:-300}" fw update "$update"
     fi
     if ! lsusb -d 2e8a:000f >/dev/null 2>&1; then
       echo "no A/B firmware answering on $port: factory image through BOOTSEL"
@@ -335,10 +342,9 @@ _install-rt1050 port slot="":
     set -euo pipefail
     port="$1"; slot="$2"
     mwctl="${MWCTL:-target/release/mwctl}"
-    sign=(); [[ -n "${MW_HIL_PKCS11:-}" ]] && sign=(--pkcs11 "$MW_HIL_PKCS11")
-    [[ -z "${MW_HIL_PKCS11:-}" && -n "${MW_HIL_KEY:-}" ]] && sign=(--key "$MW_HIL_KEY")
     slot="${slot:-${MW_HIL_RT_SLOT:-$(ls -t firmware-imxrt/target/thumbv7em-none-eabihf/release/imxrt-base-*.slot | head -1)}}"
-    "$mwctl" --port "$port" --timeout "${MW_USB_TIMEOUT_MS:-300}" fw update "$slot" "${sign[@]}"
+    # Signed by MW_SIGNER (exported above) or mwctl's config.toml.
+    "$mwctl" --port "$port" --timeout "${MW_USB_TIMEOUT_MS:-300}" fw update "$slot"
 
 # The RT1050-EVKB from nothing, over SWD through its on-board J-Link
 # (serial): the bootloader at 0x0 and the firmware in slot A, each read
