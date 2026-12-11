@@ -85,6 +85,7 @@ pub mod error;
 pub mod ev;
 pub mod fw;
 pub mod link;
+pub mod native;
 pub mod os;
 #[cfg(not(target_family = "wasm"))]
 pub mod pkcs11;

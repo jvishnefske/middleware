@@ -320,11 +320,15 @@ pub enum ControlOp {
     OsConfirm = 7,
     /// `sys/os/abort`: abandon a Linux root update, or reboot back from its trial.
     OsAbort = 8,
+    /// `sys/native/start`: run the installed native payload.
+    NativeStart = 9,
+    /// `sys/native/stop`: stop the native payload.
+    NativeStop = 10,
 }
 
 impl ControlOp {
     /// Every op, in wire order.
-    pub const ALL: [ControlOp; 8] = [
+    pub const ALL: [ControlOp; 10] = [
         ControlOp::Start,
         ControlOp::Stop,
         ControlOp::FwReboot,
@@ -333,6 +337,8 @@ impl ControlOp {
         ControlOp::OsReboot,
         ControlOp::OsConfirm,
         ControlOp::OsAbort,
+        ControlOp::NativeStart,
+        ControlOp::NativeStop,
     ];
 
     /// The op of a request key (`sys/payload/start|stop`,
@@ -347,6 +353,8 @@ impl ControlOp {
             "sys/os/reboot" => Some(ControlOp::OsReboot),
             "sys/os/confirm" => Some(ControlOp::OsConfirm),
             "sys/os/abort" => Some(ControlOp::OsAbort),
+            "sys/native/start" => Some(ControlOp::NativeStart),
+            "sys/native/stop" => Some(ControlOp::NativeStop),
             _ => None,
         }
     }
@@ -963,8 +971,8 @@ mod tests {
 
     #[test]
     fn control_ops_have_fixed_codes_and_keys() {
-        let codes: [u8; 8] = ControlOp::ALL.map(|o| o as u8);
-        assert_eq!(codes, [1, 2, 3, 4, 5, 6, 7, 8]);
+        let codes: [u8; 10] = ControlOp::ALL.map(|o| o as u8);
+        assert_eq!(codes, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         for (key, op) in [
             ("sys/payload/start", ControlOp::Start),
             ("sys/payload/stop", ControlOp::Stop),
@@ -974,6 +982,8 @@ mod tests {
             ("sys/os/reboot", ControlOp::OsReboot),
             ("sys/os/confirm", ControlOp::OsConfirm),
             ("sys/os/abort", ControlOp::OsAbort),
+            ("sys/native/start", ControlOp::NativeStart),
+            ("sys/native/stop", ControlOp::NativeStop),
         ] {
             assert_eq!(ControlOp::for_key(key), Some(op));
             assert_eq!(

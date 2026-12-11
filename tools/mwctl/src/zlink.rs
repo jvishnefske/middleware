@@ -50,6 +50,8 @@ const BOARD_RETRY: Duration = Duration::from_millis(500);
 /// * Every `sys/os/*` request but `info` (they exist only over Zenoh)
 ///   takes at least [`SLOW_QUERY_TIMEOUT`]: a chunk is 64 KiB written to
 ///   the root device. `sys/os/commit` takes at least [`OS_COMMIT_TIMEOUT`].
+/// * `sys/native/chunk` takes at least [`SLOW_QUERY_TIMEOUT`] (64 KiB to a
+///   file); the other `sys/native/*` requests have their [`Pace`].
 /// * `sys/fw/chunk` takes at least [`SLOW_QUERY_TIMEOUT`] too: on the
 ///   RT1050 a chunk that starts a new HyperFlash block erases it first (up
 ///   to 4 s), and one query should cover that instead of a resend.
@@ -59,6 +61,10 @@ pub fn query_timeout(key: Key<'_>, request: Duration) -> Duration {
         return request.max(OS_COMMIT_TIMEOUT);
     }
     if (key != os::INFO && os::ALL.contains(&key)) || key == middleware::fw_ota::keys::CHUNK {
+        return request.max(SLOW_QUERY_TIMEOUT);
+    }
+    // A native payload's chunk is 64 KiB written to a file.
+    if key == middleware::native::keys::CHUNK {
         return request.max(SLOW_QUERY_TIMEOUT);
     }
     match pace(key) {
@@ -257,6 +263,10 @@ impl Endpoint for ZenohLink {
 
     fn chunk_size(&self) -> usize {
         middleware::loader::CHUNK_MAX
+    }
+
+    fn bulk_chunk_size(&self) -> usize {
+        middleware::native::CHUNK_LEN
     }
 }
 

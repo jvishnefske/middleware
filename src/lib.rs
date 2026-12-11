@@ -121,6 +121,7 @@ pub mod key;
 pub mod kv;
 pub mod loader;
 pub mod mdns;
+pub mod native;
 pub mod os_ab;
 pub mod rpc;
 pub mod secure_chip;

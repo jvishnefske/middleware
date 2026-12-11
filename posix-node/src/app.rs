@@ -206,6 +206,32 @@ async fn run(
         }
         None => None,
     };
+    // Native payloads (MW_POSIX_NODE_NATIVE=1): the store under the node's
+    // state. A store that cannot be opened ends the start: a node that was
+    // asked to run native payloads and cannot say what it holds is not up.
+    let native = match &node.native {
+        Some(n) => {
+            let host = crate::native::NativeHost::open(
+                &node.state,
+                crate::native::NativeConfig {
+                    capacity: n.capacity,
+                    env: crate::native::passed_env(&n.pass, |k| std::env::var_os(k)),
+                    ..crate::native::NativeConfig::default()
+                },
+                crate::service::CHIP,
+                id,
+            )
+            .map_err(|e| format!("native: {e}"))?;
+            eprintln!(
+                "mw-posix-node: native payloads up to {} bytes in {}",
+                n.capacity,
+                node.state.join(crate::native::SUBDIR).display()
+            );
+            Some(host)
+        }
+        None => None,
+    };
+    let native_served = native.is_some();
     let os_served = os.is_some();
     let os_activity = os.as_ref().map(crate::os::OsUpdates::activity);
     eprintln!(
@@ -226,6 +252,7 @@ async fn run(
             id,
             |k| std::env::var(k).ok(),
         )),
+        native,
     };
     let parts = GatewayParts {
         bridge: gateway.bridge_with_floor(floor),
@@ -241,6 +268,7 @@ async fn run(
     let sys_keys = crate::sysnode::keys_served(
         gateway.sys_allow.keys().map(|k| k.as_str().to_owned()),
         os_served,
+        native_served,
     );
     let sys_tasks = crate::sysnode::serve(
         &ZenohTransport::new(raw_session).with_sender(id),

@@ -249,6 +249,7 @@ async fn node(state: &Path, session: ZenohTransport) -> (PosixNode, Sys, Local) 
         driver: Box::new(mw_posix_node::driver::NoDriver),
         provision: None,
         os: None,
+        native: None,
     };
     let gateway = GatewayParts {
         bridge: config.bridge_with_floor(floor),
@@ -442,6 +443,7 @@ async fn pn18_sys_info_is_served_per_node_over_zenoh() {
         driver: Box::new(mw_posix_node::driver::NoDriver),
         provision: None,
         os: None,
+        native: None,
     };
     let gateway = GatewayParts {
         bridge: config.bridge_with_floor(floor),
@@ -539,6 +541,7 @@ async fn pn19_a_chain_larger_than_a_frame_installs_over_zenoh() {
         driver: Box::new(mw_posix_node::driver::NoDriver),
         provision: None,
         os: None,
+        native: None,
     };
     let gateway = GatewayParts {
         bridge: config.bridge_with_floor(floor),
@@ -680,6 +683,7 @@ async fn pn20_a_root_is_written_and_committed_over_zenoh() {
         driver: Box::new(mw_posix_node::driver::NoDriver),
         provision: None,
         os: Some(os),
+        native: None,
     };
     let gateway = GatewayParts {
         bridge: config.bridge_with_floor(floor),
@@ -856,6 +860,7 @@ async fn pn21_a_key_proposed_over_zenoh_is_pinned_once_accepted_on_the_machine()
         driver: Box::new(mw_posix_node::driver::NoDriver),
         provision: Some(Provision::new(&state)),
         os: None,
+        native: None,
     };
     let gateway = GatewayParts {
         bridge: config.bridge_with_floor(floor),
@@ -955,6 +960,7 @@ async fn pn22_the_node_answers_its_own_record_on_sys_node_status() {
         driver: Box::new(mw_posix_node::driver::NoDriver),
         provision: Some(Provision::new(&state)),
         os: None,
+        native: None,
     };
     let gateway = GatewayParts {
         bridge: config.bridge_with_floor(floor),
@@ -1030,6 +1036,7 @@ async fn pn23_a_signed_payload_is_deployed_and_started_over_zenoh_per_node() {
         driver: Box::new(mw_posix_node::driver::NoDriver),
         provision: None,
         os: None,
+        native: None,
     };
     let gateway = GatewayParts {
         bridge: config.bridge_with_floor(floor),
@@ -1042,6 +1049,7 @@ async fn pn23_a_signed_payload_is_deployed_and_started_over_zenoh_per_node() {
     // keys, with no Linux A/B root.
     let keys_served = mw_posix_node::sysnode::keys_served(
         config.sys_allow.keys().map(|k| k.as_str().to_owned()),
+        false,
         false,
     );
     for k in mw_posix_node::sysnode::DEPLOY_KEYS {

@@ -43,7 +43,7 @@ pub fn prepare(
                 version: img.version,
             })
         }
-        CertKind::Payload | CertKind::Os => {
+        CertKind::Payload | CertKind::Os | CertKind::Native => {
             if file.is_empty() {
                 return Err("empty payload".into());
             }
@@ -125,7 +125,7 @@ pub fn settle_version(
     if prepared.version <= cur {
         let show = |v: Version| match kind {
             CertKind::Firmware => mwctl::fw::format_version(v),
-            CertKind::Payload | CertKind::Os => v.0.to_string(),
+            CertKind::Payload | CertKind::Os | CertKind::Native => v.0.to_string(),
         };
         return Err(format!(
             "the channel already has {} {}; this release ({}) must be newer",

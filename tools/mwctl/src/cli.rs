@@ -146,6 +146,14 @@ COMMANDS:
     os reboot                  Boot the committed root on trial (one try)
     os confirm                 Make the running trial root permanent
     os abort                   Drop an update; from a trial, reboot into the old root
+    native info                A Linux node's native payload: state, version, floor
+    native install <EXE> [--start] [--version N]
+                               Sign a release of the executable for the node's chip with
+                               the signer, send it and commit it (the node must be
+                               claimed by that key and run with MW_POSIX_NODE_NATIVE=1;
+                               there is no unsigned native payload); --start runs it
+    native start               Run the installed native payload (signed over Zenoh)
+    native stop                Stop it (signed over Zenoh); it stays stopped
     fw abort                   Abandon a transfer or a committed update, or
                                reject the image on trial (reboot into the previous one)
     reflash <FILE> [--version <N>]
@@ -625,6 +633,31 @@ pub enum Cmd {
     /// `os abort`: drop an update in progress (from a trial, reboot back).
     OsAbort {
         /// Signs the request (over Zenoh; a claimed node requires it).
+        key: Option<KeySpec>,
+    },
+    /// `native info`: a Linux node's native payload (sys/native/info).
+    NativeInfo,
+    /// `native install <EXE> [--start] [--version N]`: sign a native
+    /// release of the executable for the node's chip, send it and commit
+    /// it.
+    NativeInstall {
+        /// The executable.
+        file: PathBuf,
+        /// Run it after the commit.
+        start: bool,
+        /// Signs the release (and, over Zenoh, the start). Required.
+        key: Option<KeySpec>,
+        /// The release's version; the Unix time in seconds by default.
+        version: Option<u32>,
+    },
+    /// `native start`.
+    NativeStart {
+        /// Signs the request (over Zenoh; the node requires it).
+        key: Option<KeySpec>,
+    },
+    /// `native stop`.
+    NativeStop {
+        /// Signs the request (over Zenoh; the node requires it).
         key: Option<KeySpec>,
     },
     /// `fw abort`.
@@ -1483,7 +1516,7 @@ pub fn parse_with<I: IntoIterator<Item = String>>(
     let first = pos.next().ok_or("no command given")?;
     // Two-word commands are named "trust info", "key new", ...
     let name = match first.as_str() {
-        "trust" | "key" | "fw" | "os" => {
+        "trust" | "key" | "fw" | "os" | "native" => {
             let sub = pos
                 .next()
                 .ok_or_else(|| format!("'{first}' needs a subcommand"))?;
@@ -1541,7 +1574,7 @@ pub fn parse_with<I: IntoIterator<Item = String>>(
             "'{name}' does not go over Zenoh; use the board's serial port"
         ));
     }
-    only("--start", start, &["upload"])?;
+    only("--start", start, &["upload", "native install"])?;
     only("--corrupt-chunk", corrupt_chunk.is_some(), &["upload"])?;
     only("--seconds", seconds.is_some(), &["monitor"])?;
     only("--samples", samples, &["monitor"])?;
@@ -1561,6 +1594,9 @@ pub fn parse_with<I: IntoIterator<Item = String>>(
             "os reboot",
             "os confirm",
             "os abort",
+            "native install",
+            "native start",
+            "native stop",
         ]
     } else {
         &[
@@ -1570,6 +1606,7 @@ pub fn parse_with<I: IntoIterator<Item = String>>(
             "start",
             "stop",
             "fw update",
+            "native install",
         ]
     };
     match &key {
@@ -1596,7 +1633,14 @@ pub fn parse_with<I: IntoIterator<Item = String>>(
     only(
         "--version",
         version.is_some(),
-        &["upload", "bind", "fw update", "reflash", "os update"],
+        &[
+            "upload",
+            "bind",
+            "fw update",
+            "reflash",
+            "os update",
+            "native install",
+        ],
     )?;
     only("--no-reboot", no_reboot, &["fw update"])?;
     let fw_version = match (&version, name.as_str()) {
@@ -1607,7 +1651,7 @@ pub fn parse_with<I: IntoIterator<Item = String>>(
         _ => None,
     };
     let version: Option<u32> = match (version, name.as_str()) {
-        (Some(v), "upload" | "bind" | "reflash" | "os update") => {
+        (Some(v), "upload" | "bind" | "reflash" | "os update" | "native install") => {
             Some(number("--version", Some(v))?)
         }
         _ => None,
@@ -1643,6 +1687,9 @@ pub fn parse_with<I: IntoIterator<Item = String>>(
                 | "os reboot"
                 | "os confirm"
                 | "os abort"
+                | "native install"
+                | "native start"
+                | "native stop"
         );
         if signed && key.is_none() {
             return Err(format!(
@@ -1772,6 +1819,21 @@ pub fn parse_with<I: IntoIterator<Item = String>>(
         "os confirm" => Cmd::OsConfirm { key },
         "os abort" => Cmd::OsAbort { key },
         "fw abort" => Cmd::FwAbort { key },
+        "native info" => Cmd::NativeInfo,
+        "native install" => Cmd::NativeInstall {
+            file: PathBuf::from(pos.next().ok_or("native install needs an executable file")?),
+            start,
+            // On every link: a node runs no native code its key did not sign.
+            key: Some(key.ok_or_else(|| {
+                format!(
+                    "a node takes a native payload only signed by its pinned key, so 'native install' needs a signer: {}",
+                    crate::signer::HOW
+                )
+            })?),
+            version,
+        },
+        "native start" => Cmd::NativeStart { key },
+        "native stop" => Cmd::NativeStop { key },
         "reflash" => Cmd::Reflash {
             file: PathBuf::from(
                 pos.next()
@@ -2867,6 +2929,86 @@ mod tests {
                 key: "k.key".into()
             }))
         );
+    }
+
+    /// NP10: `native` is a two-word command; `install` always has a
+    /// signer, `start` and `stop` have one over Zenoh only.
+    #[test]
+    fn np10_parses_the_native_commands() {
+        assert_eq!(run("--port p native info").cmd, Cmd::NativeInfo);
+        assert_eq!(
+            run("--port p native start").cmd,
+            Cmd::NativeStart { key: None }
+        );
+        assert_eq!(
+            run("--port p native stop").cmd,
+            Cmd::NativeStop { key: None }
+        );
+        assert_eq!(
+            run("--port p native install rec --key k --start --version 9").cmd,
+            Cmd::NativeInstall {
+                file: "rec".into(),
+                start: true,
+                key: Some(KeySpec::File("k".into())),
+                version: Some(9),
+            }
+        );
+        // The signer setting serves where no key is named.
+        let with_setting = match ps("--port p native install rec", "k.key") {
+            Ok(Parsed::Run(c)) => c.cmd,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            with_setting,
+            Cmd::NativeInstall {
+                file: "rec".into(),
+                start: false,
+                key: Some(KeySpec::File("k.key".into())),
+                version: None,
+            }
+        );
+        let z = "--zenoh tcp/h:7447 --node 310441d265f82484";
+        assert_eq!(
+            run(&format!("{z} native stop --key k")).cmd,
+            Cmd::NativeStop {
+                key: Some(KeySpec::File("k".into()))
+            }
+        );
+        assert_eq!(
+            run(&format!("{z} native start --key k")).cmd,
+            Cmd::NativeStart {
+                key: Some(KeySpec::File("k".into()))
+            }
+        );
+        assert_eq!(run(&format!("{z} native info")).cmd, Cmd::NativeInfo);
+        for (args, why) in [
+            ("--port p native", "needs a subcommand"),
+            ("--port p native frob", "unknown command"),
+            ("--port p native install", "needs an executable file"),
+            ("--port p native install rec", "needs a signer"),
+            ("--port p native install rec extra --key k", "unexpected"),
+            ("--port p native start --key k", "only to"),
+            (
+                "--port p native info --start",
+                "only to 'upload' or 'native install'",
+            ),
+            ("--port p native start --version 3", "only to"),
+            (
+                "--zenoh tcp/h:7447 --node 310441d265f82484 native start",
+                "needs a signer",
+            ),
+            (
+                "--zenoh tcp/h:7447 --node 310441d265f82484 native stop",
+                "needs a signer",
+            ),
+            (
+                "--zenoh tcp/h:7447 --node 310441d265f82484 native install rec",
+                "needs a signer",
+            ),
+        ] {
+            let e = p(args).unwrap_err();
+            assert!(e.contains(why), "{args}: {e}");
+        }
     }
 
     #[test]

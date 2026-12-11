@@ -72,6 +72,13 @@ pub trait Endpoint {
     /// Largest `sys/loader/chunk` data this path carries in one request.
     fn chunk_size(&self) -> usize;
 
+    /// Largest data run of a bulk transfer whose protocol takes more than
+    /// a serial frame where the path does (`sys/native/chunk`): the
+    /// loader's chunk unless the path says otherwise (Zenoh: 64 KiB).
+    fn bulk_chunk_size(&self) -> usize {
+        self.chunk_size()
+    }
+
     /// Sends a loader/system command.
     fn command(&mut self, cmd: &Command<'_>) -> Result<Vec<u8>, Error> {
         let mut body = [0u8; 8 + middleware::loader::CHUNK_MAX];
@@ -195,8 +202,17 @@ pub enum Pace {
 pub fn pace(key: Key<'_>) -> Pace {
     use middleware::fw_ota::keys as fw;
     use middleware::loader::keys as loader;
+    use middleware::native::keys as native;
     if key == fw::COMMIT {
         Pace::Hash
+    } else if key == native::BEGIN
+        || key == native::COMMIT
+        || key == native::START
+        || key == native::STOP
+    {
+        // A file created, an executable hashed before it runs, a process
+        // given three seconds to end.
+        Pace::Erase
     } else if key == loader::BEGIN
         || key == loader::COMMIT
         || key == loader::TRUST_CLAIM
@@ -520,6 +536,21 @@ mod tests {
         assert_eq!(t.for_key(keys::COMMIT), Duration::from_millis(5000));
         assert_eq!(t.for_key(keys::TRUST_CLAIM), Duration::from_millis(5000));
         assert_eq!(t.for_key(keys::INFO), Duration::from_millis(300));
+        // A native payload: its transfer's ends and its lifecycle wait, a
+        // chunk (512 bytes appended to a file) and info do not.
+        {
+            use middleware::native::keys as native;
+            for key in [native::BEGIN, native::COMMIT, native::START, native::STOP] {
+                assert_eq!(
+                    t.for_key(key),
+                    Duration::from_millis(5000),
+                    "{}",
+                    key.as_str()
+                );
+            }
+            assert_eq!(t.for_key(native::CHUNK), Duration::from_millis(300));
+            assert_eq!(t.for_key(native::INFO), Duration::from_millis(300));
+        }
         let slow = Timeouts {
             request: Duration::from_secs(9),
             ..t
