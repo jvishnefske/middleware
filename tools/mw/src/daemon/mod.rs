@@ -5,13 +5,16 @@
 //! * [`bridge`] — the bridges it keeps running (this executable's own
 //!   `gateway`, `wsgw`, `zenohd`, `node`).
 //! * [`enroll`] — the enrolment API a node provisions to, for one owner.
-//! * [`signer`] — the issuer that vouches for the owner's token, and the
-//!   issuing CA on a PKCS#11 token that signs.
+//! * [`signer`] — an external issuer that vouches for the owner's token,
+//!   and the issuing CA on a PKCS#11 token that signs.
+//! * [`issuer`] — the built-in issuer when there is no external one: a
+//!   device grant the owner approves with a passkey. No passwords.
 //! * [`http`] — the small HTTP server under the API.
 
 pub mod bridge;
 pub mod enroll;
 pub mod http;
+pub mod issuer;
 pub mod signer;
 pub mod unit;
 
@@ -49,8 +52,15 @@ RUN OPTIONS:
                        Words split at spaces; there is no quoting.
     --owner <EMAIL>    the one user who may enrol nodes: turns on the
                        signer (the enrolment API, POST /api/enroll)
-    --issuer <URL>     the OIDC issuer that vouches for the owner's token
-                       (e.g. a Keycloak realm) [default: $MW_AUTH_ISSUER]
+    --issuer <URL>     an external OIDC issuer that vouches for the owner's
+                       token (e.g. a Keycloak realm). Without it the daemon
+                       is its own issuer: `mw ctl auth login` is approved
+                       in a browser with a passkey; there are no passwords
+    --url <URL>        built-in issuer: the URL the owner's browser and
+                       `mw ctl` reach this server at (the passkey is bound
+                       to it) [default: http://localhost:<port>]
+    --state <FILE>     built-in issuer: where the passkey's public key is
+                       kept [default: $XDG_STATE_HOME/mw/passkeys.json]
     --ca <FILE>        the issuing CA's certificate: the certificate of the
                        key --key names
     --root <FILE>      the root's certificate when the issuing CA is not
@@ -69,8 +79,9 @@ OPTIONS:
 ENVIRONMENT (the unit reads them from its environment file, mode 0600:
 ~/.config/mw/daemon.env, with --system /etc/mw/daemon.env):
     MW_DAEMON_CLIENT   <id>:<secret> of the OAuth client that may
-                       introspect tokens at the issuer; required with
-                       --owner, and never taken from the command line
+                       introspect tokens: required with --issuer; with the
+                       built-in issuer it is what another service (wsgw)
+                       must present to ask. Never on the command line
     PKCS11_MODULE, PKCS11_TOKEN, MW_PKI_PIN
                        the token that holds the issuing CA key, as
                        `mw pki` reads them
@@ -81,13 +92,23 @@ The signer holds only an issuing CA, on a PKCS#11 token (SoftHSM, a TPM,
 an HSM); the root stays offline (docs/pki-three-layer.md). The API is
 plain HTTP on loopback: for nodes elsewhere on the LAN put a TLS
 terminator in front of it. One owner, no groups (docs/home-infra.md).
+
+With the built-in issuer, sign in with
+    MW_AUTH_ISSUER=<url>/realms/home mw ctl auth login
+The first time, the page asks for a one-time setup code from the daemon's
+log (`journalctl --user -u mw-daemon`) and enrols the owner's passkey.
 ";
 
 /// The signer's settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignerArgs {
     pub owner: String,
-    pub issuer: String,
+    /// The external issuer; `None` is the built-in one.
+    pub issuer: Option<String>,
+    /// Built-in issuer: the URL it is reached at.
+    pub url: Option<String>,
+    /// Built-in issuer: the passkey file.
+    pub state: Option<PathBuf>,
     pub ca: PathBuf,
     pub root: Option<PathBuf>,
     pub key: String,
@@ -135,6 +156,7 @@ pub fn parse_run(
 ) -> Result<RunArgs, String> {
     let (mut owner, mut issuer, mut ca, mut root, mut key, mut listen) =
         (None, None, None, None, None, None);
+    let (mut url, mut state) = (None, None);
     let mut bridges = Vec::new();
     let mut it = args.iter().map(String::as_str);
     while let Some(arg) = it.next() {
@@ -147,6 +169,8 @@ pub fn parse_run(
             "--bridge" => bridges.push(bridge::parse(&value("an applet and its arguments")?)?),
             "--owner" => owner = Some(value("an email address")?),
             "--issuer" => issuer = Some(value("a URL")?),
+            "--url" => url = Some(value("a URL")?),
+            "--state" => state = Some(value("a file")?),
             "--ca" => ca = Some(value("a certificate file")?),
             "--root" => root = Some(value("a certificate file")?),
             "--key" => key = Some(value("a key label")?),
@@ -156,6 +180,8 @@ pub fn parse_run(
     }
     let signer_words = [
         ("--issuer", issuer.is_some()),
+        ("--url", url.is_some()),
+        ("--state", state.is_some()),
         ("--ca", ca.is_some()),
         ("--root", root.is_some()),
         ("--key", key.is_some()),
@@ -174,19 +200,41 @@ pub fn parse_run(
             if !owner.contains('@') || owner.contains(char::is_whitespace) {
                 return Err(format!("--owner {owner}: not an email address"));
             }
-            let issuer = issuer
-                .or_else(|| var("MW_AUTH_ISSUER").filter(|v| !v.is_empty()))
-                .ok_or("the signer needs the issuer that vouches for the owner: --issuer or MW_AUTH_ISSUER")?;
-            if !url_ok(&issuer) {
+            match &issuer {
+                Some(issuer) if !url_ok(issuer) => {
+                    return Err(format!(
+                        "--issuer {issuer}: must be https, or http to this machine"
+                    ));
+                }
+                Some(_) if url.is_some() || state.is_some() => {
+                    return Err(
+                        "--url and --state are the built-in issuer's: leave them out with --issuer"
+                            .into(),
+                    );
+                }
+                _ => {}
+            }
+            if let Some(u) = &url
+                && (!url_ok(u)
+                    || u.split_once("://")
+                        .is_some_and(|(_, rest)| rest.trim_end_matches('/').contains('/')))
+            {
                 return Err(format!(
-                    "--issuer {issuer}: must be https, or http to this machine"
+                    "--url {u}: must be https://host[:port], or http to this machine, without a path"
                 ));
             }
+            let state = match state {
+                Some(f) => Some(PathBuf::from(f)),
+                None if issuer.is_none() => Some(issuer::store_path(var).ok_or(
+                    "no place for the passkey file: set HOME or XDG_STATE_HOME, or pass --state",
+                )?),
+                None => None,
+            };
             let ca =
                 PathBuf::from(ca.ok_or("the signer needs the issuing CA's certificate: --ca")?);
             let root = root.map(PathBuf::from);
             if absolute
-                && let Some(p) = [Some(&ca), root.as_ref()]
+                && let Some(p) = [Some(&ca), root.as_ref(), state.as_ref()]
                     .into_iter()
                     .flatten()
                     .find(|p| !p.is_absolute())
@@ -205,7 +253,9 @@ pub fn parse_run(
             }
             Some(SignerArgs {
                 owner,
-                issuer: issuer.trim_end_matches('/').to_string(),
+                issuer: issuer.map(|i| i.trim_end_matches('/').to_string()),
+                url: url.map(|u| u.trim_end_matches('/').to_string()),
+                state,
                 ca,
                 root,
                 key: key.unwrap_or_else(|| KEY.into()),
@@ -385,6 +435,13 @@ pub fn run(args: &[String], d: &mut Deps<'_>) -> u8 {
     }
 }
 
+/// Seconds since the Unix epoch.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 /// The daemon: the enrolment API when there is a signer, and every
 /// bridge, until the process is stopped. Returns only on a start-up error.
 pub fn serve(
@@ -393,16 +450,18 @@ pub fn serve(
     log: &(dyn Fn(String) + Sync),
 ) -> u8 {
     let mw = self_exe(var);
+    let began = std::time::Instant::now();
+    let now = move || began.elapsed().as_secs();
+    let random = |buf: &mut [u8]| getrandom::fill(buf).expect("the system's random source");
     // Everything that can be wrong is found before anything is started.
     let api = match &a.signer {
         None => None,
         Some(s) => {
-            let Some((client_id, secret)) =
-                var("MW_DAEMON_CLIENT").as_deref().and_then(signer::client)
-            else {
+            let client = var("MW_DAEMON_CLIENT").as_deref().and_then(signer::client);
+            if s.issuer.is_some() && client.is_none() {
                 log("MW_DAEMON_CLIENT is not set to <id>:<secret>: the client that may introspect tokens at the issuer".into());
                 return 2;
-            };
+            }
             let pki = signer::Pki {
                 mw: mw.clone(),
                 key: s.key.clone(),
@@ -422,18 +481,36 @@ pub fn serve(
                     return 2;
                 }
             };
-            let journal = |l: String| eprintln!("mw daemon: {l}");
-            let issuer = signer::Issuer {
-                url: s.issuer.clone(),
-                client_id,
-                secret,
-                log: Box::new(journal),
-            };
-            Some((s, pki, issuer, listener))
+            let port = listener.local_addr().map_or(s.listen.port(), |a| a.port());
+            let url = s
+                .url
+                .clone()
+                .unwrap_or_else(|| format!("http://localhost:{port}"));
+            let store = s.state.clone().map(issuer::FileStore);
+            Some((s, pki, client, listener, url, store))
         }
     };
-    let began = std::time::Instant::now();
-    let now = move || began.elapsed().as_secs();
+    // The built-in issuer reads its passkey file before a bridge starts.
+    let own = match &api {
+        Some((s, _, client, _, url, Some(store))) if s.issuer.is_none() => {
+            match issuer::Issuer::open(
+                url,
+                &s.owner,
+                client.clone(),
+                store,
+                log,
+                &unix_now,
+                &random,
+            ) {
+                Ok(i) => Some(i),
+                Err(e) => {
+                    log(e);
+                    return 2;
+                }
+            }
+        }
+        _ => None,
+    };
     std::thread::scope(|scope| {
         for words in &a.bridges {
             let mw = &mw;
@@ -447,16 +524,46 @@ pub fn serve(
                 );
             });
         }
-        if let Some((s, pki, issuer, listener)) = &api {
-            let enrol = enroll::Enrol::new(&s.issuer, &s.owner, issuer, pki, log, &now);
-            let at = listener
-                .local_addr()
-                .map_or_else(|_| s.listen.to_string(), |a| a.to_string());
-            log(format!(
-                "the enrolment API listens on {at}; {} may enrol nodes",
-                s.owner
-            ));
-            http::serve(listener, &|req| enrol.handle(req), &AtomicBool::new(false));
+        let Some((s, pki, client, listener, ..)) = &api else {
+            return;
+        };
+        let at = listener
+            .local_addr()
+            .map_or_else(|_| s.listen.to_string(), |a| a.to_string());
+        let stop = AtomicBool::new(false);
+        let listening = format!(
+            "the enrolment API listens on {at}; {} may enrol nodes",
+            s.owner
+        );
+        match (&own, &s.issuer) {
+            (Some(own), _) => {
+                let enrol = enroll::Enrol::new(&own.issuer(), &s.owner, own, pki, log, &now);
+                log(listening);
+                log(format!(
+                    "its own issuer, no passwords: MW_AUTH_ISSUER={} mw ctl auth login",
+                    own.issuer()
+                ));
+                http::serve(
+                    listener,
+                    &|req| own.handle(req).unwrap_or_else(|| enrol.handle(req)),
+                    &stop,
+                );
+            }
+            (None, Some(external)) => {
+                let (client_id, secret) = client.clone().unwrap_or_default();
+                let journal = |l: String| eprintln!("mw daemon: {l}");
+                let asker = signer::Issuer {
+                    url: external.clone(),
+                    client_id,
+                    secret,
+                    log: Box::new(journal),
+                };
+                let enrol = enroll::Enrol::new(external, &s.owner, &asker, pki, log, &now);
+                log(listening);
+                http::serve(listener, &|req| enrol.handle(req), &stop);
+            }
+            // parse_run gives the built-in issuer a passkey file.
+            (None, None) => log("the signer has no issuer".into()),
         }
     });
     0
@@ -523,7 +630,9 @@ mod tests {
             a.signer,
             Some(SignerArgs {
                 owner: "owner@home.example".into(),
-                issuer: "https://id.home.example/realms/home".into(),
+                issuer: Some("https://id.home.example/realms/home".into()),
+                url: None,
+                state: None,
                 ca: "/pki/issuing.crt".into(),
                 root: None,
                 key: KEY.into(),
@@ -544,19 +653,41 @@ mod tests {
             (s.root, s.key.as_str(), s.listen.port()),
             (Some("/pki/root.crt".into()), "issuing", 9000)
         );
-        // The issuer from the environment; the option wins.
-        let env =
-            |k: &str| (k == "MW_AUTH_ISSUER").then(|| "http://127.0.0.1:8080/realms/x".to_string());
-        let s = parse_run(&args(&["--owner", "o@h", "--ca", "ca.crt"]), &env, false)
+        // Without --issuer the daemon is its own: a passkey file, a URL.
+        let home = |k: &str| (k == "HOME").then(|| "/home/owner".to_string());
+        let s = parse_run(&args(&["--owner", "o@h", "--ca", "/ca.crt"]), &home, true)
             .unwrap()
             .signer
             .unwrap();
-        assert_eq!(s.issuer, "http://127.0.0.1:8080/realms/x");
-        let s = parse_run(&args(SIGNER), &env, false)
-            .unwrap()
-            .signer
-            .unwrap();
-        assert_eq!(s.issuer, "https://id.home.example/realms/home");
+        assert_eq!(
+            (s.issuer, s.url, s.state),
+            (
+                None,
+                None,
+                Some("/home/owner/.local/state/mw/passkeys.json".into())
+            )
+        );
+        let s = parse_run(
+            &args(&[
+                "--owner",
+                "o@h",
+                "--ca",
+                "ca.crt",
+                "--url",
+                "https://mw.home.example/",
+                "--state",
+                "keys.json",
+            ]),
+            &no_env,
+            false,
+        )
+        .unwrap()
+        .signer
+        .unwrap();
+        assert_eq!(
+            (s.url.as_deref(), s.state),
+            (Some("https://mw.home.example"), Some("keys.json".into()))
+        );
     }
 
     #[test]
@@ -578,6 +709,8 @@ mod tests {
         for (word, what) in [
             ("--owner", "an email address"),
             ("--issuer", "a URL"),
+            ("--url", "a URL"),
+            ("--state", "a file"),
             ("--ca", "a certificate file"),
             ("--root", "a certificate file"),
             ("--key", "a key label"),
@@ -585,7 +718,9 @@ mod tests {
         ] {
             assert_eq!(e(&[word]), format!("{word} needs {what}"));
         }
-        for word in ["--issuer", "--ca", "--root", "--key", "--listen"] {
+        for word in [
+            "--issuer", "--url", "--state", "--ca", "--root", "--key", "--listen",
+        ] {
             assert_eq!(
                 e(&["--bridge", "zenohd", word, "x"]),
                 format!("{word} is the signer's: name its one user with --owner too")
@@ -599,7 +734,50 @@ mod tests {
             e(&["--owner", "a @b"]),
             "--owner a @b: not an email address"
         );
-        assert!(e(&["--owner", "o@h", "--ca", "/c"]).starts_with("the signer needs the issuer"));
+        assert!(e(&["--owner", "o@h", "--ca", "/c"]).starts_with("no place for the passkey file"));
+        assert_eq!(
+            e(&["--owner", "o@h", "--ca", "/c", "--state", "keys.json"]),
+            "keys.json: the unit needs an absolute path"
+        );
+        assert_eq!(
+            e(&[
+                "--owner",
+                "o@h",
+                "--issuer",
+                "https://id/r",
+                "--ca",
+                "/c",
+                "--url",
+                "https://x"
+            ]),
+            "--url and --state are the built-in issuer's: leave them out with --issuer"
+        );
+        assert_eq!(
+            e(&[
+                "--owner",
+                "o@h",
+                "--issuer",
+                "https://id/r",
+                "--ca",
+                "/c",
+                "--state",
+                "/s"
+            ]),
+            "--url and --state are the built-in issuer's: leave them out with --issuer"
+        );
+        for bad in [
+            "http://mw.lan:1",
+            "https://mw.home.example/path",
+            "mw.home.example",
+        ] {
+            assert!(
+                e(&[
+                    "--owner", "o@h", "--ca", "/c", "--state", "/s", "--url", bad
+                ])
+                .starts_with(&format!("--url {bad}: must be https://host[:port]")),
+                "{bad}"
+            );
+        }
         assert_eq!(
             e(&[
                 "--owner",
@@ -941,7 +1119,11 @@ mod tests {
             "MW_PKI_PIN",
             "PKCS11_MODULE",
             "MW_SELF",
-            "MW_AUTH_ISSUER",
+            "--url",
+            "--state",
+            "passkey",
+            "setup code",
+            "MW_AUTH_ISSUER=<url>/realms/home",
         ] {
             assert!(out.contains(word), "help misses {word}");
         }
@@ -969,7 +1151,9 @@ mod tests {
         let signer = |ca: &str, listen: SocketAddr| RunArgs {
             signer: Some(SignerArgs {
                 owner: "o@h".into(),
-                issuer: "https://id/r".into(),
+                issuer: Some("https://id/r".into()),
+                url: None,
+                state: None,
                 ca: dir.join(ca),
                 root: None,
                 key: KEY.into(),
@@ -1008,6 +1192,40 @@ mod tests {
             lines[3].starts_with(&busy.local_addr().unwrap().to_string()),
             "{}",
             lines[3]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_built_in_issuer_needs_a_readable_passkey_file() {
+        let lines = Mutex::new(Vec::new());
+        let log = |l: String| lines.lock().unwrap().push(l);
+        let dir = std::env::temp_dir().join(format!("mw-daemon-mod-{}-own", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("ca.crt"),
+            "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("passkeys.json"), "{}").unwrap();
+        let a = RunArgs {
+            signer: Some(SignerArgs {
+                owner: "o@h".into(),
+                issuer: None,
+                url: None,
+                state: Some(dir.join("passkeys.json")),
+                ca: dir.join("ca.crt"),
+                root: None,
+                key: KEY.into(),
+                listen: "127.0.0.1:0".parse().unwrap(),
+            }),
+            bridges: vec![],
+        };
+        // No MW_DAEMON_CLIENT is needed; the file is what is wrong.
+        assert_eq!(serve(&a, &no_env, &log), 2);
+        assert_eq!(
+            *lines.lock().unwrap(),
+            ["the passkey file: no passkeys list"]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
