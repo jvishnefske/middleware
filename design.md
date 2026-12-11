@@ -4093,6 +4093,127 @@ network tests use 127.0.0.1 only.
   `pn1_an_existing_old_state_directory_is_kept`,
   `node_ids_survive_the_rename`)*
 
+### Native payloads (Linux) (`sys/native/*`, NP…)
+
+A WASM payload cannot open a socket, a file or a camera, and a video or
+audio stream has no business passing through an interpreter 512 bytes at a
+time. A Linux node therefore also takes one **native payload**: a signed
+executable that `mw-posix-node` stores, verifies and runs as a supervised
+child process beside its WASM payload. The data path of such a payload
+(ffmpeg, a file system, a device) is its own native code; only its control
+surface (publications, served keys) crosses the node.
+
+Decisions, and why:
+
+- **No trust on first use.** A WASM payload is confined by the
+  interpreter, so an unclaimed board takes one unsigned. A native
+  executable runs with the node's own rights, so an unclaimed node answers
+  `sys/native/info` and refuses every other native key on every link, the
+  local serial port included. Claim it first; after that only the pinned
+  key's release cert of kind `native` (`CertKind::Native`, 4) for the
+  node's own chip installs anything, on any link.
+- **Files, not the flash model.** The two-slot payload store holds
+  252 KiB; an executable is megabytes (a recorder with a static ffmpeg is
+  13 MB). `<state>/native/` holds `exe-a`, `exe-b`, the transfer
+  (`incoming`), a CRC-protected `record` and the payload's `data/`.
+  `MW_POSIX_NODE_NATIVE_MAX_BYTES` bounds an image (default 64 MiB, 64 KiB
+  to 1 GiB).
+- **Off unless asked for.** `MW_POSIX_NODE_NATIVE=1` turns it on; without
+  it the keys are not served and nothing under `native/` is run.
+- **The link is the child's stdin and stdout**, carrying the serial
+  protocol's frames. No socket, no port, no credential to hand over, and
+  the payload side needs only the frame codec (`mw-native-payload`, which
+  links neither Zenoh nor tokio).
+- **Not a sandbox.** The child runs as the node's user. Confinement is the
+  service's (systemd hardening, the system user); the node adds the trust
+  gate, a cleared environment and supervision.
+
+- [x] NP1 The wire (`middleware::native`): `info`, `begin`
+  `[len][version][sha256]`, `chunk` `[offset][data]` in order, `commit`
+  `[cert][signature]`, `start` and `stop` (empty, or a `SignedControl`
+  with `ControlOp::NativeStart`/`NativeStop`). `Command::parse` refuses
+  malformed bodies and unknown keys without panicking. *(middleware
+  `np1_every_command_round_trips_on_its_key`,
+  `np1_info_round_trips_and_names_every_state`,
+  `np1_malformed_bodies_and_unknown_keys_are_refused`,
+  `np1_the_control_ops_have_their_keys`)*
+- [x] NP2 Settings: `MW_POSIX_NODE_NATIVE`, `MW_POSIX_NODE_NATIVE_MAX_BYTES`
+  and `MW_POSIX_NODE_NATIVE_ENV` (the names of the node's variables the
+  payload is handed; it also gets `PATH`, `MW_NODE_ID`, `MW_PAYLOAD_DATA`
+  and `MW_PAYLOAD_VERSION`, and nothing else). A malformed value names its
+  variable. *(mw-posix-node `np2_native_payloads_are_off_unless_asked_for`,
+  `np2_malformed_native_settings_name_the_variable`,
+  `np2_the_payload_is_handed_path_and_the_named_variables_that_exist`)*
+- [x] NP3 An unclaimed node refuses everything but `info`, on every link.
+  *(mw-posix-node
+  `np3_an_unclaimed_node_refuses_everything_but_info_on_every_link`)*
+- [x] NP4 A transfer is bounded and ordered, and a commit needs the pinned
+  key's native release cert for exactly this chip, length and SHA-256,
+  with a version above the floor. *(mw-posix-node
+  `np4_chunks_arrive_in_order_within_the_declared_length_and_capacity`,
+  `np4_a_commit_needs_the_pinned_keys_native_release_of_exactly_this_image`)*
+- [x] NP5 The store keeps two slots and survives a restart: a commit
+  renames the transfer over the inactive slot and then replaces the
+  record, each synced, so a power cut leaves the old executable or the new
+  one. A record that fails its CRC or format is not used. *(mw-posix-node
+  `np5_the_store_keeps_two_slots_and_survives_a_restart`,
+  `np5_the_record_codec_refuses_what_it_did_not_write`)*
+- [x] NP6 The process: its own process group, working directory `data/`,
+  stderr lines on `sys/log`; a payload that ends by itself is started
+  again after a doubling wait (1 s to 60 s); a stop closes the link, sends
+  SIGTERM to the group and SIGKILL after the grace; what it publishes
+  leaves as a payload's publications do (never `sys/` or `drv/`), and
+  requests on keys no WASM payload serves, and publications, reach it.
+  *(mw-posix-node
+  `np6_a_started_payload_runs_with_the_nodes_environment_and_its_lines_are_logged`,
+  `np6_what_the_payload_publishes_leaves_and_requests_and_publications_reach_it`,
+  `np6_a_payload_that_ends_is_started_again_after_a_doubling_wait`,
+  `np6_a_payload_that_ignores_the_stop_is_killed_with_what_it_started`)*
+- [x] NP7 What runs is verified before every start (boot, request,
+  restart): the stored file is hashed again and its cert checked against
+  the key pinned now, so an executable changed on disk, or left from
+  before a re-key, does not run. *(mw-posix-node
+  `np7_what_runs_is_verified_against_the_pinned_key_before_every_start`,
+  `np7_an_image_that_cannot_be_executed_is_reported_not_run`)*
+- [x] NP8 The native keys are served straight to the controller, like
+  `sys/os/*` (the gateway's updater gate does not know them), with room
+  for a 64 KiB chunk over Zenoh; over the network `start` and `stop` are
+  signed control requests with their own replay counter. *(mw-posix-node
+  `np8_the_native_keys_are_served_direct_with_room_for_a_chunk`,
+  `np8_over_the_network_start_and_stop_are_signed_control_requests`)*
+- [x] NP9 The payload side (`mw-native-payload`): `stdio`, `Outbound`
+  (publish, respond, the `Publisher` trait), `Inbound`, `serve`; and the
+  demo payload, built and run by a real node host as a real child.
+  *(mw-native-payload
+  `np9_publications_and_responses_are_frames_the_node_reads`,
+  `np9_inbound_yields_requests_and_publications_and_skips_noise`,
+  `np9_serve_answers_with_the_handler_until_the_link_ends`,
+  `np9_the_publisher_trait_publishes_through_the_link`,
+  `np9_the_node_runs_the_demo_payload_and_they_speak_over_its_stdio`;
+  mw-posix-node
+  `np9_the_controller_gates_routes_and_carries_a_native_payload`)*
+- [x] NP10 `mwctl native info|install <EXE> [--start] [--version N]|start|stop`:
+  install signs a native release with the signer, and refuses before
+  sending an executable built for another chip (its ELF header against
+  the node's `sys/info`) or one larger than the node's capacity. *(mwctl
+  `np10_parses_the_native_commands`,
+  `np10_a_release_is_the_signers_native_cert_for_the_chip_and_the_image`,
+  `np10_install_sends_begin_ordered_chunks_and_the_cert`,
+  `np10_install_refuses_before_sending_what_the_node_would_refuse`,
+  `np10_info_lines_and_the_chip_of_an_executable`)*
+- [x] NP11 Run on a Linux machine as the README's local try describes (a
+  PTY pair, a zenohd, `MW_POSIX_NODE_NATIVE=1`), with a 13 MB static
+  executable: refused while the node was unclaimed; installed over the
+  serial port in 9 s and over Zenoh in under 1 s; a release signed by
+  another key refused at commit with the old one left running; requests
+  on its `app/...` keys answered over the local port and its publications
+  seen on the router; running again after the node restarted. Not run on
+  a Pi or a KD240.
+- [ ] NP12 A pass of `mw-update` does not carry a native payload (it
+  skips one and says so): fleet updates of native payloads through the
+  admin server are future work. A native payload's served keys are no
+  more reachable from the cluster than a WASM payload's (PN13).
+
 ### micro:bit v2 base firmware (`firmware-nrf52/`)
 
 The BBC micro:bit v2 (nRF52833, 128 KB RAM) answers the protocol over the DAPLink

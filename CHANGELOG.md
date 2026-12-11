@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Native payloads on a Linux node
+
+- `mw-posix-node` takes a second kind of payload when `MW_POSIX_NODE_NATIVE=1`: one signed executable, stored under `<state>/native/` (two slots, up to `MW_POSIX_NODE_NATIVE_MAX_BYTES`, default 64 MiB) and run as a supervised child process beside the WASM payload. For work a WASM module cannot do: video, files, sockets, devices.
+- There is no unsigned native payload. An unclaimed node refuses every `sys/native/*` request but `info`, on every link; a claimed one takes only the pinned key's release of the new kind `native` (`CertKind::Native`) for its own chip, and verifies the stored file against the key pinned now before every start.
+- `mwctl native info`, `native install <EXE> [--start] [--version N]`, `native start`, `native stop`. Install signs with the signer (`MW_SIGNER`) and refuses an executable built for another architecture, or one over the node's capacity, before sending it. Over Zenoh `start` and `stop` are signed control requests.
+- New crate `mw-native-payload` (`native-payload/`): the payload side of the link, frames on stdin and stdout, with `serve` for a `Handler` and `Publisher` for publications; and a demo payload, `mw-native-demo`.
+- The payload is handed `PATH`, `MW_NODE_ID`, `MW_PAYLOAD_DATA`, `MW_PAYLOAD_VERSION` and the node's variables named in `MW_POSIX_NODE_NATIVE_ENV`; its stderr goes to `sys/log`; one that ends is started again after a doubling wait.
+- `mw-update` passes do not carry native payloads yet: a release of kind `native` is skipped and reported.
+- Run on a Linux machine with a PTY pair and a zenohd (design.md NP11); not run on a Pi or a KD240.
+
 ### mwctl: the signer is named once
 
 - `MW_SIGNER` names the key that signs, else `signer = "..."` in `$XDG_CONFIG_HOME/mwctl/config.toml` (`~/.config/mwctl/config.toml`, beside `auth.json`). The value is `pkcs11:<LABEL>`, `file:<PATH>` or a path. `--key` and `--pkcs11` on a command still win, then `MW_SIGNER`, then the file; an empty `MW_SIGNER` is unset. Every command that signs takes it when no flag is given: `upload`, `bind`, `fw update`, `trust claim`, `wire --port`, and `start`, `stop`, `fw reboot|confirm|abort` and `os reboot|confirm|abort` where they are signed (`--espnow`, `--zenoh`). Over a serial port or UDP `start` and `stop` stay unsigned. A board that is unclaimed accepts a signed commit as it accepts an unsigned one, so a signer that is always set changes nothing there.
