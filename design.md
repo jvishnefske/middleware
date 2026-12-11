@@ -2517,6 +2517,41 @@ shell. Tests marked *(smbus)* run under `--features smbus` or
   `sb18_request_flood_cannot_starve_publications`,
   `sb18_a_node_that_does_not_serve_refuses_requests` *(smbus)*.
 
+### Example application (`examples/thermostat`, APP…)
+
+The README's walkthrough is this crate: one application written against
+the traits and wired for a microcontroller, a POSIX process and an Istio
+mesh. The README's "Gaps" list is what it shows is missing.
+
+- [x] APP1 The messages, the application and the board wirings (a serial
+  link, `zenoh_lite`) build with `postcard` for `thumbv6m-none-eabi`,
+  `thumbv7em-none-eabihf` and `thumbv8m.main-none-eabihf` without `std`, a
+  host feature, a cloud crate or `prost` —
+  `scripts/check-features.sh` (APP1).
+- [x] APP2 Protobuf on a board is where the README says it is: the
+  `prost` feature does not compile for `thumbv6m-none-eabi`, and the board
+  wirings build with it for the other two targets —
+  `scripts/check-features.sh` (APP2).
+- [x] APP3 The handler is a pure `Handler` (key, body, range, caller,
+  store failure), the messages' protobuf bytes are the schema in the docs
+  and differ from their postcard bytes, and the loop serves and reports
+  over the in-process backend with either codec —
+  `examples/thermostat/tests/app.rs`.
+- [x] APP4 Every wiring takes a set point in one process on loopback: the
+  board over a serial pipe, the board's Zenoh client against a `zenoh`
+  session, the POSIX daemon found by browsing with its set point in a
+  `FileKv`, and the `mw-service` declaration, which admits the operator's
+  SPIFFE ID and refuses another —
+  `examples/thermostat/examples/three_wirings.rs`
+  (`tests::every_wiring_takes_a_set_point`);
+  `examples/thermostat/tests/bins.rs` (the two binaries as processes, the
+  daemon's settings).
+- [x] APP5 Every Rust block in the README is an excerpt still present in
+  the file it names, or is marked as a sketch —
+  `examples/thermostat/tests/readme.rs`.
+- [ ] APP6 The board wirings linked into a firmware image and run on
+  hardware; the mesh service applied to a cluster behind a sidecar.
+
 ## Device platform: ESP base firmware, WASM payloads, web tooling
 
 A base firmware is flashed once onto an ESP32, ESP32-S3, ESP32-C3 or ESP8266
