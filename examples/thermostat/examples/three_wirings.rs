@@ -70,6 +70,8 @@ const PERIOD_MS: u64 = 100;
 const STEP: Duration = Duration::from_secs(10);
 /// Bound on each call.
 const CALL: RequestOptions = RequestOptions::DEFAULT.with_timeout(Duration::from_secs(1));
+/// The POSIX daemon's sensor file, in the run's directory.
+const SENSOR_FILE: &str = "temp";
 /// The identity the mesh service takes set points from.
 const OPERATOR: &str = "spiffe://cluster.local/ns/apps/sa/thermostat-operator";
 /// An identity it does not.
@@ -336,7 +338,7 @@ async fn zenoh_board() -> Result<Seen, String> {
     }
 }
 
-/// The POSIX daemon, found by browsing, its state and sensor in `dir`.
+/// The POSIX daemon, found by browsing, its store and sensor file in `dir`.
 async fn posix_daemon(dir: &std::path::Path) -> Result<Seen, String> {
     let (operator, port) = operator_session().await?;
     let readings = operator
@@ -348,13 +350,10 @@ async fn posix_daemon(dir: &std::path::Path) -> Result<Seen, String> {
         .browse(KeyFilter::Exact(KIND.key()))
         .await
         .map_err(fail("browse"))?;
-    // A Linux thermal zone reports millidegrees Celsius.
-    let sensor = dir.join("temp");
-    std::fs::write(&sensor, "20850\n").map_err(fail("sensor file"))?;
     let settings = Settings {
         link: Link::Connect(format!("tcp/127.0.0.1:{port}")),
         state: dir.join("set-point.kv"),
-        sensor,
+        sensor: dir.join(SENSOR_FILE),
         instance: "posix-1".to_owned(),
         period_ms: PERIOD_MS,
         run_ms: None,
@@ -456,7 +455,7 @@ async fn mesh_service() -> Result<(Ack, bool), String> {
 }
 
 /// Runs every wiring; see the module docs. `dir` holds the POSIX daemon's
-/// two files.
+/// sensor file ([`SENSOR_FILE`]) and gets its store.
 pub async fn run(dir: &std::path::Path) -> Result<Summary, String> {
     let serial_board = serial_board().await?;
     show("serial board", &serial_board);
@@ -488,6 +487,8 @@ fn run_blocking() -> Result<Summary, String> {
         .spawn(|| {
             let dir = std::env::temp_dir().join(format!("mw-thermostat-{}", std::process::id()));
             std::fs::create_dir_all(&dir).map_err(fail("create directory"))?;
+            // A Linux thermal zone reports millidegrees Celsius: 20.85 °C.
+            std::fs::write(dir.join(SENSOR_FILE), "20850\n").map_err(fail("sensor file"))?;
             let summary = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
