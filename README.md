@@ -404,6 +404,45 @@ prints two paths; give one to `MW_POSIX_NODE_LOCAL_SERIAL` and the other to
 to. This mode is documented, not covered by the tests, which run the
 node, the gateway and Zenoh in one process on loopback.
 
+### Native payloads
+
+A payload whose work is not a WASM module's (a recorder that runs ffmpeg
+and writes files, anything that needs sockets or devices) can be a
+**native payload**: one signed executable the node stores, verifies and
+runs as a supervised child process beside the WASM payload. Its data path
+is its own native code; its publications and served `app/...` keys go
+through the node, over frames on its stdin and stdout (the
+`mw-native-payload` crate, `native-payload/`).
+
+```sh
+MW_POSIX_NODE_NATIVE=1 mw-posix-node ...                  # off unless asked for
+mwctl --port <local port> trust claim                     # native code never runs unsigned
+mwctl --port <local port> native install ./my-payload --start
+mwctl --zenoh tcp/router.example.com:7447 --node <ID> native install ./my-payload --start
+mwctl --port <local port> native info | native stop | native start
+```
+
+- Native code is not confined, so there is no trust on first use: an
+  unclaimed node refuses every native request but `info`, on every link.
+  An install is the signer's release for the node's chip (`MW_SIGNER`);
+  the node checks it at commit and again before every start.
+- The executable lives in `<MW_POSIX_NODE_STATE>/native/` (two slots, so
+  an install that fails leaves the old one), up to
+  `MW_POSIX_NODE_NATIVE_MAX_BYTES` (default 64 MiB). Build it static: the
+  node supplies no libraries. `mwctl` refuses an executable built for
+  another architecture before sending it.
+- The payload gets `PATH`, `MW_NODE_ID`, `MW_PAYLOAD_DATA` (its own
+  directory, also its working directory), `MW_PAYLOAD_VERSION` and the
+  node's variables named in `MW_POSIX_NODE_NATIVE_ENV` (comma separated),
+  which is how an operator configures it. Its stderr goes to `sys/log`.
+  One that ends is started again (after 1 s, doubling to 60 s); `native
+  stop` keeps it stopped across restarts.
+- It runs as the node's user: confinement is the service's (the system
+  user, systemd hardening), not the node's.
+
+design.md, "Native payloads (Linux)" (NP1 to NP12), has the protocol and
+what was tested.
+
 ## A browser onto the mesh (`mw-wsgw`)
 
 A page cannot be a mesh peer: there are no sockets to give a zenoh client,
@@ -804,6 +843,7 @@ and the ceilings on subprocesses are not shortened.
 | `tools/payload-sim/` | run a payload on the desktop: `cargo run -p payload-sim -- x.wasm` |
 | `tools/jpeg-fixtures/` | regenerate (or `--check`) the fake camera's baked JPEG frames in `fixtures/cam/` (8 frames at 240×240 and 120×120, baseline 4:2:0): `cargo run -p jpeg-fixtures` |
 | `payloads/`          | Rust payload SDK, examples, WAT and AssemblyScript templates |
+| `native-payload/`    | `mw-native-payload`: the payload side of a native payload's link to `mw-posix-node` (frames on stdin and stdout; `serve`, `Outbound`, `Inbound`), and the demo payload `mw-native-demo` ([Native payloads](#native-payloads)) |
 | `web/`               | Start guide (try Blink in the simulator, per-board setup), flasher, device console/uploader, editor, Blocks visual editor and simulator, and the browser mesh: payload channels between browsers in a room (`docs/browser-mesh.md`) (`npm run dev`; `web/check.sh`) |
 
 Flash the base firmware once from the web page (Chrome or Edge, Web Serial),
