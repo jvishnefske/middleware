@@ -19,6 +19,12 @@
 //! token is opened (and its PIN read from `PKCS11_PIN` or `~/.env`) once
 //! per run, only when a signature or the public key is needed.
 //!
+//! A command that signs and is given no key takes the signer setting
+//! ([`crate::signer::load`]: `MW_SIGNER`, else `signer` in mwctl's
+//! `config.toml`); `signer` prints it. A `Denied` on a signed request is
+//! explained from the board's `sys/trust/info`
+//! ([`crate::signer::explain_refusal`]).
+//!
 //! `key csr` and `enroll` are about a certificate rather than a device:
 //! `key csr` writes a certificate request for a key here, and `enroll`
 //! (feature `auth`) sends it to the admin server with a bearer token from
@@ -340,7 +346,9 @@ fn run(cli: cli::Cli, out: Out) -> Result<(), Error> {
                 compiled = Some(image);
             }
         }
+        let cmd = cli.cmd.clone();
         let result = command_with(&mut dev, cli.cmd, None, compiled);
+        let result = explained(&mut dev, &cmd, false, result);
         dev.take_events()
             .into_iter()
             .for_each(|e| out(Ev::Device(e)));
@@ -367,7 +375,9 @@ fn run(cli: cli::Cli, out: Out) -> Result<(), Error> {
             return fw_command(transport, &cli, timeouts);
         }
         let mut dev = Device::new(Link::new(transport, timeouts));
+        let cmd = cli.cmd.clone();
         let result = command(&mut dev, cli.cmd, None);
+        let result = explained(&mut dev, &cmd, false, result);
         dev.take_events()
             .into_iter()
             .for_each(|e| out(Ev::Device(e)));
@@ -401,7 +411,9 @@ fn run(cli: cli::Cli, out: Out) -> Result<(), Error> {
         }
     }
     let mut dev = Device::new(link);
+    let cmd = cli.cmd.clone();
     let result = command(&mut dev, cli.cmd, Some(target));
+    let result = explained(&mut dev, &cmd, true, result);
     dev.take_events()
         .into_iter()
         .for_each(|e| out(Ev::Device(e)));
@@ -484,7 +496,10 @@ fn fw_command(transport: SerialTransport, cli: &cli::Cli, timeouts: Timeouts) ->
                 progress,
             );
             eprintln!();
-            let done = r?;
+            let done = match r {
+                Ok(done) => done,
+                Err(e) => return explained(&mut dev, &cli.cmd, false, Err(e)),
+            };
             println!(
                 "installed in slot {} in {:.2} s",
                 done.slot.name(),
@@ -652,6 +667,7 @@ fn run_zenoh(cli: &cli::Cli, z: &cli::ZenohTarget) -> Result<(), Error> {
             return dev.fw_info().map(|i| print!("{}", format_fw_info(&i)));
         }
         let r = command(&mut dev, cli.cmd.clone(), Some(target));
+        let r = explained(&mut dev, &cli.cmd, true, r);
         print_events(&dev.take_events());
         return r;
     };
@@ -672,7 +688,7 @@ fn run_zenoh(cli: &cli::Cli, z: &cli::ZenohTarget) -> Result<(), Error> {
     };
     let control = Some(ControlSigner(&sign));
     let attempts = (ZENOH_TRIAL_SECONDS * 1000 / RETRY_PAUSE.as_millis() as u64) as u32;
-    match &cli.cmd {
+    let mut signed = || match &cli.cmd {
         Cmd::FwReboot { .. } => dev
             .fw_reboot_signed(control)
             .map(|()| println!("rebooting into the committed image on trial")),
@@ -754,7 +770,9 @@ fn run_zenoh(cli: &cli::Cli, z: &cli::ZenohTarget) -> Result<(), Error> {
             Ok(())
         }
         _ => Ok(()),
-    }
+    };
+    let r = signed();
+    explained(&mut dev, &cli.cmd, true, r)
 }
 
 /// Runs one device command over any endpoint; `target` is the device's
@@ -1257,7 +1275,9 @@ fn wire(w: cli::WireCli) -> Result<(), Error> {
         key: w.key,
         version: w.version,
     };
+    let cmd = upload.clone();
     let result = command_with(&mut dev, upload, None, Some(image));
+    let result = explained(&mut dev, &cmd, false, result);
     print_events(&dev.take_events());
     result
 }
@@ -1277,13 +1297,73 @@ fn exit(result: Result<(), Error>) -> ExitCode {
     }
 }
 
+/// `signer`: the signer in effect, where it was named, its kind and its
+/// public key as `key pub` prints it; status 1 when none is named.
+fn signer(setting: Option<crate::signer::Setting>) -> ExitCode {
+    let Some(s) = setting else {
+        let file = crate::signer::config_dir(|k| std::env::var(k).ok())
+            .map(|d| d.join(crate::signer::CONFIG_FILE).display().to_string())
+            .unwrap_or_else(|| "~/.config/mwctl/config.toml".into());
+        eprintln!(
+            "mwctl: no signer is named: set {} (pkcs11:<LABEL> or a key file), or put \
+             signer = \"pkcs11:<LABEL>\" in {file}; --key/--pkcs11 name one for one command",
+            crate::signer::ENV
+        );
+        return ExitCode::from(1);
+    };
+    let public = match open_signer(&s.key) {
+        Ok(k) => k.public_key(),
+        Err(e) => return failed(&e),
+    };
+    println!("signer:     {}", crate::signer::describe(&s.key));
+    println!("from:       {}", s.source);
+    println!("kind:       {}", public.kind().name());
+    println!("public key: {}", hex(public.as_bytes()));
+    ExitCode::SUCCESS
+}
+
+/// The key a refused `cmd` was signed with and its public key, for
+/// [`crate::signer::explain_refusal`]; `None` when it was not signed. The
+/// key is opened again: this runs after a refusal only.
+fn signed_with(key: Option<&KeySpec>) -> Option<(KeySpec, middleware::loader::trust::PublicKey)> {
+    let key = key?;
+    let public = open_signer(key).ok()?.public_key();
+    Some((key.clone(), public))
+}
+
+/// `result` of `cmd`, with a `Denied` from a claimed board explained by the
+/// key it pinned ([`crate::signer::explain_refusal`]).
+fn explained<L: Endpoint>(
+    dev: &mut Device<L>,
+    cmd: &Cmd,
+    remote: bool,
+    result: Result<(), Error>,
+) -> Result<(), Error> {
+    let Err(e) = result else { return result };
+    let Some(key) = crate::signer::signed_request(cmd, remote) else {
+        return Err(e);
+    };
+    if e.status() != Some(middleware::HandlerError::Denied) {
+        return Err(e);
+    }
+    let signer = signed_with(key);
+    Err(crate::signer::explain_refusal(
+        dev,
+        e,
+        signer.as_ref().map(|(k, p)| (k, p)),
+    ))
+}
+
 /// Runs the whole `mwctl` command surface on `args` (the arguments after
 /// the program name, what `std::env::args().skip(1)` yields) and returns
 /// the typed exit status documented above: the standalone binary's `main`
 /// is one call to this, and a multicall binary dispatches `mw ctl ...`
 /// here with the same contract.
 pub fn cli_main(args: Vec<String>) -> ExitCode {
-    match cli::parse(args) {
+    // The signer setting: MW_SIGNER, else mwctl's config.toml. A bad value
+    // is reported only by a command that needs a signer.
+    let setting = crate::signer::load(|k| std::env::var(k).ok(), |p| std::fs::read_to_string(p));
+    match cli::parse_with(args, &setting) {
         Ok(Parsed::Help) => {
             print!("{}", cli::HELP);
             ExitCode::SUCCESS
@@ -1305,6 +1385,7 @@ pub fn cli_main(args: Vec<String>) -> ExitCode {
             ExitCode::from(2)
         }
         Ok(Parsed::Key(k)) => exit(key(k)),
+        Ok(Parsed::Signer(s)) => signer(s),
         // `auth` reports its own messages (the provider's), not an
         // `Error`: the catch-all status.
         Ok(Parsed::Auth(a)) => match auth(a) {

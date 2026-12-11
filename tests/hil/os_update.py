@@ -10,7 +10,8 @@ output, VERSION the release's version (above the board's floor). The board must
 answer on the LAN (its posix-node announces itself, or MW_HIL_LAN names it).
 
 A claimed board takes reboot, confirm and abort over the network only signed by
-its pinned key: give MW_HIL_KEY (a key file) or MW_HIL_PKCS11 (a token label).
+its pinned key: the signer, MW_SIGNER (pkcs11:<LABEL> or a key file) or mwctl's
+config.toml (boards.signer).
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ def main() -> int:
     b = lan[0]
     sign = B.signing_args()
     if not sign:
-        print("set MW_HIL_KEY or MW_HIL_PKCS11: reboot and confirm must be signed by the board's key", file=sys.stderr)
+        print(f"{B.NO_SIGNER}: reboot and confirm must be signed by the board's key", file=sys.stderr)
         return 1
     print(f"== root {a.image} v{a.version} to {b.id} ({b.address or b.node})")
 

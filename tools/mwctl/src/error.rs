@@ -82,6 +82,15 @@ pub enum Error {
         /// What went wrong.
         cause: Box<Error>,
     },
+    /// A claimed board refused a request, and its `sys/trust/info` says why:
+    /// the signer is not the key it pinned, or there was no signer
+    /// ([`crate::signer::explain_refusal`]).
+    Untrusted {
+        /// The device's refusal.
+        cause: Box<Error>,
+        /// The pinned key and the signer's, in one sentence.
+        note: String,
+    },
 }
 
 impl From<std::io::Error> for Error {
@@ -154,6 +163,7 @@ impl Error {
             Error::Fw(_) => "fw_update",
             Error::Enroll { .. } => "enroll",
             Error::Upload { .. } => "upload_step",
+            Error::Untrusted { .. } => "untrusted_signer",
         }
     }
 
@@ -178,8 +188,8 @@ impl Error {
     /// * `6` — [`Error::Key`] or [`Error::Sign`]: the signing key or the
     ///   token it lives in, nothing was sent to the device.
     ///
-    /// An [`Error::Upload`] exits with its cause's status, as
-    /// [`Error::status`] looks through it.
+    /// An [`Error::Upload`] or [`Error::Untrusted`] exits with its cause's
+    /// status, as [`Error::status`] looks through it.
     pub fn exit_status(&self) -> u8 {
         match self {
             Error::Timeout { .. } => 3,
@@ -193,7 +203,7 @@ impl Error {
                 }
             }
             Error::Key(_) | Error::Sign(_) => 6,
-            Error::Upload { cause, .. } => cause.exit_status(),
+            Error::Upload { cause, .. } | Error::Untrusted { cause, .. } => cause.exit_status(),
             _ => 1,
         }
     }
@@ -202,7 +212,7 @@ impl Error {
     pub fn status(&self) -> Option<HandlerError> {
         match self {
             Error::Device { status, .. } => Some(*status),
-            Error::Upload { cause, .. } => cause.status(),
+            Error::Upload { cause, .. } | Error::Untrusted { cause, .. } => cause.status(),
             _ => None,
         }
     }
@@ -235,7 +245,8 @@ pub fn explain(key: &str, status: HandlerError) -> &'static str {
         }
         Denied if is(fw::COMMIT) => {
             "the device has a pinned key: the firmware commit must be signed by it for this device and \
-             slot (use --key), with a version above the last committed; nothing was installed"
+             slot (name it: MW_SIGNER or --key/--pkcs11), with a version above the last \
+             committed; nothing was installed"
         }
         InvalidRequest if is(fw::BEGIN) => {
             "an update is committed or on trial: run `fw confirm` or `fw abort` first"
@@ -290,13 +301,15 @@ pub fn explain(key: &str, status: HandlerError) -> &'static str {
         }
         Denied if is(keys::COMMIT) => {
             "the device has a pinned key: the commit must be signed by it with a version \
-             greater than the last installed (use --key, check --version); \
+             greater than the last installed (name it: MW_SIGNER or --key/--pkcs11; check \
+             --version); \
              the previously installed payload is kept"
         }
         Denied if is(keys::START) || is(keys::STOP) => {
             "over ESP-NOW a claimed device starts or stops its payload only on a control \
              request signed by its pinned key for this device, with a counter above the last \
-             one it accepted (use --key; the default counter is this host's clock in \
+             one it accepted (name it: MW_SIGNER or --key/--pkcs11; the default counter is \
+             this host's clock in \
              milliseconds, so check the clock or pass a larger --counter); the payload is \
              unchanged"
         }
@@ -360,6 +373,7 @@ impl fmt::Display for Error {
                 "upload failed at step {}/{steps} ({key}): {cause}",
                 step + 1
             ),
+            Error::Untrusted { cause, note } => write!(f, "{cause}\n{note}"),
         }
     }
 }
@@ -475,6 +489,17 @@ mod tests {
                 "upload_step",
                 1,
             ),
+            (
+                Error::Untrusted {
+                    cause: Box::new(Error::Device {
+                        key: key(),
+                        status: HandlerError::Denied,
+                    }),
+                    note: "this board trusts 00; your signer file:a.key is 01".into(),
+                },
+                "untrusted_signer",
+                4,
+            ),
         ];
         // Exhaustive: every variant is in the table.
         for (e, _, _) in table {
@@ -493,7 +518,8 @@ mod tests {
                 | Error::Image(_)
                 | Error::Fw(_)
                 | Error::Enroll { .. }
-                | Error::Upload { .. } => {}
+                | Error::Upload { .. }
+                | Error::Untrusted { .. } => {}
             }
         }
         let mut seen: Vec<&str> = Vec::new();

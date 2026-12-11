@@ -1,0 +1,67 @@
+[package]
+name = "mw-example-thermostat"
+version = "26.11.21"
+edition = "2024"
+rust-version = "1.88"
+description = "One application written against the middleware traits and wired three ways: a microcontroller, a POSIX process and an Istio mesh service (the README's walkthrough)"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# The application (`messages`, `app`) is no_std, heap free and has no
+# feature of its own beyond the codec: `scripts/check-features.sh` builds
+# it with the board wiring for thumbv6m-none-eabi. Each wiring is one
+# feature, so a firmware crate, a daemon and a mesh service depend on this
+# one crate and enable only theirs.
+[features]
+default = []
+# Codecs for the messages. A peer decodes only what its peer encoded, so
+# both ends of a key use the same one.
+postcard = ["middleware/postcard", "dep:serde"]
+prost = ["middleware/prost", "dep:prost"]
+# Wirings.
+board = ["middleware/serial", "middleware/zenoh-lite", "dep:embedded-io-async"]
+posix = ["middleware/zenoh", "middleware/kv-file", "dep:tokio"]
+mesh = ["dep:mw-service"]
+
+[dependencies]
+middleware = { path = "../..", default-features = false }
+serde = { version = "1", default-features = false, features = ["derive"], optional = true }
+prost = { version = "0.14", default-features = false, features = ["derive"], optional = true }
+embedded-io-async = { version = "0.7", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "time"], optional = true }
+mw-service = { path = "../../service", optional = true }
+
+[dev-dependencies]
+middleware = { path = "../..", features = ["memory", "grpc", "istio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "io-util", "sync", "test-util"] }
+# The mesh test calls the service as a sidecar would hand the call over:
+# with an `x-forwarded-client-cert` header on a plain gRPC request.
+tonic = "0.14"
+
+# A Linux daemon: a Zenoh session, a file-backed store, protobuf messages.
+[[bin]]
+name = "thermostat-posix"
+required-features = ["posix", "prost"]
+
+# An `mw-service` binary: serves, or prints its Kubernetes and Istio
+# manifests with `--print-manifests`.
+[[bin]]
+name = "thermostat-mesh"
+required-features = ["mesh", "prost"]
+
+# The three wirings in one process on loopback: a board over a serial
+# link, a board over Zenoh, the POSIX daemon and the mesh service, each
+# asked for a new set point. `test = true`: `cargo test --all-features`
+# runs it.
+[[example]]
+name = "three_wirings"
+required-features = ["board", "posix", "mesh", "postcard", "prost"]
+test = true
+
+[[test]]
+name = "app"
+required-features = ["postcard", "prost"]
+
+[[test]]
+name = "bins"
+required-features = ["posix", "mesh", "prost"]

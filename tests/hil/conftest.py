@@ -13,8 +13,11 @@ check the middleware against it (test_boards.py).
 Environment:
     MW_HIL_LAN      extra LAN boards: udp:<host>[:port], zenoh:<ep>@<node16>,
                     zenoh-listen:<ep>@<node16> (see boards.py)
-    MW_HIL_KEY      key file that signs uploads/updates for claimed boards
-    MW_HIL_PKCS11   or a token key label (e.g. mw-release; PIN from ~/.env)
+    MW_SIGNER       the key that signs uploads/updates for claimed boards:
+                    pkcs11:<LABEL> (PIN from ~/.env) or a key file [default:
+                    `signer` in ~/.config/mwctl/config.toml]
+    MW_HIL_PKCS11, MW_HIL_KEY
+                    deprecated names for MW_SIGNER, used when it is unset
     MW_HIL_RT_SLOT  the RT1050 slot image to install [default: newest built]
     MW_HIL_PORTS    only these tty paths (comma-separated)
     MW_USB_TIMEOUT_MS, MW_NET_TIMEOUT_MS
