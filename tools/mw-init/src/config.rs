@@ -5,7 +5,11 @@
 //! ignored; everything else is `key=value`:
 //!
 //! * `run=<command line>` — repeatable; each is one supervised service.
-//!   The words are split on whitespace (no quoting). A first word starting
+//!   The words are split on whitespace; `'...'` and `"..."` group (inside
+//!   double quotes `\"` and `\\` are the two escapes; single quotes are
+//!   literal), and outside quotes a backslash takes the next character
+//!   literally. Nothing is expanded: a service that wants variables or
+//!   pipes says `run=sh -c "..."`. A first word starting
 //!   with `/` names a program to execute; anything else is a subcommand of
 //!   the mw multicall binary itself, run as `/proc/self/exe <words>`.
 //! * `respawn=always|never` — default `always`.
@@ -70,6 +74,57 @@ impl Default for Config {
     }
 }
 
+/// Splits a `run=` value into words: whitespace separates, `'...'` is
+/// literal, `"..."` groups with `\"` and `\\` as its escapes, and outside
+/// quotes a backslash takes the next character literally. Adjacent pieces
+/// join (`a"b c"d` is one word), and `''` is an empty word. An unterminated
+/// quote or a trailing backslash is an error rather than a guess.
+pub fn split_words(value: &str) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            c if c.is_whitespace() => words.extend(word.take()),
+            '\'' => {
+                let w = word.get_or_insert_with(String::new);
+                loop {
+                    match chars.next() {
+                        Some('\'') => break,
+                        Some(c) => w.push(c),
+                        None => return Err("unterminated '".into()),
+                    }
+                }
+            }
+            '"' => {
+                let w = word.get_or_insert_with(String::new);
+                loop {
+                    match chars.next() {
+                        Some('"') => break,
+                        Some('\\') => match chars.next() {
+                            Some(e @ ('"' | '\\')) => w.push(e),
+                            Some(other) => {
+                                w.push('\\');
+                                w.push(other);
+                            }
+                            None => return Err("unterminated \"".into()),
+                        },
+                        Some(c) => w.push(c),
+                        None => return Err("unterminated \"".into()),
+                    }
+                }
+            }
+            '\\' => match chars.next() {
+                Some(c) => word.get_or_insert_with(String::new).push(c),
+                None => return Err("a backslash ends the line".into()),
+            },
+            c => word.get_or_insert_with(String::new).push(c),
+        }
+    }
+    words.extend(word);
+    Ok(words)
+}
+
 /// Parses the config text. Errors name the 1-based line: an unknown key,
 /// a line without `=`, an empty `run=`, a bad `respawn=` value or a
 /// non-numeric `respawn_delay_ms=` all refuse rather than guess.
@@ -89,7 +144,7 @@ pub fn parse(text: &str) -> Result<Config, String> {
         let (key, value) = (key.trim(), value.trim());
         match key {
             "run" => {
-                let words: Vec<String> = value.split_whitespace().map(str::to_string).collect();
+                let words = split_words(value).map_err(|e| format!("line {n}: run=: {e}"))?;
                 if words.is_empty() {
                     return Err(format!("line {n}: run= needs a command"));
                 }
@@ -178,6 +233,46 @@ mod tests {
             err.contains("unknown key") && err.contains("color"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn run_words_honour_quotes() {
+        // The line the QEMU boot check uses: one shell string, three words.
+        let cfg = parse("run=sh -c \"uname -s > /dev/console; kill -USR2 1\"\n").unwrap();
+        assert_eq!(
+            cfg.services[0].words,
+            ["sh", "-c", "uname -s > /dev/console; kill -USR2 1"]
+        );
+        let w = |s: &str| split_words(s).unwrap();
+        assert_eq!(w("a  b\tc"), ["a", "b", "c"]);
+        assert_eq!(w("'one word' two"), ["one word", "two"]);
+        assert_eq!(w("a\"b c\"d"), ["ab cd"]);
+        assert_eq!(w("'' x"), ["", "x"]);
+        assert_eq!(w(r#""say \"hi\" \\ \n""#), [r#"say "hi" \ \n"#]);
+        assert_eq!(w(r"a\ b '\x'"), ["a b", r"\x"]);
+        assert_eq!(w("   "), Vec::<String>::new());
+    }
+
+    #[test]
+    fn unterminated_quotes_are_named_errors() {
+        assert!(
+            split_words("sh -c 'oops")
+                .unwrap_err()
+                .contains("unterminated '")
+        );
+        assert!(
+            split_words("sh -c \"oops")
+                .unwrap_err()
+                .contains("unterminated \"")
+        );
+        assert!(
+            split_words("sh -c \"oops\\")
+                .unwrap_err()
+                .contains("unterminated \"")
+        );
+        assert!(split_words("trailing\\").unwrap_err().contains("backslash"));
+        let err = parse("# c\nrun=sh -c \"x\n").unwrap_err();
+        assert!(err.contains("line 2") && err.contains("run="), "{err}");
     }
 
     #[test]
