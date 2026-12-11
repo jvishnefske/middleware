@@ -27,11 +27,32 @@ fn stderr(o: &Output) -> String {
 /// is covered by its own crate's tests and by the argv[0] test below —
 /// here the list drives the "all subcommands answer --help" sweep.
 const SUBCOMMANDS: &[&str] = &[
-    "node", "gateway", "update", "wsgw", "updates", "updater", "release", "robot", "key", "pki",
-    "otel", "scraper", "ctl", "cluster", "zenohd", "init", "sh", "mount", "umount",
+    "node",
+    "gateway",
+    "update",
+    "wsgw",
+    "updates",
+    "updater",
+    "release",
+    "robot",
+    "key",
+    "pki",
+    "otel",
+    "scraper",
+    "ctl",
+    "cluster",
+    "zenohd",
+    "init",
+    "sh",
+    "mount",
+    "umount",
+    "fleet",
+    "discover",
+    "flash",
+    "provision",
 ];
 
-const PLANNED: &[&str] = &["flash", "provision", "daemon"];
+const PLANNED: &[&str] = &["daemon"];
 
 #[test]
 fn root_help_exits_zero_and_names_every_command() {

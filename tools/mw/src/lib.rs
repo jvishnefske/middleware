@@ -4,7 +4,8 @@
 //! subcommand or argv[0] ([`multicall`]): the services (`node`, `gateway`,
 //! `wsgw`, the updates channel, `otel`, `robot`), the tools (`ctl` —
 //! mwctl's whole device surface — `key`, `pki`, `release`, `update`,
-//! `scraper`), a Zenoh router ([`zenohd`]), and the cluster ops that used
+//! `scraper`), the device lifecycle ([`fleet`]), a Zenoh router
+//! ([`zenohd`]), and the cluster ops that used
 //! to be this crate's whole job, now under `mw cluster` ([`cluster`]).
 //!
 //! The cluster ops build a service's binary and container image with nix,
@@ -21,6 +22,8 @@
 //! * [`zenohd`] — `mw zenohd`: a router-mode Zenoh session in-process.
 //! * [`sh`] — `mw sh`: the appliance's minimal shell (pure std, no unsafe).
 //! * [`applets`] — the embedded uutils coreutils (`mw ls`, `mw cat`, …).
+//! * [`fleet`] — `mw fleet`: discover the boards on USB, flash a first
+//!   firmware through a ROM bootloader or a debug probe, claim or enrol.
 //! * [`cli`] — pure argument parsing of the cluster ops into a
 //!   [`cli::Cli`], and their help text.
 //! * [`env`](mod@env) — the `MW_*` environment as a value ([`env::Env`]), read
@@ -43,6 +46,7 @@ pub mod cli;
 pub mod cluster;
 pub mod env;
 pub mod exec;
+pub mod fleet;
 pub mod multicall;
 pub mod plan;
 pub mod robot;

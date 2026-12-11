@@ -2968,7 +2968,10 @@ dependencies = [
  "mw-updates",
  "mw-wsgw",
  "mwctl",
+ "rcgen",
+ "reqwest",
  "serde_json",
+ "sha2",
  "uu_basename",
  "uu_cat",
  "uu_chmod",
@@ -3014,6 +3017,7 @@ dependencies = [
  "uu_whoami",
  "uu_yes",
  "uucore",
+ "x509-parser 0.18.1",
  "zenoh",
 ]
 

@@ -33,6 +33,11 @@ const APPLETS: &[(&str, &[&str], Applet)] = &[
     ("scraper", &["mw-scraper"], mw_scraper::cli_main),
     ("ctl", &["mwctl"], mwctl::cli_main),
     ("cluster", &[], crate::cluster::cli_main),
+    // The device lifecycle, and its three verbs at the top level.
+    ("fleet", &[], crate::fleet::cli_main),
+    ("discover", &[], crate::fleet::discover_cli_main),
+    ("flash", &[], crate::fleet::flash_cli_main),
+    ("provision", &[], crate::fleet::provision_cli_main),
     ("zenohd", &["zenohd"], crate::zenohd::cli_main),
     // The appliance set: PID 1, a shell, and the mount pair (mw-init holds
     // the raw syscalls; the shell is pure std). The coreutils applets are
@@ -45,20 +50,10 @@ const APPLETS: &[(&str, &[&str], Applet)] = &[
 
 /// Commands the CLI owes but does not have yet (docs/home-infra.md): each
 /// exits 2 with the pointer, and answers `--help` with the same.
-const PLANNED: &[(&str, &str)] = &[
-    (
-        "flash",
-        "first firmware through ROM bootloaders and debug probes (phase 2)",
-    ),
-    (
-        "provision",
-        "install-or-enroll for every discovered board (phase 2)",
-    ),
-    (
-        "daemon",
-        "the home server: USB/LAN bridge and software signer in one systemd unit (phase 3)",
-    ),
-];
+const PLANNED: &[(&str, &str)] = &[(
+    "daemon",
+    "the home server: USB/LAN bridge and software signer in one systemd unit (phase 4)",
+)];
 
 /// Usage text.
 pub const HELP: &str = "\
@@ -89,6 +84,14 @@ TOOLS:
     cluster     cluster ops: build, load, apply, status, logs, down, trace
     scraper     WebDriver scraping for firmware and spec sheets (was mw-scraper)
 
+DEVICES (the lifecycle of a board; `mw fleet --help`):
+    discover    the boards on USB, numbered, each with its next step
+    flash       a first firmware through a ROM bootloader (ESP ROM, RP
+                BOOTSEL, STM32 DFU) or a debug probe (SWD)
+    provision   claim a microcontroller (pin its signing key) or enrol a
+                Linux board (a mesh certificate from the enrolment server)
+    fleet       the three above as `mw fleet <command>`
+
 APPLIANCE (the binary as a whole userland; see docs/home-infra.md):
     init        PID 1: mount /proc /sys /dev /run, supervise the configured
                 services (/etc/mw-init.conf), reap zombies, reboot on signals
@@ -104,8 +107,6 @@ COREUTILS (embedded uutils; `mw <applet>` or an argv[0] symlink):
     uname uniq wc whoami yes
 
 PLANNED (not yet implemented; the design is in docs/home-infra.md):
-    flash       first firmware through ROM bootloaders and debug probes
-    provision   install-or-enroll for every discovered board
     daemon      the home server: bridge and software signer, one systemd unit
 
 OPTIONS:

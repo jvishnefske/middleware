@@ -27,6 +27,12 @@ mw-scraper = { path = "../mw-scraper" }
 # The full surface: `mw ctl scout` (zenoh) and `mw ctl auth|enroll` (auth).
 # The standalone mwctl keeps both off by default (scripts/check-features.sh).
 mwctl = { path = "../mwctl", features = ["zenoh", "auth"] }
+# `mw fleet provision`: the enrolment request (rustls, no redirects — the
+# same client `mw ctl auth` already links), the chain it answers with
+# checked against the pinned mesh CA, and the anchor's SHA-256.
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+x509-parser = { version = "0.18", features = ["verify"] }
+sha2 = "0.10.9"
 # `mw zenohd`: a router-mode session of the version the workspace pins.
 zenoh = "1.10"
 # PID 1 and the mount pair (`mw init|mount|umount`): the one crate allowed
@@ -85,3 +91,5 @@ uucore = "0.13.0"
 # router's own code. Test only; `mw cluster` itself does not link
 # mw-service.
 mw-service = { path = "../../service" }
+# Throwaway CAs, leaves and CSRs for the chain-check tests (fleet::chain).
+rcgen = "0.14"
