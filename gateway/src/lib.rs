@@ -43,9 +43,8 @@
 //! The binary reads [`config::GatewayConfig`] (`MW_GATEWAY_*`) and the
 //! runner's `mw_service::Config` (`MW_ZENOH_ROUTER` is required: the
 //! gateway's Zenoh session connects there). It opens the serial port,
-//! starts the bridge and runs the service. (Until the `mw-service`
-//! runner serves, MS6, `run_with` returns `Unimplemented` and the binary
-//! exits with that error.) The gateway speaks only the
+//! starts the bridge and runs the service: `mw-service`'s runner serves
+//! (design.md MS6) until it is told to stop. The gateway speaks only the
 //! serial link: an ESP-NOW path (through a radio bridge device) is not
 //! implemented.
 #![forbid(unsafe_code)]

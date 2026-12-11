@@ -71,5 +71,5 @@ jobs:
         run: |
           gh release view "$TAG" >/dev/null 2>&1 ||
             gh release create "$TAG" --verify-tag --title "robot Pi image ${TAG#robot-pi-v}" \
-              --notes "Raspberry Pi Zero 2 W / Pi 3 robot SD image. See README, \"Raspberry Pi robot image\"."
+              --notes "Raspberry Pi Zero 2 W / Pi 3 robot SD image. See README, \"Raspberry Pi image\"."
           gh release upload "$TAG" sd-image/*.img.zst sd-image/*.img.zst.sha256 --clobber
