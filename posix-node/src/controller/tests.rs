@@ -509,3 +509,164 @@ fn pn23_a_claimed_node_still_takes_an_empty_start_from_the_gateway_and_the_seria
     )
     .expect("the mesh's first counter is still 1");
 }
+
+/// A native payload host on a directory of this test's own.
+fn native_host(name: &str) -> (std::path::PathBuf, crate::native::NativeHost) {
+    let dir = std::env::temp_dir().join(format!("mw-ctl-native-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let config = crate::native::NativeConfig {
+        env: crate::native::passed_env(&[], |k| std::env::var_os(k)),
+        stop_grace: std::time::Duration::from_millis(500),
+        request_timeout: std::time::Duration::from_millis(500),
+        ..crate::native::NativeConfig::default()
+    };
+    let host = crate::native::NativeHost::open(&dir, config, crate::service::CHIP, NODE)
+        .expect("native store");
+    (dir, host)
+}
+
+/// The requests of `mwctl native install` for `image` as `version`, signed
+/// by the test key.
+fn native_install(c: &mut Ctl<'_>, v: Via, image: &[u8], version: u32) {
+    use middleware::native::{Command, keys as native};
+    let release =
+        mwctl::native::sign_release(&test_seed(), crate::service::CHIP, image, Version(version))
+            .expect("release");
+    let mut body = [0u8; 600];
+    let begin = Command::Begin {
+        len: image.len() as u32,
+        version: Version(version),
+        sha256: mwctl::sign::image_sha256(image),
+    };
+    let n = begin.encode_body(&mut body).unwrap();
+    via(c, v, native::BEGIN, &body[..n]).expect("begin");
+    let n = Command::Chunk {
+        offset: 0,
+        data: image,
+    }
+    .encode_body(&mut body)
+    .unwrap();
+    via(c, v, native::CHUNK, &body[..n]).expect("chunk");
+    via(c, v, native::COMMIT, &release).expect("commit");
+}
+
+/// NP9: the controller routes `sys/native/*` to the host with the trust
+/// the flash holds, forwards a payload key nobody else serves, sends on
+/// what the native payload publishes and logs, and stops it at shutdown.
+#[test]
+fn np9_the_controller_gates_routes_and_carries_a_native_payload() {
+    use middleware::native::{NativeInfo, StateCode, keys as native};
+    use middleware::serial::frame::{Frame, MAX_RAW_FRAME, MAX_WIRE_FRAME, encode};
+    let mut disk = Disk::default();
+    let clock = Manual::default();
+    let (mut c, boot) = open(&mut disk, clock.clone());
+    // A node that takes no native payloads does not know the keys.
+    assert_eq!(
+        via(&mut c, Via::Serial, native::INFO, &[]),
+        Err(HandlerError::NotFound)
+    );
+    assert!(c.native().is_none());
+    let (dir, host) = native_host("np9");
+    c.set_native(host);
+    c.boot(&boot);
+    assert!(
+        logs(&c.drain())
+            .iter()
+            .any(|l| l == "native: none installed")
+    );
+    assert_eq!(c.next_wake_us(), None);
+    // Unclaimed: info, and nothing else, on the serial port too.
+    let info = |c: &mut Ctl<'_>| {
+        NativeInfo::decode(&via(c, Via::Mesh, native::INFO, &[]).expect("info")).expect("decodes")
+    };
+    assert_eq!(info(&mut c).state, StateCode::Empty);
+    for v in [Via::Serial, Via::Gateway, Via::Mesh] {
+        assert_eq!(
+            via(&mut c, v, native::START, &[]),
+            Err(HandlerError::Denied),
+            "{v:?}"
+        );
+    }
+    assert!(logs(&c.drain()).iter().any(|l| l.contains("unclaimed")));
+    claim(&mut c);
+    // A script that publishes once, has the answer to the node's first
+    // request ready, and stays.
+    let wire = |f: &Frame<'_>| {
+        let (mut scratch, mut out) = ([0u8; MAX_RAW_FRAME], [0u8; MAX_WIRE_FRAME]);
+        let n = encode(f, &mut scratch, &mut out).unwrap();
+        out[..n].to_vec()
+    };
+    let frames = [
+        wire(&Frame::Publish {
+            key: Key::from_static("app/rec/status"),
+            payload: b"recording",
+        }),
+        wire(&Frame::Response {
+            id: 1,
+            result: Ok(b"healthy"),
+        }),
+    ]
+    .concat();
+    let escaped: String = frames.iter().map(|b| format!("\\{b:03o}")).collect();
+    let image = format!("#!/bin/sh\necho hello >&2\nprintf '{escaped}'\nexec sleep 30\n");
+    native_install(&mut c, Via::Mesh, image.as_bytes(), 1);
+    assert_eq!(info(&mut c).state, StateCode::Stopped);
+    // Off the mesh a start is the pinned key's signed control request.
+    assert_eq!(
+        via(&mut c, Via::Mesh, native::START, &[]),
+        Err(HandlerError::Denied)
+    );
+    let start = control(&test_seed(), ControlOp::NativeStart, 5);
+    via(&mut c, Via::Mesh, native::START, &start).expect("signed start");
+    assert_eq!(
+        via(&mut c, Via::Mesh, native::START, &start),
+        Err(HandlerError::Denied),
+        "a replay"
+    );
+    assert!(c.native().is_some_and(crate::native::NativeHost::running));
+    assert!(c.next_wake_us().is_some(), "the child is looked at");
+    // A key that is not the node's own and that no WASM payload serves is
+    // the native payload's; its answer comes back, and what it published
+    // and logged before leaves through the outbox.
+    assert_eq!(
+        via(&mut c, Via::Serial, Key::from_static("app/rec/health"), b""),
+        Ok(b"healthy".to_vec())
+    );
+    let mut outs = c.drain();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !logs(&outs).iter().any(|l| l == "native: | hello") {
+        assert!(std::time::Instant::now() < deadline, "{:?}", logs(&outs));
+        std::thread::sleep(crate::native::POLL);
+        c.poll();
+        outs.extend(c.drain());
+    }
+    assert_eq!(on(&outs, "app/rec/status"), [b"recording"]);
+    assert!(
+        logs(&outs)
+            .iter()
+            .any(|l| l.starts_with("native: started version 1"))
+    );
+    // The node's own keys stay the node's.
+    let reply = req(&mut c, "sys/info", &[]).expect("info");
+    let i = DeviceInfo::decode(&reply).expect("decodes");
+    assert!(i.caps.contains(Caps::SERVE));
+    // A publication from a link is handed on (and never a `sys/` one).
+    c.publication(Key::from_static("app/rec/cmd"), b"x");
+    c.publication(Key::from_static("sys/log"), b"x");
+    assert_eq!(c.dropped(), 0);
+    // The end of the node ends the child.
+    c.shutdown().expect("shutdown");
+    assert!(!c.native().is_some_and(crate::native::NativeHost::running));
+    assert!(
+        logs(&c.drain())
+            .iter()
+            .any(|l| l.contains("stopped (node shutting down)"))
+    );
+    // With no native payload running the key is nobody's again.
+    assert_eq!(
+        via(&mut c, Via::Serial, Key::from_static("app/rec/health"), b""),
+        Err(HandlerError::NotFound)
+    );
+    drop(c);
+    let _ = std::fs::remove_dir_all(&dir);
+}

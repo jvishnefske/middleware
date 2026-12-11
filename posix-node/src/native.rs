@@ -136,7 +136,7 @@ pub fn passed_env(
 }
 
 /// What the node keeps about its native payload, beside the slots.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Record {
     /// The slot that holds the installed executable (0 or 1).
     pub active: Option<u8>,
@@ -154,21 +154,6 @@ pub struct Record {
     pub sha256: [u8; 32],
     /// The `[cert][signature]` it was committed with.
     pub cert: Vec<u8>,
-}
-
-impl Default for Record {
-    fn default() -> Self {
-        Record {
-            active: None,
-            run: false,
-            floor: 0,
-            version: 0,
-            len: 0,
-            control: 0,
-            sha256: [0; 32],
-            cert: Vec::new(),
-        }
-    }
 }
 
 impl Record {
