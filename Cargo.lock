@@ -2955,6 +2955,7 @@ dependencies = [
 name = "mw"
 version = "26.11.21"
 dependencies = [
+ "base64 0.22.1",
  "getrandom 0.3.4",
  "mw-gateway",
  "mw-init",
@@ -2968,6 +2969,7 @@ dependencies = [
  "mw-updates",
  "mw-wsgw",
  "mwctl",
+ "p256",
  "rcgen",
  "reqwest",
  "serde_json",

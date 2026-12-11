@@ -33,6 +33,10 @@ mwctl = { path = "../mwctl", features = ["zenoh", "auth"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
 x509-parser = { version = "0.18", features = ["verify"] }
 sha2 = "0.10.9"
+# `mw daemon`'s built-in issuer: a passkey assertion is an ES256 signature
+# (the curve mw-pki and mwctl already link), and WebAuthn speaks base64url.
+p256 = { version = "0.13", features = ["ecdsa", "pem"] }
+base64 = "0.22"
 # `mw zenohd`: a router-mode session of the version the workspace pins.
 zenoh = "1.10"
 # PID 1 and the mount pair (`mw init|mount|umount`): the one crate allowed

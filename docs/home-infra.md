@@ -309,17 +309,58 @@ Choices and limits, plainly:
 - Tested with a stub issuer and a stand-in `pki`; not yet run against a
   real token, a real Keycloak, or under a real systemd.
 
-### Phase 5 — passwordless OAuth for a single owner
+### Phase 5 — passwordless OAuth for a single owner (built)
 
-No password forms anywhere. The daemon is its own enrolment server for
-**one owner identity**: either an external OIDC issuer (`MW_AUTH_ISSUER`,
-e.g. Keycloak) or a built-in single-owner issuer — device grant (RFC 8628)
-approved on the LAN with a passkey (WebAuthn). No organisational group
-policy; the multi-user admin console (groups, queued signing, broker view)
-stays in its own repository. The built-in issuer implements only what
-`mwctl auth` and `/api/enroll` introspection need: device authorization,
-token, introspection, revocation — the same surface `scripts/demo/idp.py`
-stubs today.
+No password forms anywhere. Given no `--issuer`, the daemon is its own
+issuer for **one owner identity** (`--owner`), at `<url>/realms/home`: the
+same endpoints `mw ctl auth` uses against Keycloak and
+`scripts/demo/idp.py` stubs — discovery, device authorization (RFC 8628),
+token (device code and refresh), revocation (RFC 7009), introspection
+(RFC 7662).
+
+```
+mw daemon run --owner you@example.org --ca /etc/mw/issuing.crt
+MW_AUTH_ISSUER=http://localhost:18081/realms/home mw ctl auth login
+```
+
+`mw ctl auth login` prints a page and a code. The owner approves on that
+page **with a passkey** (WebAuthn, ES256, user verification required);
+the page has a code field and a button, nothing else. The first time, it
+also asks for a **one-time setup code** that the daemon wrote to its own
+log (`journalctl --user -u mw-daemon`): that enrols the owner's passkey
+and is then spent. Five wrong tries make a new code.
+
+What is kept and what is checked:
+
+- Kept on disk: the passkey's **public key** and counter
+  (`$XDG_STATE_HOME/mw/passkeys.json`, mode 0600). Nothing secret.
+- Tokens are opaque random values, held in memory as SHA-256 only, and
+  gone at a restart (sign in again). Access tokens live 5 minutes; a
+  session 30 days (`offline_access`) or 30 minutes (`--short`).
+- An approval must be for this sign-in's challenge, from this origin, for
+  this relying party, with the user present and verified, signed by the
+  enrolled key, with a counter that did not go backwards. A challenge is
+  spent by one attempt.
+- The enrolment API asks the issuer in process; over HTTP, introspection
+  is for the client named in `MW_DAEMON_CLIENT` only.
+
+Limits, plainly:
+
+- A passkey is bound to the page's origin. The default is
+  `http://localhost:<port>`, which browsers treat as secure: the owner
+  approves **on the machine the daemon runs on**. For another device on
+  the LAN, put a TLS terminator in front and pass `--url https://<name>`.
+- One passkey. To replace it, remove the passkey file and restart: a new
+  setup code is logged. Adding a second passkey is not built.
+- Registration takes the public key the browser reports (attestation
+  `none`); the setup code vouches for it, not the authenticator's maker.
+- External issuers stay supported (`--issuer`, e.g. Keycloak); SMS and
+  email loops are not built. The multi-user admin console (groups, queued
+  signing, broker view) stays in its own repository.
+- Tested: the real `mw ctl auth login` against the real daemon with a
+  software passkey (`tools/mw/tests/daemon.rs`), and once by hand in
+  headless Chromium with a virtual authenticator. Not tested with a
+  hardware key, a phone, or behind a TLS terminator.
 
 ## 7. Assumptions made writing this
 
