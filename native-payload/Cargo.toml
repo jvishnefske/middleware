@@ -1,0 +1,26 @@
+[package]
+name = "mw-native-payload"
+version = "26.11.21"
+edition = "2024"
+rust-version = "1.88"
+description = "The payload side of a native payload's link to mw-posix-node: publish, and serve requests, over the process's stdin and stdout"
+license = "MIT OR Apache-2.0"
+
+# The demo payload: what the tests and a first try of `mwctl native install`
+# run. It publishes a count and answers on `app/native-demo/*`.
+[[bin]]
+name = "mw-native-demo"
+path = "src/bin/mw-native-demo.rs"
+
+[dependencies]
+# The serial frame codec and the transport's request types only: no
+# feature, so a native payload links neither Zenoh nor tokio.
+middleware = { path = ".." }
+
+[dev-dependencies]
+# The node's side of the link, with a real child process
+# (tests/node_runs_the_demo.rs).
+mw-posix-node = { path = "../posix-node" }
+middleware = { path = "..", features = ["trust"] }
+ed25519-dalek = "2.2"
+sha2 = "0.10.9"

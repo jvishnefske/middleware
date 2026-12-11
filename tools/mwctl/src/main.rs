@@ -602,6 +602,8 @@ fn op_name(op: ControlOp) -> &'static str {
         ControlOp::OsReboot => "os reboot",
         ControlOp::OsConfirm => "os confirm",
         ControlOp::OsAbort => "os abort",
+        ControlOp::NativeStart => "native start",
+        ControlOp::NativeStop => "native stop",
     }
 }
 
@@ -914,6 +916,75 @@ fn command_with<L: Endpoint>(
             )
             .map(|()| println!("confirmed: the root is permanent")),
         Cmd::OsAbort { .. } => dev.os_abort(None).map(|()| println!("aborted")),
+        Cmd::NativeInfo => dev
+            .native_info()
+            .map(|i| print!("{}", mwctl::native::format_native_info(&i))),
+        Cmd::NativeInstall {
+            file,
+            start,
+            key,
+            version,
+        } => {
+            let image = std::fs::read(&file).map_err(|e| io_context(&file, e))?;
+            // The CLI gives every `native install` a key.
+            let key = key.ok_or_else(|| Error::Fw("native install needs a signer".into()))?;
+            // The release names the node's own chip: an executable for
+            // another architecture is refused here, before it is signed.
+            let chip = dev.info()?.chip;
+            match mwctl::native::elf_chip(&image) {
+                Some(built) if built != chip => {
+                    return Err(Error::Fw(format!(
+                        "{} is built for {built}, and the node is {chip}",
+                        file.display()
+                    )));
+                }
+                Some(_) => {}
+                None => eprintln!(
+                    "note: {} is not an ELF executable for a Linux node; the node will try to run it as it is",
+                    file.display()
+                ),
+            }
+            let signer = open_signer(&key)?;
+            let version = match version {
+                Some(v) => Version(v),
+                None => version_at(SystemTime::now())?,
+            };
+            let release = mwctl::native::sign_release(&*signer, &chip, &image, version)?;
+            eprintln!(
+                "signing a native release for {chip} as version {} with {key}",
+                version.0
+            );
+            println!("installing {} ({} bytes)", file.display(), image.len());
+            let began = Instant::now();
+            dev.native_install(&image, &release, |p| {
+                eprint!(
+                    "\r  step {}/{}  {} of {} bytes",
+                    p.step + 1,
+                    p.steps,
+                    p.done,
+                    p.total
+                );
+            })?;
+            eprintln!();
+            println!(
+                "native payload installed in {:.1} s",
+                began.elapsed().as_secs_f64()
+            );
+            if start {
+                let auth = control_auth(ControlOp::NativeStart, target, Some(&key), None)?;
+                dev.native_start(auth)?;
+                println!("native payload started");
+            }
+            Ok(())
+        }
+        Cmd::NativeStart { key } => {
+            control_auth(ControlOp::NativeStart, target, key.as_ref(), None)
+                .and_then(|auth| dev.native_start(auth))
+                .map(|()| println!("native payload started"))
+        }
+        Cmd::NativeStop { key } => control_auth(ControlOp::NativeStop, target, key.as_ref(), None)
+            .and_then(|auth| dev.native_stop(auth))
+            .map(|()| println!("native payload stopped")),
         Cmd::Request { key, body } => {
             let key = middleware::Key::new(&key).map_err(|_| {
                 Error::Io(std::io::Error::new(

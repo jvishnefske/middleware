@@ -122,6 +122,9 @@ pub async fn pass<O: Opener>(
                         FwOutcome::RolledBack => "rolled-back".to_owned(),
                     }),
                 CertKind::Os => Err(Error::Fw("a Linux root is not installed by a pass".into())),
+                CertKind::Native => Err(Error::Fw(
+                    "a native payload is not installed by a pass".into(),
+                )),
             });
             r.result = result.unwrap_or_else(|e| format!("failed: {e}"));
             reports.push(r);

@@ -28,6 +28,10 @@
 //!   floor) and the device thread on the other, so the node's payloads publish to Zenoh and the cluster reaches
 //!   it through `gw/sys` exactly as a USB-attached board through
 //!   `mw-gateway`.
+//! * A **native payload** ([`crate::native`]) is a child process with
+//!   three threads of its own (its stdin, stdout and stderr); the device
+//!   thread looks at it every [`crate::native::POLL`] while it runs, so
+//!   what it publishes leaves within that time.
 //!
 //! Queues are bounded: the `ChannelIo` channels (64 chunks each way), the
 //! controller's outbox ([`crate::controller::CONTROL_OUTBOX`], dropping the
@@ -342,6 +346,7 @@ pub fn spawn_device<F: NorFlash + Durable + Send + 'static>(
     os: Option<crate::os::OsUpdates>,
     certs: Option<crate::cert::CertStore>,
     provision: Option<crate::provision::Provision>,
+    native: Option<crate::native::NativeHost>,
 ) -> io::Result<DeviceTask> {
     let (stop, mut stopped) = watch::channel(false);
     let (report, done) = oneshot::channel();
@@ -382,6 +387,9 @@ pub fn spawn_device<F: NorFlash + Durable + Send + 'static>(
                 }
                 if let Some(p) = provision {
                     ctl.set_provision(p);
+                }
+                if let Some(n) = native {
+                    ctl.set_native(n);
                 }
                 let mut links = Links {
                     gateway: SerialLink::with_inbox(gateway),
@@ -504,6 +512,8 @@ pub struct DeviceParts<F> {
     /// Claiming a node with no serial port of its own (`sys/trust/propose`
     /// and `sys/node/status`, [`crate::provision`]).
     pub provision: Option<crate::provision::Provision>,
+    /// The native payload host (`MW_POSIX_NODE_NATIVE=1`, [`crate::native`]).
+    pub native: Option<crate::native::NativeHost>,
 }
 
 /// The gateway half of a node, as `mw-gateway`'s own binary builds it:
@@ -539,6 +549,7 @@ pub async fn start<F: NorFlash + Durable + Send + 'static>(
         os,
         certs,
         provision,
+        native,
     } = device;
     let GatewayParts {
         bridge,
@@ -550,7 +561,7 @@ pub async fn start<F: NorFlash + Durable + Send + 'static>(
         .await
         .map_err(StartError::Zenoh)?;
     let device = spawn_device(
-        flash, facts, limits, device_io, local, driver, os, certs, provision,
+        flash, facts, limits, device_io, local, driver, os, certs, provision, native,
     )
     .map_err(StartError::Thread)?;
     Ok((PosixNode { device, gateway }, sys))

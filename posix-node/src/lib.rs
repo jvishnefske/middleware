@@ -28,6 +28,11 @@
 //!   synchronous state machine.
 //! * [`shell`] — the device thread over its serial links and the
 //!   in-process gateway (`mw_gateway::start` over a `ChannelIo` pair).
+//! * [`native`] — native payloads (`sys/native/*`, when
+//!   `MW_POSIX_NODE_NATIVE=1`): one signed executable stored in the state
+//!   directory, verified against the pinned key before every start and run
+//!   as a supervised child process whose stdin and stdout are a serial
+//!   link to the node.
 //! * [`provision`] — claiming a node that has no serial port of its own:
 //!   `mw_gateway::provision` under this crate's path (a key proposed over
 //!   the network or flashed onto the boot medium, accepted as root on the
@@ -48,6 +53,7 @@ pub mod driver;
 pub mod flash;
 pub mod ifaces;
 pub mod layout;
+pub mod native;
 pub mod node_id;
 pub mod os;
 pub mod provision;

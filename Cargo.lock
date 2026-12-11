@@ -2548,6 +2548,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mw-native-payload"
+version = "26.11.21"
+dependencies = [
+ "ed25519-dalek",
+ "middleware",
+ "mw-posix-node",
+ "sha2",
+]
+
+[[package]]
 name = "mw-otel"
 version = "26.11.21"
 dependencies = [

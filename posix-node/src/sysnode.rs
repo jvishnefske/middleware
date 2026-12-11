@@ -58,6 +58,13 @@ const DIRECT_WAIT_MAX: Duration = Duration::from_secs(15 * 60);
 /// (`MW_POSIX_NODE_OS_*`), beside the gateway's allowlist.
 pub const OS_KEYS: [Key<'static>; 7] = os_keys::ALL;
 
+/// The native payload's keys ([`middleware::native`]): served per node when
+/// the node takes native payloads (`MW_POSIX_NODE_NATIVE=1`). They go
+/// straight to the controller, which gates every one of them on the pinned
+/// key (`crate::native`): the transfer's chunks are 64 KiB, and a Zenoh
+/// query names no principal the gateway could admit.
+pub const NATIVE_KEYS: [Key<'static>; 6] = middleware::native::keys::ALL;
+
 /// The deploy keys: the payload transfer and the payload's lifecycle,
 /// served per node whatever the gateway's allowlist holds (the module
 /// docs say why; [`crate::app`] serves them).
@@ -81,6 +88,7 @@ pub const DEPLOY_KEYS: [Key<'static>; 6] = [
 fn is_direct(key: &str) -> bool {
     key.starts_with("sys/cert/")
         || key.starts_with("sys/os/")
+        || key.starts_with(middleware::native::PREFIX)
         || DEPLOY_KEYS.iter().any(|k| k.as_str() == key)
         || key == crate::provision::PROPOSE
         || key == crate::provision::STATUS
@@ -91,7 +99,7 @@ fn is_direct(key: &str) -> bool {
 /// is `[offset u32][≤CHUNK_MAX]` with `CHUNK_MAX` 512 bytes, which fits
 /// the small scratch many times over (the test below pins that).
 fn scratch_len(key: &str) -> usize {
-    let request = if key.starts_with("sys/os/") {
+    let request = if key.starts_with("sys/os/") || key.starts_with(middleware::native::PREFIX) {
         OS_REQUEST_MAX
     } else {
         REQUEST_MAX
@@ -159,6 +167,8 @@ impl Handler for Straight {
 /// * the allowlist, as `gw/sys` would forward it;
 /// * with a root, its keys too ([`OS_KEYS`], `mwctl os update` over Zenoh,
 ///   design.md OS7);
+/// * with native payloads, their keys ([`NATIVE_KEYS`], `mwctl native
+///   install` over Zenoh, design.md NP8);
 /// * the deploy keys ([`DEPLOY_KEYS`]) always, whatever the allowlist
 ///   holds, because the gateway's updater gate can never admit them over
 ///   Zenoh (a query names no principal, so
@@ -175,10 +185,13 @@ impl Handler for Straight {
 ///
 /// A key listed twice is served once ([`serve`]), so an operator who also
 /// names a deploy key in the allowlist loses nothing.
-pub fn keys_served(allow: impl IntoIterator<Item = String>, os: bool) -> Vec<String> {
+pub fn keys_served(allow: impl IntoIterator<Item = String>, os: bool, native: bool) -> Vec<String> {
     let mut keys: Vec<String> = allow.into_iter().collect();
     if os {
         keys.extend(OS_KEYS.iter().map(|k| k.as_str().to_owned()));
+    }
+    if native {
+        keys.extend(NATIVE_KEYS.iter().map(|k| k.as_str().to_owned()));
     }
     keys.extend(DEPLOY_KEYS.iter().map(|k| k.as_str().to_owned()));
     keys.push(crate::provision::PROPOSE.to_owned());
@@ -296,7 +309,7 @@ mod tests {
     #[test]
     fn the_deploy_keys_are_served_without_spending_the_allowlist() {
         let allow = ["sys/info", "sys/log", "sys/manifest"];
-        let served = keys_served(allow.iter().map(|k| (*k).to_string()), false);
+        let served = keys_served(allow.iter().map(|k| (*k).to_string()), false, false);
         for k in allow {
             assert!(served.iter().any(|s| s == k), "{k}");
         }
@@ -310,10 +323,30 @@ mod tests {
         assert!(served.iter().any(|s| s == crate::provision::PROPOSE));
         assert!(served.iter().any(|s| s == crate::provision::STATUS));
         // With a root, its keys as well.
-        let with_os = keys_served(allow.iter().map(|k| (*k).to_string()), true);
+        let with_os = keys_served(allow.iter().map(|k| (*k).to_string()), true, false);
         for k in OS_KEYS {
             assert!(with_os.iter().any(|s| s == k.as_str()), "{}", k.as_str());
         }
+        for k in NATIVE_KEYS {
+            assert!(!with_os.iter().any(|s| s == k.as_str()), "{}", k.as_str());
+        }
+    }
+
+    /// NP8: a node that takes native payloads serves their keys per node,
+    /// straight to the controller, with room for a 64 KiB chunk.
+    #[test]
+    fn np8_the_native_keys_are_served_direct_with_room_for_a_chunk() {
+        let served = keys_served(std::iter::empty(), false, true);
+        for k in NATIVE_KEYS {
+            assert!(served.iter().any(|s| s == k.as_str()), "{}", k.as_str());
+            assert!(is_direct(k.as_str()), "{}", k.as_str());
+            assert!(
+                scratch_len(k.as_str()) >= 4 + middleware::native::CHUNK_LEN + SYS_ANSWER_MAX,
+                "{}",
+                k.as_str()
+            );
+        }
+        assert_eq!(middleware::native::CHUNK_LEN, CHUNK_LEN);
     }
 
     #[test]
