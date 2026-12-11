@@ -50,6 +50,7 @@
 //! implemented.
 #![forbid(unsafe_code)]
 
+pub mod boot;
 pub mod bridge;
 pub mod config;
 pub mod io;
@@ -61,6 +62,7 @@ pub mod update;
 
 use mw_service::{Service, SpecError};
 
+pub use boot::{cli_main, update_cli_main};
 pub use config::GatewayConfig;
 pub use shell::{
     Gateway, Report, SYS_KIND, ShellOptions, SysForward, serve_sys, start, start_with,

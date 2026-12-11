@@ -20,9 +20,11 @@
 //! names it ([`telemetry`]); the loop is in [`run`].
 #![forbid(unsafe_code)]
 
+pub mod boot;
 pub mod config;
 pub mod run;
 pub mod telemetry;
 
+pub use boot::cli_main;
 pub use config::RobotConfig;
 pub use run::{Robot, RobotReport};

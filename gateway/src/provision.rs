@@ -537,13 +537,23 @@ impl Provision {
     }
 }
 
+/// The `trust` subcommand's usage: to stdout on `trust -h`/`--help` (exit
+/// 0), to stderr with any other malformed `trust` line (exit 2).
+pub const TRUST_USAGE: &str =
+    "usage: mw-posix-node trust pending | trust accept <fingerprint> | trust clear";
+
 /// `mw-posix-node trust pending | accept <fingerprint> | clear`, run as root
 /// on the machine (over SSH), against the state directory `dir`. Returns the
 /// exit code and prints to stdout/stderr.
 pub fn cli(dir: &Path, args: &[String]) -> std::process::ExitCode {
     use std::process::ExitCode;
-    let usage = "usage: mw-posix-node trust pending | trust accept <fingerprint> | trust clear";
+    let usage = TRUST_USAGE;
     match args {
+        // Help first: it reads nothing, so it works without the state dir.
+        [h, ..] if h == "-h" || h == "--help" => {
+            println!("{usage}");
+            ExitCode::SUCCESS
+        }
         [cmd] if cmd == "pending" => match read_pending_record(dir) {
             Some(p) => {
                 println!("pending key {}", hex(p.key.as_bytes()));

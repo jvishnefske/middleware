@@ -3,17 +3,93 @@ name = "mw"
 version = "26.11.21"
 edition = "2024"
 rust-version = "1.88"
-description = "Cluster ops CLI for mw-service: build images, load them into the lab, apply manifests, inspect, trace and enroll robots"
+description = "The middleware multicall binary: every host program in one executable (node, gateway, wsgw, the updates channel, mwctl as `ctl`, key, pki, otel, scraper, robot, a Zenoh router, and the cluster ops under `cluster`), dispatched by subcommand or argv[0]"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-# Tempo's JSON and the Secret list piped to `kubectl apply`.
+# Tempo's JSON and the Secret list piped to `kubectl apply` (`mw cluster`).
 serde_json = "1"
 # Zenoh passwords, generated locally and sent only to the cluster.
 getrandom = "0.3"
 
+# The applets: each crate that used to ship a binary exposes its entry
+# (`cli_main`) from its library; the binaries themselves still exist for
+# development and the per-service images, but the release ships only `mw`.
+mw-posix-node = { path = "../../posix-node" }
+mw-gateway = { path = "../../gateway" }
+mw-wsgw = { path = "../../wsgw" }
+mw-updates = { path = "../../updates" }
+mw-robot = { path = "../../robot" }
+mw-key = { path = "../mw-key" }
+mw-pki = { path = "../mw-pki" }
+mw-otel = { path = "../mw-otel" }
+mw-scraper = { path = "../mw-scraper" }
+# The full surface: `mw ctl scout` (zenoh) and `mw ctl auth|enroll` (auth).
+# The standalone mwctl keeps both off by default (scripts/check-features.sh).
+mwctl = { path = "../mwctl", features = ["zenoh", "auth"] }
+# `mw fleet provision`: the enrolment request (rustls, no redirects — the
+# same client `mw ctl auth` already links), the chain it answers with
+# checked against the pinned mesh CA, and the anchor's SHA-256.
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+x509-parser = { version = "0.18", features = ["verify"] }
+sha2 = "0.10.9"
+# `mw zenohd`: a router-mode session of the version the workspace pins.
+zenoh = "1.10"
+# PID 1 and the mount pair (`mw init|mount|umount`): the one crate allowed
+# raw syscalls, so this one keeps #![forbid(unsafe_code)].
+mw-init = { path = "../mw-init" }
+# The embedded coreutils (src/applets.rs): the appliance's userland.
+uu_ls = "0.13.0"
+uu_cat = "0.13.0"
+uu_cp = "0.13.0"
+uu_mv = "0.13.0"
+uu_rm = "0.13.0"
+uu_mkdir = "0.13.0"
+uu_rmdir = "0.13.0"
+uu_ln = "0.13.0"
+uu_pwd = "0.13.0"
+uu_echo = "0.13.0"
+uu_printf = "0.13.0"
+uu_env = "0.13.0"
+uu_head = "0.13.0"
+uu_tail = "0.13.0"
+uu_wc = "0.13.0"
+uu_sort = "0.13.0"
+uu_uniq = "0.13.0"
+uu_cut = "0.13.0"
+uu_tr = "0.13.0"
+uu_tee = "0.13.0"
+uu_touch = "0.13.0"
+uu_chmod = "0.13.0"
+uu_chown = "0.13.0"
+uu_date = "0.13.0"
+uu_sleep = "0.13.0"
+uu_sync = "0.13.0"
+uu_uname = "0.13.0"
+uu_basename = "0.13.0"
+uu_dirname = "0.13.0"
+uu_readlink = "0.13.0"
+uu_realpath = "0.13.0"
+uu_seq = "0.13.0"
+uu_stat = "0.13.0"
+uu_mktemp = "0.13.0"
+uu_id = "0.13.0"
+uu_whoami = "0.13.0"
+uu_du = "0.13.0"
+uu_df = "0.13.0"
+uu_true = "0.13.0"
+uu_false = "0.13.0"
+uu_yes = "0.13.0"
+uu_nproc = "0.13.0"
+uu_hostname = "0.13.0"
+uu_kill = "0.13.0"
+uucore = "0.13.0"
+
 [dev-dependencies]
 # The Zenoh credential contract (`zenoh_router::credentials`): the exec
-# tests parse what `mw zenoh apply` sends with the runner's and router's
-# own code. Test only; `mw` itself does not link mw-service.
+# tests parse what `mw cluster zenoh apply` sends with the runner's and
+# router's own code. Test only; `mw cluster` itself does not link
+# mw-service.
 mw-service = { path = "../../service" }
+# Throwaway CAs, leaves and CSRs for the chain-check tests (fleet::chain).
+rcgen = "0.14"

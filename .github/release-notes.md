@@ -1,6 +1,12 @@
 Check a download against `SHA256SUMS` (`sha256sum -c --ignore-missing SHA256SUMS`).
-Nothing here writes fuses or OTP, and nothing is signed: a board that pins a key
-takes an update signed at install time (`mwctl fw update --key` or `--pkcs11`).
+The `mw-<arch>-linux` executables also carry a `.sha256` sidecar and a GitHub
+build-provenance attestation: `gh attestation verify mw-<arch>-linux -R <owner>/<repo>`.
+Nothing here writes fuses or OTP, and no firmware is signed: a board that pins a
+key takes an update signed at install time (`mw ctl fw update --key` or `--pkcs11`).
+
+`mwctl` below is the `ctl` subcommand of the one Linux executable: download
+`mw-<arch>-linux`, `chmod +x`, and either run `./mw-x86_64-linux ctl …` or
+symlink it as `mwctl` (argv[0] selects the command).
 
 ## Microcontrollers
 
@@ -24,7 +30,6 @@ serves on `sys/board`.
 
 | File | What |
 |---|---|
-| `mwctl-x86_64-linux` | The command-line tool (glibc). `chmod +x` and run. |
-| `<name>-x86_64-linux-none`, `<name>-aarch64-linux-none` | Static service binaries (`mw-posix-node`, `mw-gateway`, …) and `zenohd`; no libc, no dependencies. |
+| `mw-x86_64-linux`, `mw-aarch64-linux` | The one executable: every host program as a subcommand (`mw --help` lists them — `node`, `gateway`, `wsgw`, the updates channel, `ctl`, `key`, `pki`, `zenohd`, …) or through a symlink named after the old binary. Static, no libc, no dependencies. PKCS#11 (`mw key`, `--pkcs11`) needs `dlopen`, so use a dynamic build for that (`nix build .#mw-gnu` or `cargo build -p mw` from a checkout). |
 | `mw-x86-base-x86_64.raw.zst` | Bootable UEFI disk of the x86_64 base system: `zstd -dc mw-x86-base-x86_64.raw.zst \| sudo dd of=/dev/sdX bs=4M conv=fsync status=progress` |
 | `mw-robot-pi-aarch64.img.zst` | Raspberry Pi Zero 2 W / Pi 3 robot SD image, written the same way. See README, "Raspberry Pi robot image". |

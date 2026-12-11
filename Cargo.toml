@@ -15,7 +15,7 @@ license = "MIT OR Apache-2.0"
 # make every path under the root an explicit member and defeat `exclude`
 # for `posix-node`'s path dependency on `firmware/` (esp-base's pure core).
 [workspace]
-members = ["service", "gateway", "wsgw", "robot", "posix-node", "native-payload", "board-pins", "state-table", "recipe-core", "wasm-host", "wasm-micro", "wasm-hdl-ref", "tools/payload-sim", "updates", "tools/mwctl", "tools/mw", "tools/mw-otel", "tools/mw-scraper", "tools/graph-core", "tools/graph-micro", "tools/wire-core", "tools/jpeg-fixtures", "tools/mw-pki", "tools/mw-key", "web/protocol-wasm", "examples/thermostat"]
+members = ["service", "gateway", "wsgw", "robot", "posix-node", "native-payload", "board-pins", "state-table", "recipe-core", "wasm-host", "wasm-micro", "wasm-hdl-ref", "tools/payload-sim", "updates", "tools/mwctl", "tools/mw", "tools/mw-otel", "tools/mw-scraper", "tools/graph-core", "tools/graph-micro", "tools/wire-core", "tools/jpeg-fixtures", "tools/mw-pki", "tools/mw-key", "tools/mw-init", "web/protocol-wasm", "examples/thermostat"]
 exclude = ["firmware", "firmware-esp8266", "firmware-rp", "firmware-nrf52", "firmware-stm32", "payloads"]
 
 [features]

@@ -205,6 +205,17 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: bash scripts/check-site-agnostic.sh
 
+  release-assets:
+    # The release ships exactly one Linux executable per architecture
+    # (mw-<arch>-linux). The release workflow runs the check on the real
+    # staging directory before publishing; this proves the check itself
+    # works (fixture ELF headers for the good and the bad layouts).
+    name: One executable per arch (self-test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: bash scripts/check-release-assets.sh --self-test
+
   features:
     name: Feature isolation (check-features.sh)
     runs-on: ubuntu-latest

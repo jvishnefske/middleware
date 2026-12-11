@@ -18,7 +18,9 @@ fn scratch(name: &str) -> PathBuf {
 fn mw(name: &str, args: &[&str], extra_env: &[(&str, &str)]) -> (Output, PathBuf) {
     let repo = scratch(name);
     let mut c = Command::new(env!("CARGO_BIN_EXE_mw"));
-    c.arg("--dry-run")
+    // Through the multicall: the cluster ops live under `mw cluster`.
+    c.arg("cluster")
+        .arg("--dry-run")
         .args(args)
         .env_clear()
         .env("PATH", "")
@@ -180,7 +182,7 @@ fn ms64_usage_and_plan_errors_exit_2() {
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(
         String::from_utf8_lossy(&out.stderr),
-        "mw: MW_LAB_NODES is not set: set it to the comma-separated node addresses, server first\n"
+        "mw cluster: MW_LAB_NODES is not set: set it to the comma-separated node addresses, server first\n"
     );
     assert!(out.stdout.is_empty());
     let (out, _) = mw(
@@ -193,14 +195,18 @@ fn ms64_usage_and_plan_errors_exit_2() {
     let nodes = ("MW_LAB_NODES", "10.9.0.1");
     let (out, _) = mw("no-sni", &["robot", "enroll", "r1"], &[nodes]);
     assert_eq!(out.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&out.stderr).starts_with("mw: MW_GATEWAY_SNI is not set: "));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).starts_with("mw cluster: MW_GATEWAY_SNI is not set: ")
+    );
     let (out, _) = mw(
         "no-zenoh-sni",
         &["robot", "enroll", "r1"],
         &[nodes, ("MW_GATEWAY_SNI", "apps.example.test")],
     );
     assert_eq!(out.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&out.stderr).starts_with("mw: MW_ZENOH_SNI is not set: "));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).starts_with("mw cluster: MW_ZENOH_SNI is not set: ")
+    );
     let (out, _) = mw("bad-cmd", &["frobnicate"], &[]);
     assert_eq!(out.status.code(), Some(2));
     let (out, _) = mw("help", &["--help"], &[]);

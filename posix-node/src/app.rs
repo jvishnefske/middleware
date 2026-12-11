@@ -15,13 +15,67 @@ use mw_gateway::config::ENV_STATE as GW_ENV_STATE;
 use mw_gateway::state::ControlStore;
 use mw_gateway::{GatewayConfig, SysForward, io, service};
 use mw_service::run::{USAGE, terminate_signal};
-use mw_service::{Command, Config};
+use mw_service::{Command, Config, Parsed};
+
+/// The text `-h`/`--help` prints: the node is configured from the
+/// environment, so the command line is only the service print commands
+/// (`mw_service::run::USAGE`, embedded so the two never diverge) and the
+/// `trust` subcommand (`mw_gateway::provision::TRUST_USAGE`).
+pub fn help() -> String {
+    format!(
+        "mw-posix-node - a Linux node that runs WASM payloads and joins the cluster\n\
+         \n\
+         The node is configured from the environment (MW_POSIX_NODE_*, MW_GATEWAY_*\n\
+         and the runner's MW_* variables; see the crate docs), not from arguments.\n\
+         Besides serving, it takes the service print commands and one subcommand:\n\
+         \n\
+         \x20   {USAGE}\n\
+         \x20   (where <service> is mw-posix-node)\n\
+         \n\
+         \x20   {}\n\
+         \x20   (the SSH claim's second step, run as root on the machine)\n\
+         \n\
+         OPTIONS:\n\
+         \x20   -h, --help    Print this help\n",
+        mw_gateway::provision::TRUST_USAGE
+    )
+}
+
+/// The `mw-posix-node` binary's body (no extra drivers), `args` as
+/// `std::env::args().skip(1)`: `trust` goes to the provisioning CLI
+/// ([`crate::provision`]), everything else — serving, the print commands
+/// and `-h`/`--help` — to [`main_with_drivers_args`].
+pub fn cli_main(args: Vec<String>) -> ExitCode {
+    // `mw-posix-node trust pending|accept <fingerprint>|clear`: the SSH
+    // claim's second step, as root on the machine (crate::provision).
+    if args.first().map(String::as_str) == Some("trust") {
+        let state = std::env::var_os("MW_POSIX_NODE_STATE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| crate::config::DEFAULT_STATE.into());
+        return crate::provision::cli(&state, &args[1..]);
+    }
+    main_with_drivers_args(&[], args)
+}
 
 /// The node binary, with the drivers the embedding binary supplies by name
 /// (`MW_POSIX_NODE_DRIVER=<name>`). `mw-posix-node` itself supplies none.
 pub fn main_with_drivers(named: crate::driver::NamedDrivers<'_>) -> ExitCode {
-    let command = match Command::parse(std::env::args().skip(1)) {
-        Ok(c) => c,
+    main_with_drivers_args(named, std::env::args().skip(1).collect())
+}
+
+/// [`main_with_drivers`] with the arguments given rather than read from the
+/// process, for the multicall binary ([`cli_main`]).
+pub fn main_with_drivers_args(
+    named: crate::driver::NamedDrivers<'_>,
+    args: Vec<String>,
+) -> ExitCode {
+    let command = match Command::parse(args) {
+        Ok(Parsed::Command(c)) => c,
+        // Help before the environment: it must work on a bare machine.
+        Ok(Parsed::Help) => {
+            print!("{}", help());
+            return ExitCode::SUCCESS;
+        }
         Err(e) => {
             eprintln!("{e}\n{USAGE}");
             return ExitCode::from(2);

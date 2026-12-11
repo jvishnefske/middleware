@@ -22,7 +22,7 @@
 //! The import block is the only `unsafe` in mwctl: each call passes a
 //! pointer and a length taken from one live slice.
 
-use mwctl::link::Transport;
+use crate::link::Transport;
 use std::io;
 use std::time::Duration;
 
