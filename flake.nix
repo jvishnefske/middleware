@@ -87,6 +87,19 @@
         cargoExtraArgs = "--locked -p mw-posix-node --bin mw-posix-node";
         meta.mainProgram = "mw-posix-node";
       });
+      # The multicall binary with glibc, for the same reason: `mw key`,
+      # `mw pki` and every `--pkcs11` option dlopen() a PKCS#11 module.
+      mwGnuCommon = gnuCommon // {
+        pname = "mw-gnu";
+        version = (gnuCrane.crateNameFromCargoToml { cargoToml = ./tools/mw/Cargo.toml; }).version;
+      };
+      mwGnu = gnuCrane.buildPackage (mwGnuCommon // {
+        cargoArtifacts = gnuCrane.buildDepsOnly (mwGnuCommon // {
+          cargoExtraArgs = "--locked -p mw";
+        });
+        cargoExtraArgs = "--locked -p mw --bin mw";
+        meta.mainProgram = "mw";
+      });
 
       # nix/binaries.nix entries whose crate directory exists (mw-posix-node
       # joins once posix-node/ lands).
@@ -145,7 +158,11 @@
         revision = self.rev or "dirty";
       };
 
-      bins = rust.binaries // { zenohd = rust.zenohd; mw-posix-node-gnu = posixNodeGnu; };
+      bins = rust.binaries // {
+        zenohd = rust.zenohd;
+        mw-posix-node-gnu = posixNodeGnu;
+        mw-gnu = mwGnu;
+      };
       imagePackages = lib.mapAttrs' (name: exe:
         lib.nameValuePair "image-${name}" (images.mkImage name exe)) bins;
 
@@ -380,6 +397,14 @@
           name = "aarch64-startup";
           binaries = rustArmCross.binaries;
           runner = "${pkgs.qemu-user}/bin/qemu-aarch64";
+        };
+
+        # The multicall binary as PID 1: an initramfs of nothing but `mw`,
+        # booted under QEMU; the configured service reaches the console and
+        # SIGUSR2 powers the machine off (tools/mw-init, docs/home-infra.md).
+        init-boot = import ./nix/tests/init-boot.nix {
+          inherit pkgs;
+          mw = rust.binaries.mw;
         };
 
         # Static, non-PIE, libc-free executables for each machine (MS49, MS59).

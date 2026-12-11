@@ -17,8 +17,11 @@ name: Release from main
 #   firmware-nrf52-microbit-v2.hex .elf                  (once firmware-nrf52/ is on main)
 #   firmware-stm32-ebb42.bin .elf                        (BTT EBB42 CAN, STM32G0B1)
 #   esp-base-<chip>.bin .bsp.json                        (esp32, esp32s3, esp32c3; esp8266 best effort)
-#   mwctl-x86_64-linux                                   (glibc; the tool `fw update` needs)
-#   <name>-<arch>-linux-none                             (static, no libc: every mw-* flake binary, zenohd)
+#   mw-x86_64-linux, mw-aarch64-linux (+ .sha256 each)   (THE executable: the static multicall
+#                                                        binary; one per architecture, enforced by
+#                                                        scripts/check-release-assets.sh; signed with
+#                                                        a GitHub build-provenance attestation —
+#                                                        `gh attestation verify <file> -R <owner>/<repo>`)
 #   mw-x86-base-x86_64.raw.zst                           (once packages.x86-base-image is on main)
 #   mw-robot-pi-aarch64.img.zst                          (best effort)
 #   mw-kd240-aarch64.img.zst                             (best effort)
@@ -31,8 +34,9 @@ name: Release from main
 #
 # The tagged releases `esp-base-v*` (release.yml, with the Pages mirror the
 # web flasher reads) and `robot-pi-v*` (release-robot-pi.yml) are unchanged.
-# Nothing here is signed: boards that pin a key take updates signed by
-# `mwctl fw update --key/--pkcs11` at install time.
+# Only the mw executables carry a signature (the attestation above); boards
+# still trust nothing from here — a board that pins a key takes updates
+# signed by `mw ctl fw update --key/--pkcs11` at install time.
 
 on:
   push:
@@ -250,26 +254,14 @@ jobs:
           path: out/
           if-no-files-found: error
 
-  mwctl:
-    name: mwctl (x86_64 Linux)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - run: cargo build --release --locked -p mwctl
-      - run: mkdir out && cp target/release/mwctl out/mwctl-x86_64-linux
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: rel-mwctl
-          path: out/
-          if-no-files-found: error
-
   nix-binaries:
-    name: Static binaries (nix, x86_64 and aarch64)
+    name: The mw executable (nix, x86_64 and aarch64)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # The build-provenance attestation of the two executables.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
@@ -283,22 +275,39 @@ jobs:
           primary-key: nix-binaries-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'Cargo.lock', '**/*.nix') }}
           restore-prefixes-first-match: nix-binaries-${{ runner.os }}-${{ runner.arch }}-
           gc-max-store-size-linux: 5G
-      - name: Build every mw-* binary and zenohd
-        # Whatever the flake lists (nix/binaries.nix), so a new binary joins
-        # the release with no change here. `<name>-aarch64` is the cross
-        # build; `-gnu` (dynamic, for a NixOS host with a TPM) is left out.
+      - name: Build the multicall binary for both architectures
+        # One executable per architecture (design and subcommand table:
+        # tools/mw/src/multicall.rs, docs/home-infra.md). The per-service
+        # flake packages and images still exist for the SD/disk images and
+        # the cluster; they are no longer release assets. `mw-gnu` (dynamic,
+        # for a host whose keys live behind PKCS#11/dlopen) is left out.
         run: |
           mkdir out gcroots
-          names="$(nix eval --json .#packages.x86_64-linux --apply builtins.attrNames |
-            jq -r '.[] | select((test("^mw-") and (endswith("-gnu") | not)) or . == "zenohd")')"
-          for name in $names; do
-            arch=x86_64; base="$name"
-            if [[ "$name" == *-aarch64 ]]; then arch=aarch64; base="${name%-aarch64}"; fi
-            store="$(nix build -L --out-link "gcroots/$name" --print-out-paths ".#$name")"
-            cp "$store/bin/$base" "out/$base-$arch-linux-none"
-          done
+          x86="$(nix build -L --out-link gcroots/mw --print-out-paths .#mw)"
+          arm="$(nix build -L --out-link gcroots/mw-aarch64 --print-out-paths .#mw-aarch64)"
+          cp "$x86/bin/mw" out/mw-x86_64-linux
+          cp "$arm/bin/mw" out/mw-aarch64-linux
           chmod u+w out/*
-          ls -l out
+      - name: The x86_64 binary runs here; dispatch answers --help
+        run: |
+          ./out/mw-x86_64-linux --help
+          ln -s "$PWD/out/mw-x86_64-linux" /tmp/mwctl
+          /tmp/mwctl --help | head -n1
+      - name: Checksum sidecars
+        run: |
+          cd out
+          for f in mw-x86_64-linux mw-aarch64-linux; do
+            sha256sum "$f" > "$f.sha256"
+          done
+          ls -l
+      - name: Sign (GitHub build-provenance attestation)
+        # Verify a download with:
+        #   gh attestation verify mw-<arch>-linux -R ${{ github.repository }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            out/mw-x86_64-linux
+            out/mw-aarch64-linux
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rel-nix-binaries
@@ -402,7 +411,7 @@ jobs:
 
   release:
     name: Publish the release
-    needs: [rp, imxrt, nrf52, stm32, esp32, esp8266, mwctl, nix-binaries, x86-image, pi-image, kd240-image]
+    needs: [rp, imxrt, nrf52, stm32, esp32, esp8266, nix-binaries, x86-image, pi-image, kd240-image]
     # The best-effort jobs (continue-on-error) count as success here.
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
@@ -425,6 +434,10 @@ jobs:
           pattern: rel-*
           path: dist/
           merge-multiple: true
+      - name: One executable per architecture
+        # The promise this release makes: exactly mw-x86_64-linux and
+        # mw-aarch64-linux are Linux executables; everything else is data.
+        run: bash scripts/check-release-assets.sh dist
       - name: Checksums, size limit and notes
         run: |
           cd dist

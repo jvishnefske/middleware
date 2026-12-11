@@ -100,6 +100,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod app;
 pub mod cli;
 pub mod error;
 pub mod material;
@@ -118,6 +119,7 @@ pub mod test_support {
     pub use crate::subtle::import_deprecated_key;
 }
 
+pub use app::cli_main;
 pub use error::{Error, Result};
 pub use subtle::{Backend, SubtleCrypto};
 pub use suite::{DEFAULT_SUITE, Purpose, Suite};

@@ -16,6 +16,10 @@
 #
 # To add a binary, add one line here; nothing else in the flake changes.
 {
+  # The multicall binary: every host program as a subcommand or through an
+  # argv[0] symlink (tools/mw/src/multicall.rs). The one executable the
+  # GitHub release ships per architecture (mw-<arch>-linux).
+  mw = { package = "mw"; dir = "tools/mw"; bin = "mw"; };
   hello = { package = "mw-service"; dir = "service"; example = "hello"; };
   mw-robot = { package = "mw-robot"; dir = "robot"; bin = "mw-robot"; };
   mw-gateway = { package = "mw-gateway"; dir = "gateway"; bin = "mw-gateway"; };

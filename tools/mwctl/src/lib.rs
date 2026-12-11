@@ -4,6 +4,10 @@
 //!
 //! * [`cli`] — pure argument parsing into a [`cli::Cli`] value, and the help
 //!   text.
+//! * [`app`] — the whole command surface behind [`cli_main`]: every parsed
+//!   command run over the chosen transport, with the typed exit statuses.
+//!   The standalone `mwctl` binary is one call to it, and a multicall
+//!   binary carries the same commands as `mw ctl ...`.
 //! * [`plan`] — the upload request sequence (`sys/loader/begin`, chunks,
 //!   `sys/loader/commit`) built from the image with the
 //!   [`middleware::loader`] encoders, including the `--corrupt-chunk` test
@@ -63,14 +67,19 @@
 //! (`web/src/mwctl`): `src/webport.rs` replaces [`port`] with the page's Web
 //! Serial port behind host imports, and there are no PKCS#11 tokens.
 //!
-//! The binary (`src/main.rs`, `src/port.rs`) is the shell: it opens the one
-//! serial port it is given with the `serialport` crate, drives the control
-//! lines, and prints. The core is unit tested against an in-memory fake
+//! The shell is [`app`] with [`port`] (the `serialport` crate opens the one
+//! serial port it is given and drives the control lines) and prints; the
+//! binary (`src/main.rs`) only hands `cli_main` the process's arguments.
+//! The core is unit tested against an in-memory fake
 //! device that runs the real [`middleware::loader::Loader`] state machine
 //! and the device's trust rules.
-#![forbid(unsafe_code)]
+// The one `unsafe` in mwctl is `webport`'s Web Serial host-import block,
+// compiled only for the browser build; every other build forbids unsafe
+// outright.
+#![cfg_attr(not(target_family = "wasm"), forbid(unsafe_code))]
 
 pub mod air;
+pub mod app;
 #[cfg(feature = "auth")]
 pub mod auth;
 pub mod bindspec;
@@ -99,9 +108,15 @@ pub mod scout;
 pub mod sign;
 pub mod signer;
 pub mod udp;
+// The browser build's serial port: the page's Web Serial port behind host
+// imports. The only `unsafe` in mwctl is that module's import block.
+#[cfg(target_family = "wasm")]
+pub(crate) mod webport;
 pub mod wire;
 #[cfg(feature = "zenoh")]
 pub mod zlink;
+
+pub use app::cli_main;
 
 #[cfg(test)]
 mod fake;

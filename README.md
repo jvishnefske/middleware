@@ -663,7 +663,7 @@ system either sets all six there, or sets
 `services.mw-robot.serverFromEnvFile = true` and leaves them to `robot.env`;
 one that does neither fails an assertion that names what is missing. The
 robot VM and the Raspberry Pi image in this repository set
-`serverFromEnvFile`, so on them `robot.env` is required (`mw robot enroll`
+`serverFromEnvFile`, so on them `robot.env` is required (`mw cluster robot enroll`
 writes it with all six).
 
 The SPIRE agent starts only once the token and bundle are there. When an
@@ -997,30 +997,48 @@ endpoint is 1.014 ms mean and 2.304 ms at p99, and the WebSocket hop's own
 share of that is 0.366 ms. No control rung is claimed from those numbers —
 `docs/wsgw.md` says what was and was not measured.
 
-## Ops with `mw`
+## The `mw` multicall binary
 
-`tools/mw` (run it as `cargo run -p mw -- <command>`; `--help` lists the
-commands and options) takes an `mw-service` binary from source to the lab
-cluster and back. `mw build` builds the binary and its container image
-with nix into `target/mw/bin/` and `target/mw/images/`. `mw load` copies
-each image to every lab node and imports it into k3s's containerd, and
-`mw apply` renders the binary's own manifests for the locally loaded image
-(pull policy `Never`) and applies them, optionally scaling the Deployment.
-`mw status`, `mw logs` (every pod, the application and its `istio-proxy`
-sidecar) and `mw down` find what apply created by its
+`tools/mw` builds the one executable the GitHub release ships per Linux
+architecture (`mw-x86_64-linux`, `mw-aarch64-linux`, static and libc-free,
+with a `.sha256` sidecar and a build-provenance attestation). Every host
+program is a subcommand — `mw node`, `mw gateway`, `mw wsgw`, `mw updates`,
+`mw updater`, `mw release`, `mw robot`, `mw key`, `mw pki`, `mw otel`,
+`mw scraper`, `mw ctl` (the whole mwctl surface), `mw zenohd` (a router in
+process) and `mw cluster` (below) — and `mw --help`, like every
+subcommand's `--help`, prints usage. A symlink named after an old binary
+(`mw-posix-node`, `mwctl`, `zenohd`, …) selects that command through
+argv[0], so existing images and units keep working. PKCS#11 options need
+`dlopen` and therefore the dynamic build (`cargo build -p mw` or
+`nix build .#mw-gnu`), the same exception as `mw-posix-node-gnu`.
+Planned subcommands (`mw flash`, `mw provision`, `mw daemon`) are stubs
+that point at `docs/home-infra.md`.
+
+## Ops with `mw cluster`
+
+`mw cluster` (run it as `cargo run -p mw -- cluster <command>`; `--help`
+lists the commands and options) takes an `mw-service` binary from source
+to the lab cluster and back. `mw cluster build` builds the binary and its
+container image with nix into `target/mw/bin/` and `target/mw/images/`.
+`mw cluster load` copies each image to every lab node and imports it into
+k3s's containerd, and `mw cluster apply` renders the binary's own
+manifests for the locally loaded image (pull policy `Never`) and applies
+them, optionally scaling the Deployment. `mw cluster status`,
+`mw cluster logs` (every pod, the application and its `istio-proxy`
+sidecar) and `mw cluster down` find what apply created by its
 `app.kubernetes.io/managed-by=mw-service` and `app.kubernetes.io/name`
-labels. `mw trace` takes a trace id or an `x-request-id`, asks Tempo
-through a temporary port-forward (or `MW_TEMPO_URL`), and prints the spans
-as a tree.
+labels. `mw cluster trace` takes a trace id or an `x-request-id`, asks
+Tempo through a temporary port-forward (or `MW_TEMPO_URL`), and prints the
+spans as a tree.
 
-Two commands provision identity. `mw zenoh apply <svc>…` gives each
+Two commands provision identity. `mw cluster zenoh apply <svc>…` gives each
 service its own Zenoh user with a password drawn from the operating
 system's random source; the passwords go straight to cluster Secrets (the
 router's dictionary `zenohd-auth` and one `zenoh-<svc>` per service, in
 `mw-service`'s credentials format) and are never written to disk. The
 dictionary and the router's ACL are rendered from the services named, so
 name every Zenoh service of the namespace each time.
-`mw robot enroll <name>` asks the lab's SPIRE server for a single-use join
+`mw cluster robot enroll <name>` asks the lab's SPIRE server for a single-use join
 token and installs it, the trust bundle and a `robot.env` with the server
 and gateway addresses where the robot VM reads them (`/var/lib/mw-robot`;
 `robot.env` is replaced whole): a shared folder (`--robot-dir`),
@@ -1031,10 +1049,11 @@ Every command is planned before anything runs, and `--dry-run` prints the
 plan instead of running it. Each step is one program with its argument
 vector, never a shell line, and the first failing step stops the run.
 `MW_LAB_NODES` (comma-separated node addresses, server first) has no
-default. `mw load` and `mw robot enroll` need it and fail at plan time, with
-exit status 2 and `mw: MW_LAB_NODES is not set: set it to the comma-separated
-node addresses, server first`; every other command runs without it.
-`mw robot enroll` also needs `MW_GATEWAY_SNI` and `MW_ZENOH_SNI` (the host
+default. `mw cluster load` and `mw cluster robot enroll` need it and fail at
+plan time, with exit status 2 and `mw cluster: MW_LAB_NODES is not set: set
+it to the comma-separated node addresses, server first`; every other command
+runs without it.
+`mw cluster robot enroll` also needs `MW_GATEWAY_SNI` and `MW_ZENOH_SNI` (the host
 names the mesh gateway serves the robots' h2c and the Zenoh router under)
 and writes them to `robot.env`. The other defaults follow the lab: the `apps` namespace, and
 the lab repository in `~/src/k8s-logstash-logging`, whose kubeconfig is

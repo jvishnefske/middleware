@@ -11,6 +11,7 @@
 //! | (none) | [`Command::Run`]: serve, configured from the environment ([`Config`]) |
 //! | `--print-spec` | [`Command::PrintSpec`]: the [`ServiceSpec`](crate::ServiceSpec) as YAML |
 //! | `--print-manifests [OPTIONS]` | [`Command::PrintManifests`]: the Kubernetes manifests ([`manifest`]) |
+//! | `-h`, `--help` | [`Parsed::Help`]: print [`USAGE`] to stdout and exit 0 |
 //!
 //! The `--print-manifests` options ([`MANIFEST_OPTIONS`]) fill
 //! [`ManifestOptions`]; each takes a value and may be given once, except
@@ -29,8 +30,8 @@
 //! Anything else is an [`ArgsError`]: an unknown argument, a missing or
 //! malformed value, a repeated option, or an option given without
 //! `--print-manifests`.
-//! [`Service::main`] exits 0 on success, 1 when running fails, and 2 for a
-//! usage error.
+//! [`Service::main`] exits 0 on success (including `-h`/`--help`), 1 when
+//! running fails, and 2 for a usage error.
 //!
 //! # Serving
 //!
@@ -77,6 +78,16 @@ pub use options::RunOptions;
 
 /// The namespace `--print-manifests` renders for without `--namespace`.
 pub const DEFAULT_NAMESPACE: &str = "default";
+
+/// Result of a successful [`Command::parse`]: a command to perform, or a
+/// help request (as `mw` and `mwctl` parse theirs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Parsed {
+    /// Perform [`Command`].
+    Command(Command),
+    /// `-h`/`--help`: print [`USAGE`] to stdout and exit 0.
+    Help,
+}
 
 /// What the process was asked to do (module docs).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,8 +161,10 @@ pub const USAGE: &str = "usage: <service> [--print-spec | --print-manifests [--n
 [--app-version V] [--route KIND=SERVICE[.NS]]...]";
 
 impl Command {
-    /// Parses the arguments after the program name. Pure.
-    pub fn parse<I, S>(args: I) -> Result<Command, ArgsError>
+    /// Parses the arguments after the program name. Pure. `-h`/`--help`
+    /// anywhere an option may stand is [`Parsed::Help`] (an option's value
+    /// is still a value: `--image -h` keeps meaning the image `-h`).
+    pub fn parse<I, S>(args: I) -> Result<Parsed, ArgsError>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
@@ -164,6 +177,9 @@ impl Command {
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             let arg = arg.as_ref();
+            if arg == "-h" || arg == "--help" {
+                return Ok(Parsed::Help);
+            }
             if let Some(c) = ["--print-spec", "--print-manifests"]
                 .into_iter()
                 .find(|c| *c == arg)
@@ -229,14 +245,14 @@ impl Command {
             }
         }
         match (command, first_option) {
-            (Some("--print-manifests"), _) => Ok(Command::PrintManifests(options)),
+            (Some("--print-manifests"), _) => Ok(Parsed::Command(Command::PrintManifests(options))),
             (Some(c), Some(option)) => Err(ArgsError::NotFor { option, command: c }),
-            (Some(_), None) => Ok(Command::PrintSpec),
+            (Some(_), None) => Ok(Parsed::Command(Command::PrintSpec)),
             (None, Some(option)) => Err(ArgsError::NotFor {
                 option,
                 command: "run",
             }),
-            (None, None) => Ok(Command::Run),
+            (None, None) => Ok(Parsed::Command(Command::Run)),
         }
     }
 }
@@ -337,7 +353,13 @@ impl Service {
     /// go to stderr; the exit code is in the module docs.
     pub fn main(self) -> ExitCode {
         let command = match Command::parse(std::env::args().skip(1)) {
-            Ok(c) => c,
+            Ok(Parsed::Command(c)) => c,
+            // Help goes to stdout and exits 0 (module docs); errors below
+            // keep going to stderr with exit 2.
+            Ok(Parsed::Help) => {
+                println!("{USAGE}");
+                return ExitCode::SUCCESS;
+            }
             Err(e) => {
                 eprintln!("{e}\n{USAGE}");
                 return ExitCode::from(2);
@@ -396,15 +418,21 @@ mod tests {
 
     #[test]
     fn ms1_command_line_parses_each_command() {
-        assert_eq!(Command::parse::<[&str; 0], &str>([]), Ok(Command::Run));
-        assert_eq!(Command::parse(["--print-spec"]), Ok(Command::PrintSpec));
+        assert_eq!(
+            Command::parse::<[&str; 0], &str>([]),
+            Ok(Parsed::Command(Command::Run))
+        );
+        assert_eq!(
+            Command::parse(["--print-spec"]),
+            Ok(Parsed::Command(Command::PrintSpec))
+        );
         assert_eq!(
             Command::parse(["--print-manifests"]),
-            Ok(Command::PrintManifests(ManifestOptions {
+            Ok(Parsed::Command(Command::PrintManifests(ManifestOptions {
                 namespace: DEFAULT_NAMESPACE.into(),
                 image: None,
                 ..ManifestOptions::default()
-            }))
+            })))
         );
         assert_eq!(
             Command::parse([
@@ -414,19 +442,45 @@ mod tests {
                 "--image",
                 "demo-echo:dev"
             ]),
-            Ok(Command::PrintManifests(ManifestOptions {
+            Ok(Parsed::Command(Command::PrintManifests(ManifestOptions {
                 namespace: "apps".into(),
                 image: Some("demo-echo:dev".into()),
                 ..ManifestOptions::default()
-            }))
+            })))
         );
         assert_eq!(
             Command::parse(["--image", "x", "--print-manifests"]),
-            Ok(Command::PrintManifests(ManifestOptions {
+            Ok(Parsed::Command(Command::PrintManifests(ManifestOptions {
                 namespace: DEFAULT_NAMESPACE.into(),
                 image: Some("x".into()),
                 ..ManifestOptions::default()
-            }))
+            })))
+        );
+    }
+
+    #[test]
+    fn ms1_help_is_recognized_wherever_an_option_may_stand() {
+        // Help wins in option position, first or not (the house pattern of
+        // the mw and mwctl parsers)...
+        assert_eq!(Command::parse(["--help"]), Ok(Parsed::Help));
+        assert_eq!(Command::parse(["-h"]), Ok(Parsed::Help));
+        assert_eq!(
+            Command::parse(["--print-manifests", "-h"]),
+            Ok(Parsed::Help)
+        );
+        // ...but a value is a value: `--image -h` names the image `-h`
+        // (and `--image --help` stays a missing value, as without help).
+        assert_eq!(
+            Command::parse(["--print-manifests", "--image", "-h"]),
+            Ok(Parsed::Command(Command::PrintManifests(ManifestOptions {
+                namespace: DEFAULT_NAMESPACE.into(),
+                image: Some("-h".into()),
+                ..ManifestOptions::default()
+            })))
+        );
+        assert_eq!(
+            Command::parse(["--print-manifests", "--image", "--help"]),
+            Err(ArgsError::MissingValue("--image"))
         );
     }
 
@@ -501,7 +555,7 @@ mod tests {
                 Route::parse("cam/jpeg=cam.robots").unwrap(),
             ],
         };
-        assert_eq!(c, Ok(Command::PrintManifests(want)));
+        assert_eq!(c, Ok(Parsed::Command(Command::PrintManifests(want))));
         assert_eq!(
             Command::parse(["--print-manifests", "--pull-policy", "never"]),
             Err(ArgsError::InvalidValue {

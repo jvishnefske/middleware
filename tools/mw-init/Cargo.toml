@@ -1,0 +1,13 @@
+[package]
+name = "mw-init"
+version = "26.11.21"
+edition = "2024"
+description = "PID 1 and the mount/umount applets for the appliance (`mw init`, `mw mount`, `mw umount`): base filesystem mounts, service supervision with respawn policy and crash back-off, orphan reaping, and orderly reboot/halt/poweroff — the one crate in the workspace that holds the unsafe libc wrappers (mount(2), umount2(2), sigprocmask/sigtimedwait, waitpid(2), kill(2), sync(2), reboot(2)), so everything else keeps #![forbid(unsafe_code)]"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+# The syscalls PID 1 needs and std does not expose: mount(2), umount2(2),
+# the signal mask and sigtimedwait, waitpid(-1, ..) (PID 1 inherits every
+# orphan), kill(2), sync(2), reboot(2). All unsafe calls are confined to
+# src/sys.rs behind safe wrappers.
+libc = "0.2"

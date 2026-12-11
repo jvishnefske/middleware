@@ -70,6 +70,7 @@ use wasm_host::Limits;
 use flash::SectorFlash;
 use flash::dir::DirSectors;
 
+pub use app::cli_main;
 pub use config::PosixNodeConfig;
 pub use shell::{DeviceParts, GatewayParts, PosixNode, Report, start};
 
