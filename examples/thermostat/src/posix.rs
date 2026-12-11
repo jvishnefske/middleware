@@ -188,7 +188,11 @@ pub async fn daemon<C>(settings: Settings, codec: C) -> Result<(), String>
 where
     C: Codec<SetPoint> + Codec<Ack> + Codec<Reading>,
 {
-    let store = FileKv::open(&settings.state, FileOptions::default())
+    // Opening replays the log from disk: off the async threads.
+    let state = settings.state.clone();
+    let store = tokio::task::spawn_blocking(move || FileKv::open(&state, FileOptions::default()))
+        .await
+        .map_err(|e| format!("opening the store: {e}"))?
         .map_err(|e| format!("{}: {e:?}", settings.state.display()))?;
     let config = match &settings.link {
         Link::Connect(endpoint) => SessionConfig::new().connect(endpoint.clone()).client(),
