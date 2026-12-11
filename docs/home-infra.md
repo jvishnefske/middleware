@@ -228,13 +228,30 @@ been run against real hardware**: the planners, the chain checks and the
 process plumbing are tested with a fake sysfs tree, recorded commands and
 stand-in programs.
 
-### Phase 3 — updates: GitHub release → device
+### Phase 3 — updates: GitHub release → device (built)
 
-`mw fleet fetch <tag>` downloads a release's assets and verifies
-`SHA256SUMS`, each `.sha256` sidecar and (for the executables) the
-attestation before anything touches a device — never trust the network;
-`mw fleet update` then installs over USB (`mw ctl fw update`, the A/B
-slot) or over the LAN (`mw ctl --zenoh`, signed-only).
+| Command | What it does |
+|---|---|
+| `mw fleet fetch <TAG\|latest> [--only PATTERN]... [--dir DIR] [--no-attestation]` | Downloads a release's assets (the firmware images unless `--only` says otherwise) and verifies each one **before it is written**: the size the release lists, its line in `SHA256SUMS` (no line, no file), its `.sha256` sidecar when there is one, and — for the `mw-<arch>-linux` executables — the build-provenance attestation through `gh attestation verify` |
+| `mw fleet update [INDEX] [--images DIR \| --release TAG] [--key KEYFILE]` | USB. A board with A/B slots (RP2350, RT1050) takes the image over the running protocol (`mw ctl fw update`: inactive slot, trial boot, confirm). A board without (ESP32 family, ESP8266, RP2040, nRF52833) is rewritten whole through its ROM or probe, as `flash` would |
+| `mw fleet update --zenoh ENDPOINT --node ID --key KEYFILE ...` | LAN. A/B boards only, through the mesh, and signed only: without `--key` the plan is refused before anything is sent |
+
+`--release TAG` on `flash` and `update` fetches and verifies first, then
+uses the release as the images directory (`$XDG_CACHE_HOME/mw/releases/<tag>`).
+
+What the checks mean: the checksums prove a download is the file the
+release lists; they come from the same place, so they say nothing about
+who made the release. The attestation does, for the executables. For
+firmware the judge is the **board**: a claimed board verifies the commit
+against the key it pinned (`--key` signs it) and refuses anything else.
+Release firmware is not itself signed by the release root yet (§2); until
+it is, an unclaimed board on USB accepts what it is given.
+
+Not built: updating the `mw` executable in place (fetch it with
+`--only 'mw-*-linux'` and replace the file), a Linux root
+(`mw ctl os update`), the nRF52 bootloader's `reflash` mode, and
+`--pkcs11` signing of a firmware commit. Not exercised on real hardware
+or against a real board over the mesh.
 
 ### Phase 4 — `mw daemon`: the home server
 

@@ -90,7 +90,9 @@ DEVICES (the lifecycle of a board; `mw fleet --help`):
                 BOOTSEL, STM32 DFU) or a debug probe (SWD)
     provision   claim a microcontroller (pin its signing key) or enrol a
                 Linux board (a mesh certificate from the enrolment server)
-    fleet       the three above as `mw fleet <command>`
+    fleet       the three above as `mw fleet <command>`, and
+                `mw fleet fetch` (a GitHub release, verified) and
+                `mw fleet update` (new firmware over USB or the LAN)
 
 APPLIANCE (the binary as a whole userland; see docs/home-infra.md):
     init        PID 1: mount /proc /sys /dev /run, supervise the configured

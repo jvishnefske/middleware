@@ -237,3 +237,204 @@ fn usage_errors_exit_two_and_help_exits_zero() {
         );
     }
 }
+
+/// A release served over a real socket: the listing, `SHA256SUMS` and
+/// the files, each on its own connection, until the listener is dropped
+/// with the test process. Returns the API root.
+fn serve_release(tag: &'static str, files: &'static [(&'static str, &'static [u8])]) -> String {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let root = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let base = root.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let mut req = Vec::new();
+            let mut buf = [0u8; 2048];
+            while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                match s.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => req.extend_from_slice(&buf[..n]),
+                }
+            }
+            let line = String::from_utf8_lossy(&req);
+            let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+            let body: Option<Vec<u8>> = if path == format!("/repos/o/r/releases/tags/{tag}") {
+                let assets: Vec<String> = files
+                    .iter()
+                    .map(|(n, b)| {
+                        format!(
+                            r#"{{"name":"{n}","browser_download_url":"{base}/dl/{n}","size":{}}}"#,
+                            b.len()
+                        )
+                    })
+                    .collect();
+                Some(
+                    format!(r#"{{"tag_name":"{tag}","assets":[{}]}}"#, assets.join(","))
+                        .into_bytes(),
+                )
+            } else {
+                files
+                    .iter()
+                    .find(|(n, _)| path == format!("/dl/{n}"))
+                    .map(|(_, b)| b.to_vec())
+            };
+            let reply = match body {
+                Some(b) => {
+                    let mut r = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        b.len()
+                    )
+                    .into_bytes();
+                    r.extend(b);
+                    r
+                }
+                None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_vec(),
+            };
+            let _ = s.write_all(&reply);
+        }
+    });
+    root
+}
+
+// `printf 'uf2 image' | sha256sum` and `printf 'update image' | sha256sum`.
+const RELEASE: &[(&str, &[u8])] = &[
+    ("rp-base-rp2040.uf2", b"uf2 image"),
+    ("rp-base-rp2350-1.2-update.uf2", b"update image"),
+    (
+        "SHA256SUMS",
+        b"a07ba29d59ef55db8e97a3cbf39bafbfdec6b9f24d6ccaf9f2e66807ecd5c661  rp-base-rp2040.uf2\nc7700ed8ad7f012f1c0fb7523ec34604ea5b1158e8dd0637b390850a92d4aee6  rp-base-rp2350-1.2-update.uf2\n",
+    ),
+];
+
+#[test]
+fn fetch_downloads_verifies_and_feeds_flash() {
+    let rig = Rig::new("fetch");
+    let api = serve_release("v1.2", RELEASE);
+    let cache = rig.dir.join("cache");
+    let fleet = |args: &[&str]| {
+        Command::new(MW)
+            .args(args)
+            .env("MW_RELEASE_API", &api)
+            .env("MW_RELEASE_REPO", "o/r")
+            .env("XDG_CACHE_HOME", &cache)
+            .env("MW_SELF", rig.dir.join("fake-mw"))
+            .env("PATH", rig.dir.join("bin"))
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .output()
+            .expect("mw runs")
+    };
+    let o = fleet(&["fleet", "fetch", "v1.2"]);
+    let text = stdout(&o);
+    assert!(o.status.success(), "{o:?}");
+    let dir = cache.join("mw/releases/v1.2");
+    assert!(
+        text.contains("  ok  rp-base-rp2040.uf2  (9 bytes; size, SHA256SUMS)"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("2 file(s) verified in {}", dir.display())),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("rp-base-rp2040.uf2")).unwrap(),
+        b"uf2 image"
+    );
+
+    // The same release as the images of a flash: fetched, then used.
+    let sys = rig.dir.join("sys").display().to_string();
+    let o = fleet(&[
+        "flash",
+        "--release",
+        "v1.2",
+        "--dry-run",
+        "--sys-root",
+        &sys,
+    ]);
+    let text = stdout(&o);
+    assert!(o.status.success(), "{o:?}");
+    assert!(
+        text.contains(&format!(
+            "would run: picotool load -x -f {}",
+            dir.join("rp-base-rp2040.uf2").display()
+        )),
+        "{text}"
+    );
+
+    // A release that is not there, and an asset pattern nothing matches.
+    let o = fleet(&["fleet", "fetch", "v9"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("release v9 of o/r: HTTP 404"),
+        "{o:?}"
+    );
+    let o = fleet(&["fleet", "fetch", "v1.2", "--only", "mw-*-linux"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("no asset matching mw-*-linux"),
+        "{o:?}"
+    );
+}
+
+#[test]
+fn a_tampered_download_is_refused_by_the_real_binary() {
+    const BAD: &[(&str, &[u8])] = &[
+        ("rp-base-rp2040.uf2", b"uf2 imagE"),
+        ("SHA256SUMS", b"a07ba29d59ef55db8e97a3cbf39bafbfdec6b9f24d6ccaf9f2e66807ecd5c661  rp-base-rp2040.uf2\n"),
+    ];
+    let rig = Rig::new("tamper");
+    let api = serve_release("v1.2", BAD);
+    let o = Command::new(MW)
+        .args(["fleet", "fetch", "v1.2", "--repo", "o/r", "--dir"])
+        .arg(rig.dir.join("out"))
+        .env("MW_RELEASE_API", &api)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("rp-base-rp2040.uf2: SHA-256 is") && err.contains("SHA256SUMS says"),
+        "{err}"
+    );
+    assert!(!rig.dir.join("out/v1.2/rp-base-rp2040.uf2").exists());
+}
+
+#[test]
+fn update_plans_the_a_b_path_for_a_running_pico_2() {
+    let rig = Rig::new("update");
+    // The stand-in board says it is a Pico 2.
+    script(
+        &rig.dir.join("fake-mw"),
+        &format!(
+            "echo \"$*\" >> {log}\ncase \"$*\" in\n*info) printf 'chip: rp2350\\nfirmware: rp-base 0.9\\nABI: v9\\npayload status: empty\\n' ;;\n*'fw update'*) echo updated ;;\n*) exit 9 ;;\nesac\n",
+            log = rig.dir.join("ctl.log").display()
+        ),
+    );
+    std::fs::write(rig.dir.join("images/rp-base-rp2350-1.2-update.uf2"), b"u").unwrap();
+    let image = rig.dir.join("images/rp-base-rp2350-1.2-update.uf2");
+    let o = rig.mw(&["fleet", "update", "1", "--key", "/k/sign.key", "--dry-run"]);
+    let text = stdout(&o);
+    assert!(o.status.success(), "{o:?}");
+    assert!(
+        text.contains("rp2350 through the inactive A/B slot (trial boot, then confirm)"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("dry run: 1 board(s) would be updated\n"),
+        "{text}"
+    );
+    assert!(!rig.log("ctl.log").contains("fw update"));
+
+    let o = rig.mw(&["fleet", "update", "1", "--key", "/k/sign.key"]);
+    assert!(o.status.success(), "{o:?}");
+    assert!(
+        rig.log("ctl.log").ends_with(&format!(
+            "ctl --port /dev/ttyACM0 --timeout 300 fw update {} --key /k/sign.key\n",
+            image.display()
+        )),
+        "{}",
+        rig.log("ctl.log")
+    );
+}

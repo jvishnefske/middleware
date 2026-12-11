@@ -53,10 +53,12 @@ fn exact(sub: &'static str, name: impl Into<String>) -> Want {
 
 const RP2040_TREE: &str = "firmware-rp/target/thumbv6m-none-eabi/release";
 const RP2350_TREE: &str = "firmware-rp/target/thumbv8m.main-none-eabihf/release";
+const IMXRT_TREE: &str = "firmware-imxrt/target/thumbv7em-none-eabihf/release";
 const NRF52_TREE: &str = "firmware-nrf52/target/thumbv7em-none-eabihf/release";
 const STM32_TREE: &str = "firmware-stm32/target/thumbv6m-none-eabi/release";
 
-/// The image for `chip` through `path` ("probe", "dfu" or "rom"): release
+/// The image for `chip` through `path` ("probe", "dfu", "rom", or "update"
+/// for a running board's A/B slot): release
 /// asset names first, then where a source tree's build leaves it.
 fn wants(chip: &str, path: &str) -> Vec<Want> {
     match (chip, path) {
@@ -69,6 +71,24 @@ fn wants(chip: &str, path: &str) -> Vec<Want> {
             exact("", "rp-base-rp2040.uf2"),
             exact(RP2040_TREE, "rp-base-rp2040.uf2"),
         ],
+        ("rp2350", "update") => ["", RP2350_TREE]
+            .into_iter()
+            .map(|sub| Want {
+                sub,
+                prefix: "rp-base-rp2350-".into(),
+                suffix: "-update.uf2",
+                glob: true,
+            })
+            .collect(),
+        ("rt1050" | "imxrt1052", "update") => ["", IMXRT_TREE]
+            .into_iter()
+            .map(|sub| Want {
+                sub,
+                prefix: "imxrt-base-".into(),
+                suffix: ".slot",
+                glob: true,
+            })
+            .collect(),
         ("rp2350", _) => ["", RP2350_TREE]
             .into_iter()
             .map(|sub| Want {
@@ -95,7 +115,7 @@ fn wants(chip: &str, path: &str) -> Vec<Want> {
 }
 
 /// The image file, or the names that were looked for.
-fn image(dir: &Path, chip: &str, path: &str) -> Result<PathBuf, String> {
+pub(super) fn image(dir: &Path, chip: &str, path: &str) -> Result<PathBuf, String> {
     let wants = wants(chip, path);
     for w in &wants {
         let sub = dir.join(w.sub);
@@ -151,7 +171,8 @@ pub struct Plan {
 }
 
 impl Plan {
-    fn skip(chip: Option<String>, why: impl Into<String>) -> Plan {
+    /// A plan that does nothing, and why.
+    pub fn skipped(chip: Option<String>, why: impl Into<String>) -> Plan {
         Plan {
             chip,
             how: String::new(),
@@ -397,9 +418,9 @@ fn rom_plan(b: &Board, chip: &str, images: &Path) -> Result<Plan, String> {
 pub fn plan(b: &Board, asked: Option<&str>, images: &Path, run: &mut dyn Runner) -> Plan {
     let chip = match bootstrap_chip(b, asked, run) {
         Ok(c) => c,
-        Err(why) => return Plan::skip(None, why),
+        Err(why) => return Plan::skipped(None, why),
     };
-    rom_plan(b, &chip, images).unwrap_or_else(|why| Plan::skip(Some(chip), why))
+    rom_plan(b, &chip, images).unwrap_or_else(|why| Plan::skipped(Some(chip), why))
 }
 
 /// Runs one plan: the no-fuse check, then each command; the first that
