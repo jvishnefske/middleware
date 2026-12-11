@@ -3022,6 +3022,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "mw-example-thermostat"
+version = "26.11.21"
+dependencies = [
+ "embedded-io-async",
+ "middleware",
+ "mw-service",
+ "prost",
+ "serde",
+ "tokio",
+ "tonic",
+]
+
+[[package]]
 name = "mw-gateway"
 version = "26.11.21"
 dependencies = [

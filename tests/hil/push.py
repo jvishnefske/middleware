@@ -6,8 +6,10 @@
 
 A `.wasm` file is a payload: `mwctl upload <file> --start`. A firmware image
 (`.uf2`, `.bin`, `.slot`) goes into the inactive A/B slot: `mwctl fw update`.
-Both are signed with MW_HIL_PKCS11 (a token key label) or MW_HIL_KEY (a key
-file); over Zenoh a board accepts nothing unsigned.
+Both are signed by the signer: MW_SIGNER (pkcs11:<LABEL> or a key file), else
+`signer` in mwctl's config.toml (boards.signer; MW_HIL_PKCS11 and MW_HIL_KEY
+are deprecated names for MW_SIGNER); over Zenoh a board accepts nothing
+unsigned.
 
 `hello` in place of a file is the payload the hardware tests start
 (boards.hil_payload): it logs one line and stops, which is enough to see a
@@ -36,7 +38,7 @@ import remote
 USAGE = "usage: just push lan <file>|hello [index] | just push remote <file>|hello <node>"
 HELLO = "hello"
 FIRMWARE_SUFFIXES = (".uf2", ".bin", ".slot")
-NO_KEY = "set MW_HIL_PKCS11 (a token key label) or MW_HIL_KEY (a key file)"
+NO_KEY = B.NO_SIGNER
 # A firmware update erases, writes, reboots and confirms: its ceiling, not a
 # discovery wait.
 CEILING_S = 900

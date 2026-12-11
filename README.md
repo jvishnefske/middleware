@@ -1,7 +1,476 @@
 # middleware
 
-A library for embedded Linux, microcontroller and cloud messaging: pub/sub and
-request/response behind one set of traits, with pluggable transports.
+A Rust library for writing an application once and deploying it on a
+microcontroller, in a POSIX process and in an Istio mesh. The application
+is written against a small set of traits: publish/subscribe,
+request/response, discovery, a key-value store and a clock. Each deployment
+chooses the backends behind those traits with cargo features. None is on by
+default, and the embedded and host feature sets share no dependencies.
+
+The first half of this file is that workflow, on a working example. The
+second half is reference: [cargo features](#cargo-features),
+[what each backend does](#what-each-backend-does),
+[building and testing](#building-and-testing), [security](#security),
+persistence, the service binaries, the tools and the firmware.
+
+## One application, three deployments
+
+`examples/thermostat` is a thermostat in one crate. It publishes a
+temperature reading on a period. It takes a new set point as a request,
+checks it, and keeps it in a store.
+
+| part | file | builds for |
+|---|---|---|
+| messages | `src/messages.rs` | every target |
+| application | `src/app.rs` | every target: `no_std`, no heap |
+| microcontroller wiring | `src/board.rs`, feature `board` | `no_std`, no heap |
+| POSIX wiring | `src/posix.rs`, feature `posix` | `std`, tokio |
+| Istio wiring | `src/mesh.rs`, feature `mesh` | `std`, tokio |
+
+CI builds and runs all of it. To see the wirings work, run them in one
+process on loopback, each asked for a set point above what its sensor
+reads:
+
+```sh
+cargo run -p mw-example-thermostat --example three_wirings --all-features
+```
+
+```
+serial board set point 295150 mK acked at revision 1; reading 294000 mK, heating true
+zenoh board  set point 295150 mK acked at revision 1; reading 294000 mK, heating true
+posix        discovered as thermostat.v1.Thermostat/SetPoint posix-1
+posix        set point 295150 mK acked at revision 1; reading 294000 mK, heating true
+mesh         set point 295150 mK acked at revision 1; another identity refused: true
+```
+
+The code blocks below are excerpts of that crate.
+`examples/thermostat/tests/readme.rs` fails when one of them no longer
+matches its file. The one block that is not compiled is marked as a sketch.
+
+### 1. Define the messages
+
+A message is a Rust struct with `prost` field tags:
+
+<!-- excerpt: examples/thermostat/src/messages.rs -->
+```rust
+/// The request on [`SET_POINT`](crate::app::SET_POINT): a new target.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "prost", derive(prost::Message))]
+#[cfg_attr(not(feature = "prost"), derive(Debug, Default))]
+#[cfg_attr(feature = "postcard", derive(serde::Serialize, serde::Deserialize))]
+pub struct SetPoint {
+    /// The target temperature, in millikelvin.
+    #[cfg_attr(feature = "prost", prost(uint32, tag = "1"))]
+    pub millikelvin: u32,
+}
+```
+
+The repository has no `.proto` files and no code generation step. The tags
+are the schema. A peer written in another language compiles the equivalent
+proto3 file, which you keep in step by hand. For the example it is this
+(from the docs of `src/messages.rs`; `tests/app.rs` pins the encoded
+bytes):
+
+```proto
+syntax = "proto3";
+package thermostat.v1;
+
+message Reading  { uint32 millikelvin = 1; bool heating = 2; }
+message SetPoint { uint32 millikelvin = 1; }
+message Ack      { uint32 millikelvin = 1; uint64 revision = 2; }
+
+service Thermostat { rpc SetPoint(SetPoint) returns (Ack); }
+```
+
+The request key is `thermostat.v1.Thermostat/SetPoint`. The gRPC backend
+calls it as the path `/thermostat.v1.Thermostat/SetPoint`, the path
+generated gRPC code uses for that method, with the encoded message as the
+gRPC message.
+
+The same struct is a serde type with the `postcard` feature. Boards need
+that: see [Protobuf on a microcontroller](#protobuf-on-a-microcontroller).
+
+A codec is anything that implements `Codec<T>`: `codec::prost::Prost`,
+`codec::postcard::Postcard`, `codec::Raw` for byte arrays, or your own. The
+middleware carries bytes and does not say which codec wrote them, so both
+ends of a key use the same one.
+
+### 2. Write the application against the traits
+
+| trait | module | what it is |
+|---|---|---|
+| `Publisher` | `transport` | sends a payload on a key |
+| `Subscriber`, `Subscribe` | `transport` | receives payloads; `Subscriber::DELIVERY` declares what happens when the application falls behind |
+| `Requester` | `transport` | one request, one reply, with a timeout and a target in `RequestOptions` |
+| `Gather` | `transport` | one request, every reply |
+| `Handler` | `transport` | a synchronous function from a request to a response |
+| `Responder` | `transport` | waits for one request and runs a `Handler` on it |
+| `Announce`, `Browse` | `discovery` | makes a service known, finds services |
+| `Codec<T>` | `codec` | turns a message into bytes and back |
+| `KvStoreSync`, `KvStore` | `kv` | a key-value store with revisions and compare-and-swap, blocking or async |
+| `Clock` | `clock` | milliseconds and waiting |
+
+Every method takes buffers the caller owns, so none of the traits needs a
+heap. Keys are validated paths such as `app/thermostat/reading`
+(`key::Key`). `typed::Client` pairs a transport with a codec for typed
+calls; the example's tests use it as the operator.
+
+The thermostat's request handling is a `Handler`. It names no transport,
+so every `Responder` can run it, and a unit test can call it without a
+runtime:
+
+<!-- excerpt: examples/thermostat/src/app.rs -->
+```rust
+impl<C, S> Handler for Thermostat<C, S>
+where
+    C: Codec<SetPoint> + Codec<Ack>,
+    S: KvStoreSync,
+{
+    fn handle(&mut self, req: &Request<'_>, response: &mut [u8]) -> Result<usize, HandlerError> {
+        if req.key != SET_POINT {
+            return Err(HandlerError::NotFound);
+        }
+        let request: SetPoint = self
+            .codec
+            .decode(req.body)
+            .map_err(|_| HandlerError::InvalidRequest)?;
+        let ack = self.apply(&request, &req.meta)?;
+        self.codec
+            .encode(&ack, response)
+            .map_err(|_| HandlerError::BufferTooSmall)
+    }
+}
+```
+
+`req.meta` is what the transport knows about the caller: a sender id, an
+authenticated principal, the time left of the caller's deadline, a trace
+context. Which of them are present depends on the deployment
+([table](#what-differs-per-target)).
+
+The node's loop is generic over the node, the clock, the codec and the
+store:
+
+<!-- excerpt: examples/thermostat/src/app.rs -->
+```rust
+pub async fn run<N, K, C, S, F>(
+    node: &mut N,
+    clock: &mut K,
+    app: &mut Thermostat<C, S>,
+    mut sensor: F,
+    period_ms: u64,
+    scratch: &mut [u8],
+) -> Result<Infallible, RunError<<N as Publisher>::Error, <N as Responder>::Error>>
+where
+    N: Publisher + Responder,
+    K: Clock,
+    C: Codec<SetPoint> + Codec<Ack> + Codec<Reading>,
+    S: KvStoreSync,
+    F: FnMut() -> u32,
+{
+    loop {
+        let report_at = clock.now_ms().saturating_add(period_ms);
+        while let Some(served) = until(clock, report_at, node.serve_one(app, scratch)).await {
+            served.map_err(RunError::Serve)?;
+        }
+        let reading = app.reading(sensor());
+        publish_reading(node, &app.codec, &reading)
+            .await
+            .map_err(|e| match e {
+                PublishError::Encode => RunError::Encode,
+                PublishError::Transport(e) => RunError::Publish(e),
+            })?;
+    }
+}
+```
+
+`until` is the example's own race of a future against the `Clock`. Every
+transport future is cancel safe, so dropping `serve_one` at the deadline
+loses no request.
+
+### 3. Wire it for each target
+
+#### Microcontroller
+
+Enable `serial` or `zenoh-lite` and a codec. Nothing from `std` is
+compiled. A serial link (a UART, a USB CDC port) is one value that is a
+`Publisher`, a `Subscriber`, a `Requester` and a `Responder`, so the link
+is the node. This is the body of `board::serial`:
+
+<!-- excerpt: examples/thermostat/src/board.rs -->
+```rust
+    let mut link: SerialLink<IO> = SerialLink::new(io);
+    let mut app = Thermostat::new(codec, Store::new());
+    let mut scratch = [0u8; RECV_BUF_LEN];
+    run(
+        &mut link,
+        &mut clock,
+        &mut app,
+        sensor,
+        period_ms,
+        &mut scratch,
+    )
+    .await
+```
+
+`board::zenoh` does the same with `zenoh_lite::ZenohLite`, the heap-free
+Zenoh 1.x client, over one TCP stream to a router. `mtls-lite` adds mutual
+TLS to that stream.
+
+Your firmware's `main` brings the hardware up and awaits one of the two.
+A sketch, not compiled here, after `firmware-nrf52/src/main.rs`, which
+builds its link from the same UART halves:
+
+<!-- sketch: not compiled -->
+```rust
+#[embassy_executor::main]
+async fn main(_spawner: Spawner) {
+    let p = embassy_nrf::init(Default::default());
+    let uart = Uarte::new(p.UARTE0, p.P1_08, p.P0_06, Irqs, uarte::Config::default());
+    let (tx, rx) = uart.split_with_idle(p.TIMER0, p.PPI_CH0, p.PPI_CH1);
+    // `Rx` adapts the receive half to embedded-io-async; `EmbassyClock` is a
+    // `Clock` over embassy-time (firmware-imxrt/src/app/zenoh.rs has one).
+    let stopped =
+        board::serial(Duplex::new(Rx(rx), tx), EmbassyClock, Postcard, read_sensor, 1_000).await;
+    // Log `stopped`, then reset.
+}
+```
+
+The base firmwares in this repository (`firmware-rp`, `firmware-stm32`,
+`firmware-nrf52`, `firmware-imxrt`, `firmware/`) are not applications of
+this kind. They serve the system protocol and run WASM payloads. Read them
+for how each board's UART, USB or Ethernet is brought up under a
+`SerialLink` or a `ZenohLite`.
+
+What is checked: `scripts/check-features.sh` builds the example with
+`--features board,postcard` for `thumbv6m-none-eabi`,
+`thumbv7em-none-eabihf` and `thumbv8m.main-none-eabihf`, and fails if that
+build pulls in `std`, a host feature, a cloud crate or `prost`.
+`three_wirings` runs both board functions on the host, over an in-memory
+pipe and over TCP against a `zenoh` 1.10 session. The wiring has not been
+linked into a firmware image or run on hardware.
+
+#### POSIX process
+
+Enable `zenoh`, and `kv-file` for a store that survives a restart. A Zenoh
+session publishes, and hands out its responder as a separate value, so the
+wiring pairs the two into one node. This is the body of `posix::zenoh`:
+
+<!-- excerpt: examples/thermostat/src/posix.rs -->
+```rust
+    let responder = session
+        .responder(SET_POINT)
+        .await
+        .map_err(RunError::Serve)?;
+    // The handle holds the announcement, so it lives as long as the loop.
+    let mut discovery = session.discovery();
+    announce(&mut discovery, instance)
+        .await
+        .map_err(RunError::Serve)?;
+    let mut node = Pair {
+        publisher: session,
+        responder,
+    };
+    let mut app = Thermostat::new(codec, store);
+    let mut scratch = [0u8; SCRATCH];
+    run(
+        &mut node,
+        &mut TokioClock::new(),
+        &mut app,
+        sensor,
+        period_ms,
+        &mut scratch,
+    )
+    .await
+```
+
+`thermostat-posix` is the daemon around it. It keeps the set point in a
+`kv::file::FileKv` and reads the temperature from a Linux thermal zone
+file:
+
+```sh
+MW_ZENOH_ROUTER=tcp/192.0.2.10:7447 THERMOSTAT_STATE=/var/lib/thermostat/kv \
+  cargo run -p mw-example-thermostat --bin thermostat-posix --features posix,prost
+```
+
+A POSIX process can use the other host backends the same way: gRPC without
+a mesh (`grpc`: `GrpcTransport`, `GrpcServer`), mDNS on a LAN (`mdns`),
+unicast DNS-SD (`dns-sd`). `examples/discover_and_call.rs` runs them
+together on loopback. For tests there is `memory`, an in-process backend
+that implements every trait ([Testing without a deployment](#testing-without-a-deployment)).
+
+#### Istio mesh
+
+In the mesh the `mw-service` runner (`service/`) owns the listener and the
+serve loop. The application hands it the same `Handler` and does not call
+`run`:
+
+<!-- excerpt: examples/thermostat/src/mesh.rs -->
+```rust
+pub fn service<C>(codec: C, operator: &'static str) -> Result<Service, SpecError>
+where
+    C: Codec<SetPoint> + Codec<Ack> + Send + 'static,
+{
+    let app = Thermostat::new(codec, Store::new()).with_operator(operator);
+    Service::builder("thermostat")
+        .serve(SET_POINT.as_str(), app)
+        .allow_callers([operator])
+        .build()
+}
+```
+
+The runner serves gRPC over cleartext HTTP/2 on port 50051. The pod's
+Istio sidecar terminates mutual TLS in front of it and passes the caller's
+SPIFFE ID in `x-forwarded-client-cert`; the handler sees it as
+`req.meta.principal`. The application configures no TLS and holds no key.
+`allow_callers` becomes an Istio AuthorizationPolicy, and the runner checks
+it again per request. The runner also serves `grpc.health.v1.Health`,
+which is the service's readiness and its announcement, and it continues
+trace context to downstream calls.
+
+A service that calls another declares it with `.calls(kind)`. The runner
+then finds that kind's pods through cluster DNS (unicast DNS-SD) and their
+health, and the handler reaches them with `Ctx::client`, a `Requester` and
+`Gather` (`service/examples/demo_caller.rs`). Pub/sub in the mesh is
+Zenoh: each service's session connects to a Zenoh router that checks
+per-service credentials and an ACL (`deploy/zenoh/`).
+
+The binary prints its own Kubernetes and Istio objects: a ServiceAccount,
+two Services, a Deployment, an AuthorizationPolicy and two
+DestinationRules.
+
+```sh
+cargo run -p mw-example-thermostat --bin thermostat-mesh --features mesh,prost -- \
+  --print-manifests --namespace apps --image registry.example.com/thermostat:1
+```
+
+The `mw` tool, described further down, builds the image and applies them.
+What was run for this example: the service on a loopback listener with no
+sidecar, with the caller's identity supplied by the test in the header
+Envoy would set. It was not applied to a cluster.
+
+The mesh wiring does not publish readings. The runner lends a handler a
+publisher only while it answers a request (`Ctx::publisher`), so a
+periodic report needs a task of the application's own.
+
+### What differs per target
+
+The application code is the same. These are the properties it cannot
+assume, per wiring of the example. The
+[backend matrix](#what-each-backend-does) has the other backends.
+
+| | microcontroller, serial | microcontroller, Zenoh | POSIX, Zenoh | Istio, `mw-service` |
+|---|---|---|---|---|
+| `middleware` features | `serial` | `zenoh-lite` (`mtls-lite` for TLS) | `zenoh` | `grpc`, `istio`, `dns-sd`, `zenoh` (through `mw-service`) |
+| allocation | none | none | heap (`std`, tokio) | heap (`std`, tokio) |
+| codec in the example | postcard | postcard | protobuf | protobuf |
+| the node `run` takes | the `SerialLink` | the `ZenohLite` client | `Pair` of session and responder | not used: the runner takes the `Handler` |
+| a subscriber that falls behind | newest dropped | newest dropped | publisher blocks (back-pressure) | as POSIX: the runner's session is the same Zenoh backend |
+| request timeout when the caller sets none | none: the caller bounds the call | 5 s | 5 s | 5 s (`MeshClient`) |
+| handler sees the caller's deadline | no | yes | yes | yes (`grpc-timeout`) |
+| `Target::Node` | ignored: the link has one peer | yes | yes | yes through `MeshClient` when the directory names the node, as it does for `mw-service` pods; a bare `GrpcTransport` refuses it |
+| `Gather` | no | yes | yes | yes (`MeshClient`) |
+| sender id the handler sees | the peer the link was told (`with_peer`), else none | the caller's claim | the caller's claim | the caller's claim (`mw-client`) |
+| authenticated principal | none | none | none | the SPIFFE ID from the sidecar |
+| trace context reaches the handler | no | trace yes, request id no | yes | yes |
+| who secures the link | nobody: it is a cable | mutual TLS to the router with `mtls-lite` | mutual TLS to the router (`SessionConfig::client_tls`) and the router's ACL | the sidecar: mutual TLS, AuthorizationPolicy |
+| announce and browse | `PubSubDiscovery` beacons over the link | none | `ZenohDiscovery` | the Kubernetes Service and gRPC health; `MeshBrowse` |
+| request keys | any | any | any | exactly two segments, `Service/Method` |
+
+Portable code has to allow for two of these rows. Check a caller's
+`principal` only where the transport authenticates one:
+`Thermostat::with_operator` is used by the mesh wiring alone, and on the
+other three it would refuse every request. Bound every request yourself if
+the code may run on a serial link.
+
+### Protobuf on a microcontroller
+
+The `prost` feature is `no_std` but needs `alloc`, and its `bytes`
+dependency needs atomic compare-and-swap.
+
+| target | boards here | `prost` |
+|---|---|---|
+| `thumbv6m-none-eabi` | Pico (RP2040), EBB42 (STM32G0B1) | does not compile |
+| `thumbv7em-none-eabihf` | RT1050-EVKB, micro:bit v2 (nRF52833) | compiles; the firmware must provide a global allocator |
+| `thumbv8m.main-none-eabihf` | Pico 2 (RP2350) | compiles; the firmware must provide a global allocator |
+
+`scripts/check-features.sh` checks all three rows. Of the firmwares here,
+`firmware-rp` and `firmware-imxrt` define an allocator (for the WASM
+runtime); `firmware-nrf52` and `firmware-stm32` do not. No heap-free
+protobuf codec is in the library.
+
+A heap-free board therefore uses `postcard`, as the example's board
+wirings do when CI builds them. The message types are the same structs,
+and the application code does not change, because it is generic over the
+codec. The bytes on the wire do change: postcard is not protobuf
+(`tests/app.rs` shows both encodings of one reading). Every peer of a
+postcard board then speaks postcard on those keys, or something in between
+decodes with one codec and encodes with the other. Nothing in this
+repository does that translation: `mw-gateway` relays payload bytes
+unchanged.
+
+### Testing without a deployment
+
+The `memory` feature is an in-process backend that implements every
+transport and discovery trait, with timeouts on tokio's timer. The
+example's `tests/app.rs` runs the whole loop over it with both codecs, and
+tests the handler as a plain function:
+
+```sh
+cargo test -p mw-example-thermostat --all-features
+```
+
+`tests/conformance/` holds the contract of each trait as test cases.
+`tests/memory.rs`, `tests/zenoh.rs`, `tests/grpc.rs`, `tests/serial.rs`,
+`tests/smbus.rs`, `tests/mdns.rs` and `tests/dns_sd.rs` run them against
+their backends, and `tests/zenoh_lite.rs` checks the board client against
+a `zenoh` 1.10 session.
+
+### Gaps
+
+These are the places one codebase does not reach yet. Each shows up in
+the example.
+
+1. No `.proto` files and no code generation. Messages are hand-tagged
+   `prost` structs, and a `.proto` for another language is written by hand
+   to match.
+2. No protobuf on `thumbv6m`, and none without an allocator anywhere
+   ([above](#protobuf-on-a-microcontroller)). A heap-free board speaks
+   postcard.
+3. Nothing translates between codecs. A protobuf mesh and a postcard board
+   need a relay that you write.
+4. A serial board reaches the cluster only through `mw-gateway`, which
+   relays `app/**` publications, `disc/*` beacons and an allowlist of
+   `sys/*` requests. It does not forward application requests to the
+   device, and it asks the device for `sys/info` at start, which the
+   example board does not serve. The example board has not been run behind
+   it.
+5. On a board one value publishes and answers. On the host backends those
+   are two values. The library has no adapter, so the example defines
+   `Pair`.
+6. The library has no portable timeout or select. A request on a serial
+   link has no bound of its own. The example defines `until`.
+7. The only host `Clock` in the library is `mdns::host::TokioClock`, behind
+   the `mdns` feature, and the only embassy one is behind `mdns-embassy`.
+   The example defines its own.
+8. A `Handler` is synchronous, so portable request handling cannot await:
+   it cannot use an async `KvStore` such as `kv::remote::RemoteKv`, or call
+   another service. The async forms are host only
+   (`GrpcResponder::next_call`, `mw-service`'s `ServiceHandler`). The mesh
+   example therefore keeps its set point in RAM per pod and declares one
+   replica.
+9. The mesh runner shares the handler, not the loop. It has no hook for
+   periodic work and delivers subscriptions to a synchronous `on_sample`
+   hook, not as a `Subscriber`.
+10. Discovery differs most. `zenoh_lite` implements neither `Announce` nor
+    `Browse` (no liveliness tokens), so a `ZenohDiscovery` browser does not
+    see a board on it; the example addresses that board by its node id.
+11. Only the mesh authenticates a caller to the handler. Zenoh sender ids
+    are the sender's claim, and a serial link carries none.
+12. The board wirings are compiled for three Cortex-M targets and run on
+    the host. No firmware crate here hosts a native application, and the
+    example has not run on hardware or in a cluster.
+
+## Cargo features
 
 | feature    | what                                              | builds on                    |
 |------------|---------------------------------------------------|------------------------------|
@@ -27,7 +496,9 @@ request/response behind one set of traits, with pluggable transports.
 
 None are on by default. Firmware enables `ble,postcard` or `serial,espnow`;
 services enable `zenoh` and/or `grpc,istio,prost`, with `mdns` or `dns-sd`
-for discovery. The embedded and host sets share no dependencies.
+for discovery. The embedded and host sets share no dependencies
+(`scripts/check-features.sh`). The crate documentation (`src/lib.rs`) lists
+the modules that are always built.
 
 ## What each backend does
 
@@ -51,33 +522,81 @@ The rustdoc of each backend is the authority; this is a summary of it.
 | `mdns` | — | — | — | — | — | — | `MdnsAnnouncer` | `MdnsSocket` (exact kinds) | — |
 | `dns::unicast` (`dns-sd`) | — | — | — | — | — | — | — (the Kubernetes Service is the announcement) | `UnicastDnsSd` (exact or prefix) | — |
 
-Neither DNS-SD browser reports a node id, so `Target::Node` through a
-`MeshClient` works only for directory records that came with one.
+`zenoh_lite` is not in the table. It follows `zenoh`, with these
+differences: its subscriber drops the newest sample, it has no discovery,
+its handler gets no request id, and it is one stream, so samples that
+arrive while it waits for a reply are dropped and counted
+([What differs per target](#what-differs-per-target)).
 
-Trace context (0.6): a W3C `traceparent` and an `x-request-id` set in
-`RequestOptions` reach the handler's `RequestMeta` unchanged over the
-memory backend, Zenoh (in the query attachment) and gRPC, including every
-call of a `MeshClient` gather (as headers). The serial link, ESP-NOW and
-BLE carry neither; their handlers see `None`.
+The DNS-SD browsers report no node id. `MeshBrowse` fills it in from the
+`mw-node` header of an endpoint's health service when that service sends
+one (`HealthService::with_node`, as `mw-service` pods do), and then
+`Target::Node` through a `MeshClient` reaches that endpoint. For records
+without a node id it does not.
+
+### Trace context
+
+A W3C `traceparent` and an `x-request-id` set in `RequestOptions` reach the
+handler's `RequestMeta` unchanged over the memory backend, Zenoh (in the
+query attachment) and gRPC, including every call of a `MeshClient` gather
+(as headers). `zenoh_lite` carries both and hands its handler the trace
+context without the request id. The serial link, ESP-NOW and BLE carry
+neither; their handlers see `None`.
+
+### The mesh service runner
 
 The workspace crate `mw-service` (in `service/`) is the mesh service
-runner being built for 0.6: a service is declared with
-`Service::builder(name)`, and the same declaration is meant to produce its
-Kubernetes manifests (`--print-manifests`). Its API, the runner and the
-manifest rendering are implemented; the CLI and the end-to-end run on the
-lab cluster are not yet (see design.md, "Mesh service runner").
+runner: a service is declared with `Service::builder(name)`, and the same
+declaration produces its Kubernetes manifests (`--print-manifests`). Its
+API, the runner (serving, drain, OTLP traces, discovery of called kinds,
+node ids, the Zenoh session) and the manifest rendering are implemented;
+design.md, "Mesh service runner", lists each requirement and its test.
 
-`examples/discover_and_call.rs` puts it together on loopback: one service
-kind announced over Zenoh, mDNS and a stub cluster DNS, every event fed
-into one `discovery::Directory`, then `request_with` and `Gather` over
-Zenoh and the gRPC mesh client
+`examples/discover_and_call.rs` puts the host backends together on
+loopback: one service kind announced over Zenoh, mDNS and a stub cluster
+DNS, every event fed into one `discovery::Directory`, then `request_with`
+and `Gather` over Zenoh and the gRPC mesh client
 (`cargo run --example discover_and_call --features zenoh,grpc,istio,dns-sd,mdns`).
 
+## Building and testing
+
 Requirements and the tests that cover them are listed in `design.md`.
-Feature isolation is checked by `scripts/check-features.sh`. CI
-(`.github/workflows/ci.yml`) runs it, the workspace tests, the RP base
-firmware build and the web check on every pull request; the ESP firmwares
-need the espup toolchain and are built locally.
+CI (`.github/workflows/ci.yml`) runs these on every pull request:
+
+| job | command |
+|---|---|
+| Format | `cargo fmt --all --check` in every workspace of the tree |
+| Clippy | `cargo clippy --workspace --all-targets --all-features -- -D warnings`, and the RP firmware per chip |
+| Workspace tests | `cargo test --workspace --all-features` |
+| Coverage | the same tests under `cargo llvm-cov`, with a line coverage floor |
+| Feature isolation | `bash scripts/check-features.sh` |
+| No deployment site named | `bash scripts/check-site-agnostic.sh` |
+| No fuse or OTP writes | `bash scripts/check-no-fuse-writes.sh` |
+| Mesh PKI | `scripts/mesh-pki-rehearsal.sh` |
+| RP and STM32 base firmware | `cargo build --locked --release` per chip |
+| Web | `bash web/check.sh` |
+
+The ESP firmwares need the espup toolchain and are built locally. The host
+workspace needs a C compiler: it links through `cc`, and `ring` and
+`aws-lc-sys` build C. On NixOS:
+`nix-shell -p gcc cmake pkg-config perl --run 'cargo test --workspace --all-features'`.
+The firmware workspaces link their host programs with `scripts/host-ld`
+and need none. The flake builds the service binaries and images
+([Containers and the robot VM](#containers-and-the-robot-vm-nix)).
+
+## Security
+
+- Who a handler can trust, per backend: the "Trust model" sections of
+  `src/zenoh.rs` and `src/zenoh/discovery.rs`, and "Request metadata" in
+  `src/grpc/responder.rs`.
+- The mesh PKI (an offline root, an issuing CA, leaves):
+  `docs/pki-three-layer.md` and `docs/pki-ceremony.md`. Enrolling a
+  machine: [A mesh certificate](#a-mesh-certificate-mwctl-enroll).
+- Mutual TLS from a board: the `mtls-lite` feature (module `mtls_lite`).
+- Signed payloads and firmware updates: the `trust` feature
+  (`loader::trust`, `fw_ota`) and
+  [Updating a device through the gateway](#updating-a-device-through-the-gateway).
+- The browser endpoint and what it may not do: `docs/wsgw.md`.
 
 ## Persistence
 
@@ -314,11 +833,10 @@ reboots a Pico 2, its USB serial device re-enumerates and the gateway's
 stream closes. The gateway then exits and its supervisor restarts it,
 while `mw-update` keeps retrying the confirm.
 
-One gap remains: the `mw-service` runner does not serve yet (MS6;
-`Service::run_with` returns `Unimplemented`), so the `mw-gateway` binary
-cannot answer `gw/sys` over the network. A process that embeds the
-gateway can serve it with `mw_gateway::serve_sys`, which is how the
-tests run `mw-update` end to end.
+The `mw-gateway` binary answers `gw/sys` through the `mw-service` runner
+(`gateway/src/main.rs`). A process that embeds the gateway can serve it
+with `mw_gateway::serve_sys` instead, which is how the tests run
+`mw-update` end to end.
 
 ### Running the gateway against the ESP32-CAM (documented, not yet run)
 
@@ -547,7 +1065,7 @@ console that does not answer is checked for that prompt, and the line is then
 | `just provision [index]` | Installs the current base firmware on every board that needs it. With an index it installs on that board, also when it is already current. Arguments that start with `--` go to `tests/hil/provision.py` (`--build`, `--all`, `--no-lan`, `--no-mdns`, `--env-only`, `--enroll-lan`, `--mwctl`, `--scout-seconds`). Sub-commands: `udev` (udev rules for picotool and espflash, uses sudo), `wasm [--no-xtensa]` (both interpreter backends for every platform), `build <chip> [variant]` (build one chip's firmware; no chip lists them), `erase <index>` (remove a board's pinned key; an index or a name, and none lists the boards), `os <image> <cert> <version>` (a Linux root onto the KD240 over the LAN), `check [pytest args]` (the hardware-in-the-loop tests), `image` (the Raspberry Pi SD image), `x86 <target> [--reboot]` (the generic x86_64 system onto a machine's USB stick), `flash [index] [--chip <chip>] [--build] [--all] [--dry-run]` (a board's first firmware through whatever USB shows of it: RP BOOTSEL, the ESP ROM, the STM32 ROM's DFU, or a debug probe over SWD; nothing of ours has to be on the board, and `--dry-run` lists what would be done). |
 | `just remote [auth <issuer-url>] [admin <url>] [router <tls/host:port>] [tls <dir>] [clear]` | Stores the remote servers in `~/.config/mwctl/remote.env`. No argument prints what is in effect and where each value came from. |
 | `just auth [login [--short]\|status\|token\|logout]` | `mwctl auth ...` against `MW_AUTH_ISSUER`. The default is `login`, which asks for an offline session: a sign-in that outlives the browser session that approved it (30 days where the realm sets that cap). `--short` asks for the browser-length one instead; see below. |
-| `just push lan <file> [index]` and `just push remote <file> <node>` | Sends a file to a board. A `.wasm` file is a payload (`mwctl upload --start`); a `.uf2`, `.bin` or `.slot` file is a firmware image (`mwctl fw update`). Both are signed with `MW_HIL_PKCS11` or, when that is unset, `MW_HIL_KEY`. `remote` reaches node `<node>` through `MW_ZENOH_ROUTER` over mutual TLS. |
+| `just push lan <file> [index]` and `just push remote <file> <node>` | Sends a file to a board. A `.wasm` file is a payload (`mwctl upload --start`); a `.uf2`, `.bin` or `.slot` file is a firmware image (`mwctl fw update`). Both are signed by the signer (`MW_SIGNER`, see [The signer](#the-signer-mwctl-signer)). `remote` reaches node `<node>` through `MW_ZENOH_ROUTER` over mutual TLS. |
 | `just key [--help]` | Keys in an HSM or PKCS#11 token through `tools/mw-key`. |
 | `just demo [all\|up\|provision\|verify\|down\|updates]` | The end-to-end demo (`docs/demo.md`); no argument runs all of it. `updates` is the updates channel demo (`scripts/updates-demo.sh`). |
 
@@ -586,7 +1104,7 @@ just provision           # every board that needs it
 Push a payload or a firmware image to a discovered board, on USB or the LAN:
 
 ```sh
-export MW_HIL_KEY=~/keys/release.key     # or MW_HIL_PKCS11=mw-release
+export MW_SIGNER=pkcs11:mw-release       # or a key file: MW_SIGNER=~/keys/release.key
 just push lan blink.wasm 2               # upload and start on board 2
 just push lan rp-base-rp2350-0.61-update.uf2 2
 ```
@@ -609,8 +1127,44 @@ just auth                # sign in (device login); just auth status shows who
 just push remote blink.wasm 310441d265f82484
 ```
 
-`push remote` needs a router of the form `tls/host:port`, a signing key
-(`MW_HIL_PKCS11` or `MW_HIL_KEY`) and a node id of 16 hex digits.
+`push remote` needs a router of the form `tls/host:port`, a signer
+(`MW_SIGNER` or `signer` in `config.toml`) and a node id of 16 hex digits.
+
+### The signer (`mwctl signer`)
+
+A claimed board takes payload and firmware commits, bindings and, over
+ESP-NOW or Zenoh, control requests only signed by the key it pinned at
+`trust claim`. That key is named once, not on every command:
+
+1. `--key <KEYFILE>` or `--pkcs11 <LABEL>` on the command, for that command;
+2. else `MW_SIGNER`;
+3. else `signer` in `$XDG_CONFIG_HOME/mwctl/config.toml`, else
+   `~/.config/mwctl/config.toml` (beside `auth.json`).
+
+The value is `pkcs11:<LABEL>` (a key in a PKCS#11 token; module, token and PIN
+from `PKCS11_MODULE`, `PKCS11_TOKEN`, `PKCS11_PIN`), `file:<PATH>` or a path (a
+32-byte Ed25519 seed file). An empty `MW_SIGNER` is unset. A mesh identity key
+(`p256:`, `--p256`) is refused: it signs certificate requests, not payloads.
+Any other `<word>:` prefix is refused too; a path with a colon is
+`file:<PATH>`. A bad value is a usage error that names `MW_SIGNER` or the file,
+reported only by a command that needs a signer.
+
+```sh
+mkdir -p ~/.config/mwctl
+echo 'signer = "pkcs11:mw-release"' >> ~/.config/mwctl/config.toml
+mwctl signer             # signer, from, kind, public key (as `key pub` prints it)
+mwctl --port /dev/ttyACM0 trust claim
+mwctl --port /dev/ttyACM0 upload blink.wasm --start
+```
+
+`mwctl signer` exits 1 when nothing names a signer. Over a serial port or UDP
+`start` and `stop` are not signed, so they do not use it. When a claimed board
+refuses a signed request, `mwctl` reads its `sys/trust/info` (after the
+refusal, never before) and adds the line
+`this board trusts <hex>; your signer pkcs11:mw-release is <hex>`, or that the
+board requires a signer when none was named. `MW_HIL_PKCS11` and
+`MW_HIL_KEY` are deprecated names for `MW_SIGNER`; the justfile and
+`tests/hil` use them only when `MW_SIGNER` is unset.
 
 ### A sign-in that lasts: `auth login`
 
@@ -779,7 +1333,7 @@ and the ceilings on subprocesses are not shortened.
 | `firmware-imxrt/`   | i.MX RT1050-EVKB base firmware: A/B bootloader in HyperFlash, the protocol on LPUART1 and USB CDC, a Zenoh node on Ethernet, WASM payloads with IMU and microphone source routes (`tests/payloads/{imu,mic_levels,mic_pcm}.wat`; `mwctl monitor --samples`, `tools/mic_capture.py`), `mwctl fw update`: `./build.sh image`, `./build.sh flash boot a` (SWD) |
 | `gateware-5a75b/`    | Colorlight 5A-75B v7.0 (ECP5) gateware, no CPU: two Ethernet links, frame core, bridge engine, WASM core (`nix develop ./gateware-5a75b`, `pytest tests`, `python soc.py`); work in progress, see design.md CL… |
 | `wasm-hdl-ref/`      | the gateware WASM core as a no_std Rust model, tested against wasmi; writes the gateware's golden vectors |
-| `tools/mwctl/`       | host CLI for one serial port: `cargo run -p mwctl -- --port /dev/ttyUSB0 info`, or one UDP node with `--udp <host>[:port]`; over the air through the bridge with `--espnow <MAC>` (claimed devices, signed uploads); over Zenoh with `--features zenoh` and `--zenoh[-listen] <ENDPOINT> --node <ID>`; `scout` (`just discover lan`) lists the Zenoh nodes on the LAN; signs with a key file (`--key`) or a key in a PKCS#11 token such as the TPM (`--pkcs11 mw-release`) |
+| `tools/mwctl/`       | host CLI for one serial port: `cargo run -p mwctl -- --port /dev/ttyUSB0 info`, or one UDP node with `--udp <host>[:port]`; over the air through the bridge with `--espnow <MAC>` (claimed devices, signed uploads); over Zenoh with `--features zenoh` and `--zenoh[-listen] <ENDPOINT> --node <ID>`; `scout` (`just discover lan`) lists the Zenoh nodes on the LAN; signs with the signer named once in `MW_SIGNER` or `~/.config/mwctl/config.toml` (`mwctl signer`), or per command with a key file (`--key`) or a key in a PKCS#11 token such as the TPM (`--pkcs11 mw-release`) |
 | `keys/`              | public halves of the release keys (`mw-release.pub`: P-256 in the release workstation's TPM) |
 | `tools/espnow-bridge/` | ESP8266 USB↔ESP-NOW bridge sketch for `mwctl --espnow` (`check.sh`: codec test and build; upload with `arduino-cli upload --fqbn esp8266:esp8266:generic -p <port>`) |
 | `wasm-host/`         | WASM payload runtime (wasmi) implementing `wasm_abi`          |

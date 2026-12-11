@@ -187,8 +187,13 @@ hub() {
   say "the hub (zenohd in docker, mutual TLS, access rules by certificate CN)"
   mkdir -p "$W/hub"
   # The shipped test rules, with this demo's node and operator names.
-  sed -e "s/\"kd240-ci\"/\"kd240-$ID\"/" -e "s/\"tool-ci\"/\"tool-demo\"/" \
+  # The shipped file names its device by a node id (kd240-<16 hex>), whatever
+  # that id is; if a rename there ever leaves a name unreplaced the hub would
+  # silently deny this demo's node, so that is checked here, not 120 s later.
+  sed -E -e "s/\"kd240-[0-9a-f]{16}\"/\"kd240-$ID\"/" -e "s/\"tool-ci\"/\"tool-demo\"/" \
     "$ROOT/deploy/zenoh/mtls/zenohd.json5" > "$W/hub/zenohd.json5"
+  grep -q "\"kd240-$ID\"" "$W/hub/zenohd.json5" && grep -q '"tool-demo"' "$W/hub/zenohd.json5" ||
+    die "the hub's access rules do not name kd240-$ID and tool-demo (deploy/zenoh/mtls/zenohd.json5 changed its test names?)"
   docker rm -f "$HUB_CONTAINER" >/dev/null 2>&1
   docker run -d --name "$HUB_CONTAINER" -p "127.0.0.1:$HUB:7447" \
     -v "$W/hub/zenohd.json5:/etc/mesh/conf/zenohd.json5:ro" \

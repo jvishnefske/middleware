@@ -52,7 +52,7 @@ def test_lan_argv_goes_directly_to_the_board(monkeypatch):
 
 
 def test_lan_refuses_what_mwctl_would_refuse_later():
-    with pytest.raises(P.PushError, match="MW_HIL_KEY"):
+    with pytest.raises(P.PushError, match="set MW_SIGNER"):
         P.lan_command("mwctl", ZENOH, "a.wasm", [])  # over Zenoh only signed
     with pytest.raises(P.PushError, match="UDP"):
         P.lan_command("mwctl", UDP, "a.bin", [])  # mwctl --udp has no fw
@@ -71,7 +71,7 @@ def test_remote_argv_goes_through_the_router_over_mtls(monkeypatch):
     assert got[-5:] == ["fw", "update", "a.slot", "--key", "k"]
     with pytest.raises(P.PushError, match="16 hex digits"):
         P.remote_command("mwctl", "tls/mesh.example:443", "/t", "3104", "a.wasm", ["--key", "k"])
-    with pytest.raises(P.PushError, match="MW_HIL_PKCS11"):
+    with pytest.raises(P.PushError, match="set MW_SIGNER"):
         P.remote_command("mwctl", "tls/mesh.example:443", "/t", NODE, "a.wasm", [])
     with pytest.raises(P.PushError, match="tls/host:port"):
         P.remote_command("mwctl", "tcp/mesh.example:7447", "/t", NODE, "a.wasm", ["--key", "k"])
