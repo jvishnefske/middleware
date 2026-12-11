@@ -88,5 +88,5 @@ jobs:
         run: |
           gh release view "$TAG" >/dev/null 2>&1 ||
             gh release create "$TAG" --verify-tag --title "KD240 image ${TAG#kd240-v}" \
-              --notes "Kria KD240 middleware node SD image. See README, \"Kria KD240 image\"."
+              --notes "Kria KD240 middleware node SD image. See README, \"Linux payload host (Raspberry Pi, Kria KD240)\"."
           gh release upload "$TAG" sd-image/*.img.zst sd-image/*.img.zst.sha256 --clobber

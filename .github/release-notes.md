@@ -32,4 +32,4 @@ serves on `sys/board`.
 |---|---|
 | `mw-x86_64-linux`, `mw-aarch64-linux` | The one executable: every host program as a subcommand (`mw --help` lists them — `node`, `gateway`, `wsgw`, the updates channel, `ctl`, `key`, `pki`, `zenohd`, …) or through a symlink named after the old binary. Static, no libc, no dependencies. PKCS#11 (`mw key`, `--pkcs11`) needs `dlopen`, so use a dynamic build for that (`nix build .#mw-gnu` or `cargo build -p mw` from a checkout). |
 | `mw-x86-base-x86_64.raw.zst` | Bootable UEFI disk of the x86_64 base system: `zstd -dc mw-x86-base-x86_64.raw.zst \| sudo dd of=/dev/sdX bs=4M conv=fsync status=progress` |
-| `mw-robot-pi-aarch64.img.zst` | Raspberry Pi Zero 2 W / Pi 3 robot SD image, written the same way. See README, "Raspberry Pi robot image". |
+| `mw-robot-pi-aarch64.img.zst` | Raspberry Pi Zero 2 W / Pi 3 robot SD image, written the same way. See README, "Raspberry Pi image". |
