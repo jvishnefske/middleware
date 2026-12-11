@@ -1,6 +1,6 @@
 //! The multicall binary as a process: `--help` for the root and for every
-//! subcommand, argv[0] dispatch through copies and symlinks, the planned
-//! stubs, and a real `mw zenohd` router accepting a TCP connection.
+//! subcommand, argv[0] dispatch through copies and symlinks,
+//! and a real `mw zenohd` router accepting a TCP connection.
 
 use std::io::{BufRead as _, BufReader};
 use std::net::{TcpListener, TcpStream};
@@ -47,19 +47,18 @@ const SUBCOMMANDS: &[&str] = &[
     "mount",
     "umount",
     "fleet",
+    "daemon",
     "discover",
     "flash",
     "provision",
 ];
-
-const PLANNED: &[&str] = &["daemon"];
 
 #[test]
 fn root_help_exits_zero_and_names_every_command() {
     let out = mw(&["--help"]);
     assert!(out.status.success(), "{out:?}");
     let text = stdout(&out);
-    for name in SUBCOMMANDS.iter().chain(PLANNED) {
+    for name in SUBCOMMANDS {
         assert!(text.contains(name), "root help misses '{name}'");
     }
     // `mw help` and `-h` are the same answer.
@@ -94,18 +93,6 @@ fn every_subcommand_answers_help() {
             stderr(&out)
         );
         assert!(!stdout(&out).is_empty(), "mw {name} --help prints nothing");
-    }
-}
-
-#[test]
-fn planned_commands_are_stubs_that_point_at_the_plan() {
-    for name in PLANNED {
-        let help = mw(&[name, "--help"]);
-        assert!(help.status.success(), "mw {name} --help: {help:?}");
-        assert!(stdout(&help).contains("docs/home-infra.md"));
-        let run = mw(&[name]);
-        assert_eq!(run.status.code(), Some(2), "mw {name}: {run:?}");
-        assert!(stderr(&run).contains("docs/home-infra.md"));
     }
 }
 

@@ -253,26 +253,61 @@ Not built: updating the `mw` executable in place (fetch it with
 `--pkcs11` signing of a firmware commit. Not exercised on real hardware
 or against a real board over the mesh.
 
-### Phase 4 — `mw daemon`: the home server
+### Phase 4 — `mw daemon`: the home server (built)
 
 `mw daemon install|uninstall|status|run` — one process, one systemd unit
-(`--user` by default, `--system` for a dedicated box) that is both:
+(`mw-daemon.service`: a **user** unit by default, `--system` for a
+dedicated box) that is both:
 
-- the **bridge**: USB/serial and ESP-NOW devices ↔ Zenoh/LAN (what
-  `mw gateway`, `mw wsgw` and the ESP-NOW bridge do today), and
-- the **software signer**: a PKCS#11- (SoftHSM/TPM) or file-key-backed
-  issuing CA via the `mw-pki` code path, signing CSRs and firmware/payload
-  commits, per the three-layer rule (offline root; the daemon holds only
-  the issuing CA).
+- the **bridge**: `--bridge '<applet> [args]'`, repeatable, keeps this
+  executable's own `gateway` (USB/serial ↔ Zenoh), `wsgw`, `zenohd` or
+  `node` running, each restarted with a growing pause (1 s to 30 s) when
+  it ends; and
+- the **software signer**: with `--owner <email>` it serves the enrolment
+  API `scripts/demo/admin.py` implements (`POST /api/enroll`,
+  `GET /healthz`) for that **one** user — no groups — and signs each CSR
+  with an **issuing CA** whose key is on a PKCS#11 token (SoftHSM, a TPM,
+  an HSM), through the `mw pki client` code path. The root stays offline
+  (docs/pki-three-layer.md); `--root` adds its certificate to the chain a
+  node is given.
 
-Layout: `tools/mw/src/daemon/` — `unit` (write/enable the systemd unit),
-`bridge` (reuse `mw_gateway`/`mw_wsgw` service entries as tasks in one
-runtime), `signer` (mw-pki + mw-key as libraries), `enroll` (the same
-HTTP API `scripts/demo/admin.py` implements: `POST /api/enroll`,
-`GET /healthz`, introspection, replay cache, rate limit), `config`.
-Tests: the enrolment API is pinned by porting `admin.py`'s behaviour table
-(401/403/400/409/503 cases) to Rust integration tests against a stub
-issuer; bridge tasks reuse each crate's existing tests.
+```
+mw daemon install --bridge 'gateway --help' \
+    --owner you@example.org --issuer https://id.example.org/realms/home \
+    --ca /etc/mw/issuing.crt --root /etc/mw/root.crt --key mw-issuing-ca
+```
+
+`install` writes the unit with exactly that command line, then
+`systemctl --user daemon-reload` and `enable --now`; `--dry-run` prints
+the unit and the commands. Secrets are never on the command line: the unit
+reads `~/.config/mw/daemon.env` (mode 0600) for `MW_DAEMON_CLIENT`
+(`<id>:<secret>` of the client that may introspect tokens), `MW_PKI_PIN`,
+`PKCS11_MODULE` and `PKCS11_TOKEN`.
+
+The API's rules, pinned by the port of `admin.py`'s table to Rust tests:
+401 without an active token of the configured issuer, 403 for anyone but
+the owner, 400 for a CN that is not `kd240-<16 hex>` or a body that is not
+`{cn, csr}`, 409 for a `request_id` reused for another request (a true
+repeat gets the first answer, not a second signature), 502 when the
+issuer does not answer, 500 when signing fails, and 429 above 30 requests
+a minute. It logs the email and the CN, never a token.
+
+Choices and limits, plainly:
+
+- The API listens on **loopback only** and is plain HTTP. For nodes
+  elsewhere on the LAN put a TLS terminator in front; `mw fleet provision`
+  refuses a plain-http server that is not this machine.
+- Bridges are **children** of the daemon, not tasks in one runtime as
+  first planned: a bridge that dies cannot take the signer with it.
+  systemd stops them with the daemon (one control group).
+- The CA key is **PKCS#11 only**; the software option is SoftHSM, not a
+  key file.
+- Signing **firmware and payload commits** through the daemon is not
+  built: that key is used directly (`mw ctl ... --key|--pkcs11`).
+- The static release executable cannot load a PKCS#11 module (no dynamic
+  loader); `MW_SELF` names a dynamically linked `mw` to run `pki` with.
+- Tested with a stub issuer and a stand-in `pki`; not yet run against a
+  real token, a real Keycloak, or under a real systemd.
 
 ### Phase 5 — passwordless OAuth for a single owner
 

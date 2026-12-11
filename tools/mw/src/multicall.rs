@@ -5,9 +5,8 @@
 //! systemd units and scripts keep working — and otherwise by the first
 //! argument. Each applet is the library entry (`cli_main`) of the crate
 //! that used to ship the binary; flags, behaviour and exit codes are each
-//! applet's own. The root itself answers `--help`, `--version`, an unknown
-//! command (exit 2), and the planned-but-unbuilt commands (exit 2 with a
-//! pointer to docs/home-infra.md).
+//! applet's own. The root itself answers `--help`, `--version` and an unknown
+//! command (exit 2).
 
 use std::process::ExitCode;
 
@@ -39,6 +38,8 @@ const APPLETS: &[(&str, &[&str], Applet)] = &[
     ("flash", &[], crate::fleet::flash_cli_main),
     ("provision", &[], crate::fleet::provision_cli_main),
     ("zenohd", &["zenohd"], crate::zenohd::cli_main),
+    // The home server: the bridges and the signer under one unit.
+    ("daemon", &[], crate::daemon::cli_main),
     // The appliance set: PID 1, a shell, and the mount pair (mw-init holds
     // the raw syscalls; the shell is pure std). The coreutils applets are
     // a table of their own (crate::applets).
@@ -47,13 +48,6 @@ const APPLETS: &[(&str, &[&str], Applet)] = &[
     ("mount", &["mount"], mw_init::mount_cli_main),
     ("umount", &["umount"], mw_init::umount_cli_main),
 ];
-
-/// Commands the CLI owes but does not have yet (docs/home-infra.md): each
-/// exits 2 with the pointer, and answers `--help` with the same.
-const PLANNED: &[(&str, &str)] = &[(
-    "daemon",
-    "the home server: USB/LAN bridge and software signer in one systemd unit (phase 4)",
-)];
 
 /// Usage text.
 pub const HELP: &str = "\
@@ -108,8 +102,9 @@ COREUTILS (embedded uutils; `mw <applet>` or an argv[0] symlink):
     realpath rm rmdir seq sleep sort stat sync tail tee touch tr true
     uname uniq wc whoami yes
 
-PLANNED (not yet implemented; the design is in docs/home-infra.md):
-    daemon      the home server: bridge and software signer, one systemd unit
+HOME SERVER (`mw daemon --help`; see docs/home-infra.md):
+    daemon      device bridge and software signer in one systemd unit:
+                install, uninstall, status, run
 
 OPTIONS:
     -h, --help     print this help
@@ -130,7 +125,7 @@ fn by_command(name: &str) -> Option<Applet> {
 }
 
 /// Whether `name` is a subcommand that runs something: a service, tool
-/// or appliance applet, or an embedded coreutil (not a planned stub).
+/// or appliance applet, or an embedded coreutil.
 pub fn is_command(name: &str) -> bool {
     by_command(name).is_some() || crate::applets::CORE_APPLETS.iter().any(|(n, _)| *n == name)
 }
@@ -153,20 +148,6 @@ fn coreutil_by_argv0(argv0: &str) -> Option<&'static str> {
         .iter()
         .map(|(n, _)| *n)
         .find(|n| *n == base)
-}
-
-/// A planned command: `--help` says what it will be, anything else exits 2
-/// pointing at the plan. Honest by construction: it can do nothing else.
-fn planned(name: &str, about: &str, args: &[String]) -> ExitCode {
-    if matches!(args.first().map(String::as_str), Some("-h" | "--help")) {
-        println!(
-            "mw {name} - planned: {about}\n\nNot implemented yet; \
-             the design and phase plan are in docs/home-infra.md."
-        );
-        return ExitCode::SUCCESS;
-    }
-    eprintln!("mw {name}: not yet implemented, see docs/home-infra.md");
-    ExitCode::from(2)
 }
 
 /// The whole binary: argv[0] (as invoked) and the arguments after it.
@@ -199,9 +180,6 @@ pub fn run(argv0: Option<&str>, args: Vec<String>) -> ExitCode {
             if crate::applets::CORE_APPLETS.iter().any(|(n, _)| *n == sub) {
                 return crate::applets::run(sub, rest).expect("the name is in the table");
             }
-            if let Some((name, about)) = PLANNED.iter().find(|(n, _)| *n == sub) {
-                return planned(name, about, &rest);
-            }
             eprintln!("mw: unknown command '{sub}'\n\n{HELP}");
             ExitCode::from(2)
         }
@@ -215,7 +193,6 @@ mod tests {
     #[test]
     fn every_applet_and_alias_is_unique() {
         let mut names: Vec<&str> = APPLETS.iter().map(|(n, _, _)| *n).collect();
-        names.extend(PLANNED.iter().map(|(n, _)| *n));
         names.extend(crate::applets::CORE_APPLETS.iter().map(|(n, _)| *n));
         // Aliases may repeat a subcommand's own name (init, sh, mount,
         // umount, zenohd dispatch to themselves); they must not collide
@@ -253,9 +230,6 @@ mod tests {
     fn help_lists_every_command() {
         for (name, _, _) in APPLETS {
             assert!(HELP.contains(name), "HELP misses {name}");
-        }
-        for (name, _) in PLANNED {
-            assert!(HELP.contains(name), "HELP misses planned {name}");
         }
         for (name, _) in crate::applets::CORE_APPLETS {
             assert!(HELP.contains(name), "HELP misses coreutils {name}");
