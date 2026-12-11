@@ -14,6 +14,8 @@ use core::convert::Infallible;
 use std::format;
 use std::path::PathBuf;
 use std::string::String;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use middleware::clock::Clock;
@@ -106,6 +108,20 @@ const ZERO_CELSIUS_MK: i64 = 273_150;
 pub fn millikelvin(sysfs_text: &str) -> Option<u32> {
     let millicelsius: i64 = sysfs_text.trim().parse().ok()?;
     u32::try_from(millicelsius.checked_add(ZERO_CELSIUS_MK)?).ok()
+}
+
+/// One reading of the sensor file at `path`, in millikelvin, on the
+/// blocking pool; 0 K when the file cannot be read or is not a temperature.
+async fn sample(path: PathBuf) -> u32 {
+    tokio::task::spawn_blocking(move || {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| millikelvin(&text))
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(0)
 }
 
 /// How the process reaches its Zenoh peers.
@@ -202,18 +218,25 @@ where
     let session = ZenohTransport::open(config)
         .await
         .map_err(|e| format!("zenoh: {e}"))?;
-    let sensor = || {
-        std::fs::read_to_string(&settings.sensor)
-            .ok()
-            .and_then(|text| millikelvin(&text))
-            .unwrap_or(0)
-    };
+    // The loop's sensor is a plain function, so the file is read off the
+    // async threads, once per period, and the loop takes the latest value.
+    let latest = Arc::new(AtomicU32::new(sample(settings.sensor.clone()).await));
+    let sampler = tokio::spawn({
+        let (latest, path) = (Arc::clone(&latest), settings.sensor.clone());
+        let period = Duration::from_millis(settings.period_ms);
+        async move {
+            loop {
+                tokio::time::sleep(period).await;
+                latest.store(sample(path.clone()).await, Ordering::Relaxed);
+            }
+        }
+    });
     let running = zenoh(
         session,
         &settings.instance,
         codec,
         store,
-        sensor,
+        || latest.load(Ordering::Relaxed),
         settings.period_ms,
     );
     let stopped = match settings.run_ms {
@@ -222,6 +245,7 @@ where
             .ok(),
         None => Some(running.await),
     };
+    sampler.abort();
     match stopped {
         None => Ok(()),
         Some(Err(e)) => Err(format!("thermostat: {e:?}")),
