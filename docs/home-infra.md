@@ -166,8 +166,10 @@ PID 1 must, and turns SIGTERM/SIGINT into an orderly reboot, SIGUSR1 into
 halt and SIGUSR2 into power-off. `mw sh` is the matching console: pipes,
 redirects, variables, `cd`/`exec`/`exit`/`export`, `-c` and script files —
 no job control, globs or command substitution. The everyday tools are the
-uutils coreutils compiled in as applets (`mw ls`, or symlink farm:
-`for t in ls cat …; do ln -s mw $t; done`). `mount`/`umount` round it out.
+uutils coreutils compiled in as applets: the shell runs a name `PATH` does
+not have straight from the executable (`ls | wc -l`, `mount`, `mw node`),
+so an image needs no symlink farm; `mw ls` and argv[0] symlinks
+(`ln -s mw ls`) work too. `mount`/`umount` round it out.
 None of this runs unless invoked: on a normal host `mw node` under systemd
 behaves exactly as before.
 

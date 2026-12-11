@@ -20,7 +20,10 @@
 //! * `VAR=v cmd` sets the child's environment only; a bare `VAR=v` sets
 //!   a shell variable; `export`/`unset` manage what children inherit.
 //! * Builtins `cd`, `exit`, `exec`, `export`, `unset`, `:`; everything
-//!   else is spawned from `PATH` (not found: status 127).
+//!   else is spawned from `PATH`. A name `PATH` does not have that this
+//!   executable carries (a coreutils applet, an `mw` command, `mw`
+//!   itself) runs from the executable, so an image holding only `mw`
+//!   needs no symlink farm. Anything else: status 127.
 //!
 //! No job control, globs, subshells, `` ` ``/`$(...)`, control flow or
 //! `&` — those are parse errors (status 2), not surprises. The small
@@ -77,6 +80,9 @@ BUILTINS:
     export VAR[=v]  mark VAR for children's environments
     unset VAR...    remove VAR (also hides an environment variable)
     :               do nothing, successfully
+
+Commands come from PATH; a name PATH lacks that mw itself carries (ls,
+cat, mount, node, mw, ...) runs from this executable, no symlink needed.
 
 No job control, globs, subshells, `...`/$(...), control flow or '&'.
 Unknown command: status 127; failed redirect: 1; parse error: 2.
@@ -789,6 +795,45 @@ fn status_code(s: ExitStatus) -> i32 {
     s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0))
 }
 
+/// How a command name is served by this executable itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Own {
+    /// `mw`: the dispatcher; the arguments already start with a command.
+    Dispatcher,
+    /// A command or coreutils applet: run as `mw <name> ...`.
+    Applet,
+}
+
+/// Whether `name` is a command this executable serves and no directory
+/// of `path` (a `PATH` value) holds a file of that name. A name with a
+/// slash is a path and is never looked up. This is what lets an image
+/// hold nothing but `mw` and still say `ls | wc -l` without a symlink
+/// farm; where `PATH` has the name, `PATH` wins as in any shell.
+pub fn own_applet(name: &str, path: &str) -> Option<Own> {
+    if name.contains('/') {
+        return None;
+    }
+    let own = if name == "mw" {
+        Own::Dispatcher
+    } else if crate::multicall::is_command(name) {
+        Own::Applet
+    } else {
+        return None;
+    };
+    let on_path = path
+        .split(':')
+        .filter(|d| !d.is_empty())
+        .any(|d| std::path::Path::new(d).join(name).is_file());
+    (!on_path).then_some(own)
+}
+
+/// This executable, for [`own_applet`]. `/proc/self/exe` when the kernel
+/// cannot name it (it always can on Linux once /proc is mounted, which
+/// `mw init` does before any service runs).
+fn self_exe() -> std::path::PathBuf {
+    std::env::current_exe().unwrap_or_else(|_| "/proc/self/exe".into())
+}
+
 /// The running shell: a [`Scope`] plus the ability to spawn.
 pub struct Shell {
     /// Variables, parameters, `$?`.
@@ -999,7 +1044,17 @@ impl Shell {
         stdin0: In,
         stdout0: Out,
     ) -> Result<Command, String> {
-        let mut c = Command::new(&argv[0]);
+        // PATH wins; a name PATH does not have that this executable
+        // carries (`ls`, `node`, `mw` itself) is run from the executable.
+        let mut c = match own_applet(&argv[0], &self.scope.get("PATH")) {
+            Some(Own::Dispatcher) => Command::new(self_exe()),
+            Some(Own::Applet) => {
+                let mut c = Command::new(self_exe());
+                c.arg(&argv[0]);
+                c
+            }
+            None => Command::new(&argv[0]),
+        };
         c.args(&argv[1..]);
         for (k, v) in &self.scope.vars {
             match v {
@@ -1200,6 +1255,30 @@ pub fn cli_main(args: Vec<String>) -> ExitCode {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn own_applet_serves_what_path_lacks() {
+        // Nothing on this PATH: every name the executable carries is its own.
+        assert_eq!(own_applet("ls", "/surely/not/a/dir"), Some(Own::Applet));
+        assert_eq!(own_applet("node", ""), Some(Own::Applet));
+        assert_eq!(own_applet("mount", "::"), Some(Own::Applet));
+        assert_eq!(own_applet("mw", ""), Some(Own::Dispatcher));
+        // Not a command of ours, a planned stub, or a path: never.
+        assert_eq!(own_applet("surely-not-a-command", ""), None);
+        assert_eq!(own_applet("frobnicate-planned", ""), None);
+        assert_eq!(own_applet("./ls", ""), None);
+        assert_eq!(own_applet("/bin/ls", ""), None);
+    }
+
+    #[test]
+    fn own_applet_yields_to_path() {
+        let dir = tmp("own-applet");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ls"), "").unwrap();
+        let path = format!("/surely/not:{}", dir.display());
+        assert_eq!(own_applet("ls", &path), None, "PATH has it: PATH wins");
+        assert_eq!(own_applet("cat", &path), Some(Own::Applet));
+    }
 
     // ----- helpers -------------------------------------------------
 

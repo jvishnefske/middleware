@@ -272,3 +272,39 @@ fn stdin_mode_reads_lines_without_a_prompt() {
     assert!(!stderr(&o).is_empty(), "the bad line is reported");
     assert_eq!(o.status.code(), Some(5));
 }
+
+/// Runs `mw sh -c <src>` with a PATH that holds nothing.
+fn sh_c_no_path(src: &str) -> Output {
+    Command::new(MW)
+        .args(["sh", "-c", src])
+        .env("PATH", "/surely/not/a/dir")
+        .output()
+        .expect("mw runs")
+}
+
+#[test]
+fn applets_run_without_path_or_symlinks() {
+    // The appliance case: nothing on PATH, the executable serves its own.
+    let o = sh_c_no_path("seq 1 3 | wc -l");
+    assert_eq!(stdout(&o).trim(), "3", "{}", stderr(&o));
+    let o = sh_c_no_path("echo one two > /dev/null && basename /a/b/c");
+    assert_eq!(stdout(&o), "c\n", "{}", stderr(&o));
+    assert_eq!(sh_c_no_path("false").status.code(), Some(1));
+}
+
+#[test]
+fn mw_itself_and_its_commands_run_without_path() {
+    let o = sh_c_no_path("mw --version");
+    assert!(stdout(&o).starts_with("mw "), "{}", stderr(&o));
+    let o = sh_c_no_path("mount --help");
+    assert!(stdout(&o).contains("mw mount"), "{}", stderr(&o));
+    let o = sh_c_no_path("exec true");
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+}
+
+#[test]
+fn unknown_names_are_still_127_without_path() {
+    let o = sh_c_no_path("surely-not-a-command-mw");
+    assert_eq!(o.status.code(), Some(127));
+    assert!(stderr(&o).contains("command not found"), "{}", stderr(&o));
+}

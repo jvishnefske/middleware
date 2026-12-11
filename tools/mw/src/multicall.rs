@@ -126,6 +126,12 @@ fn by_command(name: &str) -> Option<Applet> {
         .map(|&(_, _, f)| f)
 }
 
+/// Whether `name` is a subcommand that runs something: a service, tool
+/// or appliance applet, or an embedded coreutil (not a planned stub).
+pub fn is_command(name: &str) -> bool {
+    by_command(name).is_some() || crate::applets::CORE_APPLETS.iter().any(|(n, _)| *n == name)
+}
+
 /// The applet an argv[0] basename names: an old binary's name, or a
 /// coreutils name (`ln -s mw ls`). `mw` itself (and any unknown name,
 /// e.g. a renamed download) falls through to subcommand dispatch.

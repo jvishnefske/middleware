@@ -2,7 +2,9 @@
 #
 # An initramfs holding nothing but the multicall binary (as /init — the
 # kernel execs it with argv[0] "/init", whose basename selects the init
-# applet), /etc/mw-init.conf and a couple of argv[0] symlinks. The one
+# applet) and /etc/mw-init.conf: no other file, no symlink farm, so `sh`,
+# `uname` and `kill` below are served by the executable itself (the
+# shell's own-applet fallback, tools/mw/src/sh.rs). The one
 # configured service writes a marker to /dev/console — which exists only
 # because `mw init` mounted devtmpfs — and then asks PID 1 to power off
 # (SIGUSR2 through the embedded `kill` applet). The check passes when the
@@ -20,12 +22,9 @@ let
     respawn=never
   '';
   initrd = pkgs.runCommand "mw-initrd" { nativeBuildInputs = [ pkgs.cpio pkgs.gzip ]; } ''
-    mkdir -p root/etc root/bin
+    mkdir -p root/etc
     cp ${mw}/bin/mw root/mw
     ln -s /mw root/init
-    ln -s /mw root/bin/sh
-    ln -s /mw root/bin/kill
-    ln -s /mw root/bin/uname
     cp ${conf} root/etc/mw-init.conf
     (cd root && find . -print0 | cpio --null -o -H newc --owner 0:0) | gzip -1 > $out
   '';
