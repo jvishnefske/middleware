@@ -17,13 +17,15 @@
 //! Functional core, imperative shell:
 //!
 //! * [`multicall`] — the applet table, argv[0] and subcommand dispatch,
-//!   the root help and the planned-command stubs.
+//!   the root help.
 //! * [`cluster`] — the cluster ops shell (parse, plan, print or execute).
 //! * [`zenohd`] — `mw zenohd`: a router-mode Zenoh session in-process.
 //! * [`sh`] — `mw sh`: the appliance's minimal shell (pure std, no unsafe).
 //! * [`applets`] — the embedded uutils coreutils (`mw ls`, `mw cat`, …).
 //! * [`fleet`] — `mw fleet`: discover the boards on USB, flash a first
 //!   firmware through a ROM bootloader or a debug probe, claim or enrol.
+//! * [`daemon`] — `mw daemon`: the home server, device bridge and software
+//!   signer under one systemd unit.
 //! * [`cli`] — pure argument parsing of the cluster ops into a
 //!   [`cli::Cli`], and their help text.
 //! * [`env`](mod@env) — the `MW_*` environment as a value ([`env::Env`]), read
@@ -44,6 +46,7 @@
 pub mod applets;
 pub mod cli;
 pub mod cluster;
+pub mod daemon;
 pub mod env;
 pub mod exec;
 pub mod fleet;
