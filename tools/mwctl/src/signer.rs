@@ -276,7 +276,9 @@ pub fn refusal_note(trust: &TrustInfo, signer: Option<(&KeySpec, &PublicKey)>) -
 pub fn signed_request(cmd: &crate::cli::Cmd, remote: bool) -> Option<Option<&KeySpec>> {
     use crate::cli::Cmd;
     match cmd {
-        Cmd::Upload { key, .. } | Cmd::FwUpdate { key, .. } => Some(key.as_ref()),
+        Cmd::Upload { key, .. } | Cmd::FwUpdate { key, .. } | Cmd::NativeInstall { key, .. } => {
+            Some(key.as_ref())
+        }
         Cmd::TrustClaim { key } => Some(Some(key)),
         Cmd::Bind { key, .. } if key.is_some() || remote => Some(key.as_ref()),
         Cmd::Start { key, .. }
@@ -287,6 +289,8 @@ pub fn signed_request(cmd: &crate::cli::Cmd, remote: bool) -> Option<Option<&Key
         | Cmd::OsReboot { key }
         | Cmd::OsConfirm { key }
         | Cmd::OsAbort { key }
+        | Cmd::NativeStart { key }
+        | Cmd::NativeStop { key }
             if remote =>
         {
             Some(key.as_ref())

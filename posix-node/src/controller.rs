@@ -56,6 +56,13 @@
 //!   stages for these requests ([`Via::staging`]). A commit already needs
 //!   the pinned key's signature on a claimed node, on every link.
 //!
+//! * Native payloads ([`crate::native`], when the node takes them):
+//!   `sys/native/*` goes to the host, which gates it on the pinned key on
+//!   every link; a request on a key that is not `sys/...` and that no WASM
+//!   payload serves is forwarded to the running native payload; what it
+//!   publishes and logs leaves through the same outbox; publications from
+//!   the links reach it too.
+//!
 //! There is no heap check before a start (`esp_base::start`): the node
 //! runs on an operating system with virtual memory, and the payload's
 //! linear memory is capped by [`Limits::max_memory_bytes`].
@@ -169,6 +176,7 @@ pub struct Controller<F, C: Clock + 'static> {
     os: Option<crate::os::OsUpdates>,
     certs: Option<crate::cert::CertStore>,
     provision: Option<crate::provision::Provision>,
+    native: Option<crate::native::NativeHost>,
 }
 
 impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
@@ -200,6 +208,7 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
             os: None,
             certs: None,
             provision: None,
+            native: None,
         };
         (ctl, boot)
     }
@@ -227,6 +236,10 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
         }
         if self.svc.state().startable() {
             let _ = self.start();
+        }
+        let trust = self.svc.trust_state();
+        if let Some(n) = self.native.as_mut() {
+            n.boot(trust.as_ref());
         }
         self.settle();
     }
@@ -273,6 +286,18 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
     /// `sys/node/status` are `NotFound`.
     pub fn set_provision(&mut self, provision: crate::provision::Provision) {
         self.provision = Some(provision);
+    }
+
+    /// The native payload host (`sys/native/*`, [`crate::native`]). Set it
+    /// before [`Controller::boot`], which starts an installed native
+    /// payload. Without one, `sys/native/*` is `NotFound`.
+    pub fn set_native(&mut self, native: crate::native::NativeHost) {
+        self.native = Some(native);
+    }
+
+    /// The native payload host, if the node has one.
+    pub fn native(&self) -> Option<&crate::native::NativeHost> {
+        self.native.as_ref()
     }
 
     /// Whether a key is pinned. Only the node itself can see this: the
@@ -377,6 +402,19 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
                     .ok_or(HandlerError::BufferTooSmall)
             });
         }
+        if key.as_str().starts_with(middleware::native::PREFIX) {
+            let trust = self.svc.trust_state();
+            let r = match self.native.as_mut() {
+                Some(n) => n.handle(key, body, trust.as_ref(), network, &mut out),
+                None => Err(HandlerError::NotFound),
+            };
+            self.settle();
+            return r.and_then(|n| {
+                out.get(..n)
+                    .map(<[u8]>::to_vec)
+                    .ok_or(HandlerError::BufferTooSmall)
+            });
+        }
         if key == keys::CONTROL_MODULES {
             let n = crate::driver::serve_page(self.driver.points(), body, &mut out)?;
             out.truncate(n);
@@ -396,6 +434,17 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
             Some(p) if running => route_request(key, PayloadStatus::Running, p.serves()),
             _ => self.svc.route_idle(key),
         };
+        // A key that is not the node's own and that no WASM payload serves
+        // is the native payload's to answer, while one runs.
+        let wasm_serves = matches!(route, Route::Payload | Route::Refuse(_));
+        if !key.as_str().starts_with("sys/")
+            && !wasm_serves
+            && let Some(n) = self.native.as_mut().filter(|n| n.running())
+        {
+            let answer = n.request(key, body);
+            self.settle();
+            return answer;
+        }
         let result = match route {
             Route::Payload if running => self.ask_payload(key, body, meta, &mut out),
             Route::Refuse(e) => Err(e),
@@ -538,6 +587,13 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
         if let Err(trap) = delivered {
             self.trapped(&trap);
         }
+        // The native payload filters for itself: it has no subscription
+        // table on the node. Never the node's own keys.
+        if !key.as_str().starts_with("sys/")
+            && let Some(n) = self.native.as_mut()
+        {
+            n.deliver(key, body);
+        }
         self.settle();
     }
 
@@ -545,6 +601,10 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
     /// looks for an accepted key; first, what the driver read.
     pub fn poll(&mut self) {
         self.poll_provision();
+        let trust = self.svc.trust_state();
+        if let Some(n) = self.native.as_mut() {
+            n.poll(trust.as_ref());
+        }
         let readings = self.driver.poll(self.clock.now_us());
         self.deliver_driver(readings);
         let result = match self.payload.as_mut() {
@@ -669,6 +729,13 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
                 now_us.saturating_add(u64::try_from(wait.as_micros()).unwrap_or(u64::MAX))
             });
         let driver = self.driver.next_wake_us(now_us);
+        // A native payload's publications and its exit are looked for.
+        let native = self
+            .native
+            .as_ref()
+            .and_then(crate::native::NativeHost::wake_in)
+            .map(|d| now_us.saturating_add(u64::try_from(d.as_micros()).unwrap_or(u64::MAX)));
+        let provision = [provision, native].into_iter().flatten().min();
         // Without a payload nobody reads the driver: it catches up (it
         // integrates from the clock) when one starts.
         let Some(p) = self.payload.as_mut() else {
@@ -692,7 +759,14 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
             .payload
             .as_mut()
             .map_or(0, |p| p.device().outbox().dropped());
-        self.outbox.dropped().saturating_add(device)
+        let native = self
+            .native
+            .as_ref()
+            .map_or(0, crate::native::NativeHost::dropped);
+        self.outbox
+            .dropped()
+            .saturating_add(device)
+            .saturating_add(native)
     }
 
     /// Stops a running payload and makes the flash durable.
@@ -700,6 +774,9 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
         if self.payload.is_some() {
             self.end_run();
             self.outbox.log("payload stopped (node shutting down)");
+        }
+        if let Some(n) = self.native.as_mut() {
+            n.shutdown();
         }
         self.settle();
         self.svc.sync()
@@ -786,6 +863,14 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
             let now = self.clock.now_us();
             for o in p.device().outbox().drain() {
                 Self::forward(self.driver.as_mut(), &mut self.outbox, now, o);
+            }
+        }
+        if let Some(n) = self.native.as_mut() {
+            for line in n.take_logs() {
+                self.outbox.log(&line);
+            }
+            for o in n.take_outs() {
+                self.outbox.push_out(o);
             }
         }
         let status = self.svc.status();

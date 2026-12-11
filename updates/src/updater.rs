@@ -129,6 +129,9 @@ pub fn decide(
             }
             Version(os.floor.max(os.running_version))
         }
+        CertKind::Native => {
+            return skip("a native payload is installed with `mwctl native install`");
+        }
     };
     if version <= floor {
         Decision::UpToDate(floor)

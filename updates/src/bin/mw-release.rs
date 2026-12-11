@@ -112,7 +112,7 @@ fn sign_to_file(a: &Args, channel: &str, target: &str) -> Result<(), String> {
         .kind
         .as_deref()
         .and_then(CertKind::from_name)
-        .ok_or("--kind fw|payload|os")?;
+        .ok_or("--kind fw|payload|os|native")?;
     let out = a.out.clone().ok_or("--out <cert file> is required")?;
     let path = a.file.clone().ok_or("the image file is required")?;
     let file = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
@@ -154,7 +154,7 @@ async fn run(args: &[String]) -> Result<(), String> {
                 let c = r.cert();
                 let v = match c.kind {
                     CertKind::Firmware => format_version(c.version),
-                    CertKind::Payload | CertKind::Os => c.version.0.to_string(),
+                    CertKind::Payload | CertKind::Os | CertKind::Native => c.version.0.to_string(),
                 };
                 println!(
                     "{} {v} {} bytes sha256 {}",
@@ -170,7 +170,7 @@ async fn run(args: &[String]) -> Result<(), String> {
                 .kind
                 .as_deref()
                 .and_then(CertKind::from_name)
-                .ok_or("--kind fw|payload|os")?;
+                .ok_or("--kind fw|payload|os|native")?;
             let path = a.file.clone().ok_or("the image file is required")?;
             let file = tokio::fs::read(&path)
                 .await

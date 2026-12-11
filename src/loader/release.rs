@@ -10,7 +10,7 @@
 //!
 //! | field     | encoding                     | meaning |
 //! |-----------|------------------------------|---------|
-//! | `kind`    | u8 ([`CertKind`])            | payload (1), firmware (2) or the Linux root (3, `os`) |
+//! | `kind`    | u8 ([`CertKind`])            | payload (1), firmware (2), the Linux root (3, `os`) or a native executable (4, `native`) |
 //! | `target`  | `[len u8][1..=32 bytes UTF-8]` | the `chip` a device reports in `sys/info` (`rp2350`, `linux-aarch64`); a payload may say [`ANY_TARGET`] |
 //! | `channel` | `[len u8][1..=32 bytes UTF-8]` | the updates channel (`stable`, `test`); devices do not check it |
 //! | `version` | u32 LE                       | strictly above the device's floor |
@@ -59,6 +59,10 @@ pub enum CertKind {
     /// A Linux root (a squashfs store), installed through `sys/os/*` into
     /// the inactive A/B slot of the card (design.md, "Linux A/B root").
     Os = 3,
+    /// A native executable for a Linux node, installed through
+    /// `sys/native/*` and run as a supervised child process (design.md,
+    /// "Native payloads (Linux)"). Never accepted unsigned.
+    Native = 4,
 }
 
 impl CertKind {
@@ -68,6 +72,7 @@ impl CertKind {
             1 => Some(CertKind::Payload),
             2 => Some(CertKind::Firmware),
             3 => Some(CertKind::Os),
+            4 => Some(CertKind::Native),
             _ => None,
         }
     }
@@ -78,6 +83,7 @@ impl CertKind {
             CertKind::Payload => "payload",
             CertKind::Firmware => "fw",
             CertKind::Os => "os",
+            CertKind::Native => "native",
         }
     }
 
@@ -87,6 +93,7 @@ impl CertKind {
             "payload" => Some(CertKind::Payload),
             "fw" | "firmware" => Some(CertKind::Firmware),
             "os" => Some(CertKind::Os),
+            "native" => Some(CertKind::Native),
             _ => None,
         }
     }
@@ -421,7 +428,7 @@ mod tests {
     #[test]
     fn up1_os_kind_round_trips_and_is_named() {
         assert_eq!(CertKind::from_byte(3), Some(CertKind::Os));
-        assert_eq!(CertKind::from_byte(4), None);
+        assert_eq!(CertKind::from_byte(5), None);
         assert_eq!(CertKind::Os as u8, 3);
         assert_eq!(CertKind::Os.name(), "os");
         assert_eq!(CertKind::from_name("os"), Some(CertKind::Os));

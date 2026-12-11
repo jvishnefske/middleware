@@ -65,6 +65,13 @@ pub const ENV_OS_STATE: &str = "MW_POSIX_NODE_OS_STATE";
 pub const ENV_OS_CMDLINE: &str = "MW_POSIX_NODE_OS_CMDLINE";
 /// `MW_POSIX_NODE_OS_REBOOT`: the command that reboots, or `none`.
 pub const ENV_OS_REBOOT: &str = "MW_POSIX_NODE_OS_REBOOT";
+/// `1` to take native payloads (`crate::native`); unset or `0`: none.
+pub const ENV_NATIVE: &str = "MW_POSIX_NODE_NATIVE";
+/// The largest native executable taken, in bytes.
+pub const ENV_NATIVE_MAX_BYTES: &str = "MW_POSIX_NODE_NATIVE_MAX_BYTES";
+/// The variables of the node's environment handed to a native payload,
+/// comma separated.
+pub const ENV_NATIVE_ENV: &str = "MW_POSIX_NODE_NATIVE_ENV";
 /// The default of [`ENV_OS_CMDLINE`].
 pub const DEFAULT_OS_CMDLINE: &str = "/proc/cmdline";
 /// The default of [`ENV_OS_REBOOT`].
@@ -144,6 +151,30 @@ pub struct PosixNodeConfig {
     pub deprecated: Vec<String>,
     /// The Linux A/B root, when its slots are configured.
     pub os: Option<OsConfig>,
+    /// Native payloads (`MW_POSIX_NODE_NATIVE=1`); `None`: `sys/native/*`
+    /// is `NotFound`.
+    pub native: Option<NativeSettings>,
+}
+
+/// Native payloads (`crate::native`), when the node takes them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeSettings {
+    /// The largest executable taken.
+    pub capacity: u32,
+    /// The names of the node's variables the payload is handed.
+    pub pass: Vec<String>,
+}
+
+/// Whether `name` may be handed to a native payload: a shell-style name
+/// that is not one the node sets itself (`MW_NODE_ID`, `MW_PAYLOAD_*`).
+fn passable(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && name != "MW_NODE_ID"
+        && !name.starts_with("MW_PAYLOAD_")
 }
 
 /// The Linux A/B root's devices (`crate::os`).
@@ -167,6 +198,7 @@ impl Default for PosixNodeConfig {
             memory_bytes: DEFAULT_MEMORY_BYTES,
             local_serial: None,
             os: None,
+            native: None,
             fuel_per_call: DEFAULT_FUEL_PER_CALL,
             driver: crate::driver::DriverChoice::None,
             deprecated: Vec::new(),
@@ -260,6 +292,41 @@ impl PosixNodeConfig {
                 ));
             }
         };
+        let native = match set(ENV_NATIVE).as_deref().map(str::trim) {
+            None | Some("0") => None,
+            Some("1") => {
+                let capacity = match set(ENV_NATIVE_MAX_BYTES) {
+                    Some(v) => v
+                        .trim()
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|n| {
+                            (crate::native::MIN_CAPACITY..=crate::native::MAX_CAPACITY).contains(n)
+                        })
+                        .ok_or_else(|| {
+                            err(ENV_NATIVE_MAX_BYTES, &v, "not 65536..=1073741824 bytes")
+                        })?,
+                    None => crate::native::DEFAULT_CAPACITY,
+                };
+                let pass = match set(ENV_NATIVE_ENV) {
+                    Some(v) => {
+                        let names: Vec<String> =
+                            v.split(',').map(|n| n.trim().to_owned()).collect();
+                        if !names.iter().all(|n| passable(n)) {
+                            return Err(err(
+                                ENV_NATIVE_ENV,
+                                &v,
+                                "not variable names, a,b (MW_NODE_ID and MW_PAYLOAD_* are the node's)",
+                            ));
+                        }
+                        names
+                    }
+                    None => Vec::new(),
+                };
+                Some(NativeSettings { capacity, pass })
+            }
+            Some(other) => return Err(err(ENV_NATIVE, other, "not 0 or 1")),
+        };
         let inputs = set(ENV_KD240_INPUTS);
         let driver = match set(ENV_DRIVER).as_deref().map(str::trim) {
             None | Some("none") => {
@@ -301,6 +368,7 @@ impl PosixNodeConfig {
             driver,
             deprecated: used.into_inner(),
             os,
+            native,
         })
     }
 
@@ -523,6 +591,83 @@ mod tests {
             (&[(ENV_KD240_INPUTS, "x=c:1")][..], ENV_KD240_INPUTS),
         ] {
             assert_eq!(PosixNodeConfig::from_env(&env(pairs)).unwrap_err().var, var);
+        }
+    }
+
+    #[test]
+    fn np2_native_payloads_are_off_unless_asked_for() {
+        assert_eq!(PosixNodeConfig::from_env(&env(&[])).unwrap().native, None);
+        let off = PosixNodeConfig::from_env(&env(&[
+            (ENV_NATIVE, "0"),
+            (ENV_NATIVE_MAX_BYTES, "nonsense, but unused"),
+        ]))
+        .unwrap();
+        assert_eq!(off.native, None);
+        let on = PosixNodeConfig::from_env(&env(&[(ENV_NATIVE, " 1 ")])).unwrap();
+        assert_eq!(
+            on.native,
+            Some(NativeSettings {
+                capacity: crate::native::DEFAULT_CAPACITY,
+                pass: Vec::new(),
+            })
+        );
+        let set = PosixNodeConfig::from_env(&env(&[
+            (ENV_NATIVE, "1"),
+            (ENV_NATIVE_MAX_BYTES, "65536"),
+            (ENV_NATIVE_ENV, "OUTPUT_DIR, _x9"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            set.native,
+            Some(NativeSettings {
+                capacity: 65536,
+                pass: vec!["OUTPUT_DIR".to_owned(), "_x9".to_owned()],
+            })
+        );
+    }
+
+    #[test]
+    fn np2_malformed_native_settings_name_the_variable() {
+        for (vars, var) in [
+            (&[(ENV_NATIVE, "yes")][..], ENV_NATIVE),
+            (
+                &[(ENV_NATIVE, "1"), (ENV_NATIVE_MAX_BYTES, "65535")][..],
+                ENV_NATIVE_MAX_BYTES,
+            ),
+            (
+                &[(ENV_NATIVE, "1"), (ENV_NATIVE_MAX_BYTES, "1073741825")][..],
+                ENV_NATIVE_MAX_BYTES,
+            ),
+            (
+                &[(ENV_NATIVE, "1"), (ENV_NATIVE_MAX_BYTES, "64M")][..],
+                ENV_NATIVE_MAX_BYTES,
+            ),
+            (
+                &[(ENV_NATIVE, "1"), (ENV_NATIVE_ENV, "A,,B")][..],
+                ENV_NATIVE_ENV,
+            ),
+            (
+                &[(ENV_NATIVE, "1"), (ENV_NATIVE_ENV, "9A")][..],
+                ENV_NATIVE_ENV,
+            ),
+            (
+                &[(ENV_NATIVE, "1"), (ENV_NATIVE_ENV, "A=B")][..],
+                ENV_NATIVE_ENV,
+            ),
+            (
+                &[(ENV_NATIVE, "1"), (ENV_NATIVE_ENV, "MW_NODE_ID")][..],
+                ENV_NATIVE_ENV,
+            ),
+            (
+                &[(ENV_NATIVE, "1"), (ENV_NATIVE_ENV, "MW_PAYLOAD_DATA")][..],
+                ENV_NATIVE_ENV,
+            ),
+        ] {
+            assert_eq!(
+                PosixNodeConfig::from_env(&env(vars)).unwrap_err().var,
+                var,
+                "{vars:?}"
+            );
         }
     }
 

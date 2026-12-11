@@ -84,6 +84,7 @@ pub async fn node(state: &Path, node: SenderId) -> (PosixNode, Chan) {
         os: None,
         certs: None,
         provision: None,
+        native: None,
     };
     let gateway = GatewayParts {
         bridge: config.bridge_with_floor(floor),
