@@ -182,33 +182,61 @@ the static one. File-key signing works everywhere.
 
 ## 6. The phased plan (items the CLI still owes)
 
-### Phase 2 — `mw fleet`: the device lifecycle in Rust
+### Phase 2 — `mw fleet`: the device lifecycle in Rust (built)
 
-Port `tests/hil/{discover,flash,provision,push,remote,unprovision}.py` into
-the `mw` binary so the justfile recipes become thin or vanish.
+`tests/hil/{boards,discover,flash,provision,remote}.py` ported into the
+binary (`tools/mw/src/fleet/`), so a board goes from "nothing of ours on
+it" to "trusted" with the released executable alone:
 
-- Crate layout: a `fleet` module tree in `tools/mw` —
-  `fleet::boards` (the board table, USB sysfs + LAN discovery; replaces
-  `boards.py`), `fleet::discover`, `fleet::flash` (drives `espflash`,
-  `picotool`, `dfu-util`, `probe-rs` as subprocesses first; the `probe-rs`
-  **library** later for SWD without an external tool), `fleet::provision`
-  (install-or-enroll decision, the CSR → `/api/enroll` → install flow, chain
-  checks as in `provision.py`), `fleet::push`, `fleet::remote`
-  (`~/.config/mwctl/remote.env` resolution), `fleet::release`
-  (download an asset from a GitHub release, verify `SHA256SUMS`, the
-  `.sha256` sidecar **and** the attestation before anything touches a
-  device — never trust the network).
-- Subcommands: `mw fleet discover|flash|provision|push|erase`, plus
-  `mw fleet update --from-release <tag> <board>` for the
-  release-to-device path over USB or LAN.
-- Test strategy: the pure parts (board table, next-step logic, chain
-  checks, release verification) get unit tests mirroring
-  `tests/hil/test_*.py`; the subprocess drivers get `--dry-run` golden
-  tests (the same plan/exec split `tools/mw` already uses); the pytest HIL
-  suite keeps running against real hardware until each recipe is ported,
-  then the justfile recipe becomes `mw fleet …` one at a time.
+| Command | What it does |
+|---|---|
+| `mw fleet discover` (`mw discover`) | The boards on USB from sysfs — the same table and numbering as `just discover usb` — each asked `sys/info` through `mw ctl`, each with its next step |
+| `mw fleet flash [INDEX] [--chip C] [--images DIR] [--all] [--dry-run]` (`mw flash`) | A first firmware through a ROM bootloader or a debug probe. `--dry-run` prints the exact commands |
+| `mw fleet provision [INDEX] [--key KEYFILE] [--dry-run]` (`mw provision`) | A microcontroller is claimed (`trust claim`, USB only); a Linux board is enrolled (CSR → `POST $MW_ADMIN_URL/api/enroll` → `sys/cert/install`) |
 
-### Phase 3 — `mw daemon`: the home server
+How each device gets its first image (`fleet::flash`):
+
+| Device | Path | Tool it starts |
+|---|---|---|
+| ESP32 / S3 / C3 | the ROM's serial bootloader — the one a WebSerial flasher talks to | `espflash write-bin 0x0 esp-base-<chip>.bin` |
+| ESP8266 | the same ROM protocol | `esptool write-flash 0x0` |
+| RP2040 / RP2350 | BOOTSEL | `picotool load -x -f` (the Pico 2 gets the factory image) |
+| STM32G0B1 | the ROM's USB DFU | `dfu-util -a 0` (internal flash only) |
+| nRF52833, STM32G0B1 | SWD through a DAPLink, ST-Link, J-Link or Debug Probe | `probe-rs download`, after the ELF passes the no-fuse check (`fleet::elf`) |
+| MIMXRT1050-EVKB | not from the binary: its SWD path is a RAM flasher in the source tree | `just provision flash` in a checkout |
+
+Images are release assets by name in `--images DIR` (or `$MW_IMAGES`), or
+a source tree's build outputs under the same directory. The flashers are
+external programs on `PATH`; the binary plans and checks, they write. A
+native ROM/SWD writer inside `mw` is not built.
+
+What enrolment checks before a certificate reaches a board
+(`fleet::chain`, the policy of `provision.py` without `openssl`): the
+trust anchor is the pinned one (`MW_PKI_CA` or `MW_MESH_CA_SHA256` —
+nothing is enrolled without a pin), every link is signed by the next, CAs
+are CAs and the leaf is not, the leaf holds the CSR's key and is named
+exactly `CN=kd240-<node id>`, and everything is inside its validity
+period. The bearer token is taken in process from `mw ctl auth`'s
+session, is never printed, and never follows a redirect.
+
+Not ported, still the justfile's: LAN discovery beyond `mw ctl scout`,
+`push`, `erase` (refused for every chip anyway), the KD240 U-Boot
+handling (`mw fleet` does not write to that console unless
+`--ask-console`), local signing with the operator's own token, and
+waiting for a board to re-enumerate after a flash. **None of this has
+been run against real hardware**: the planners, the chain checks and the
+process plumbing are tested with a fake sysfs tree, recorded commands and
+stand-in programs.
+
+### Phase 3 — updates: GitHub release → device
+
+`mw fleet fetch <tag>` downloads a release's assets and verifies
+`SHA256SUMS`, each `.sha256` sidecar and (for the executables) the
+attestation before anything touches a device — never trust the network;
+`mw fleet update` then installs over USB (`mw ctl fw update`, the A/B
+slot) or over the LAN (`mw ctl --zenoh`, signed-only).
+
+### Phase 4 — `mw daemon`: the home server
 
 `mw daemon install|uninstall|status|run` — one process, one systemd unit
 (`--user` by default, `--system` for a dedicated box) that is both:
@@ -229,7 +257,7 @@ Tests: the enrolment API is pinned by porting `admin.py`'s behaviour table
 (401/403/400/409/503 cases) to Rust integration tests against a stub
 issuer; bridge tasks reuse each crate's existing tests.
 
-### Phase 4 — passwordless OAuth for a single owner
+### Phase 5 — passwordless OAuth for a single owner
 
 No password forms anywhere. The daemon is its own enrolment server for
 **one owner identity**: either an external OIDC issuer (`MW_AUTH_ISSUER`,
