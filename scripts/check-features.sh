@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verifies feature isolation (design.md C1, F1-F3, K13, L11, L15, Y11, Q11,
-# CL3, FL4, MS5, RG19, PN9, SB16, D19, D26):
+# CL3, FL4, MS5, RG19, PN9, SB16, D19, D26, APP1, APP2):
 #   * the always-built pure core, including `discovery`, `dns::wire`,
 #     `zenoh_wire` and `fw_ota`, builds for thumbv6m-none-eabi with no
 #     features, and so do the `recipe-core` and `state-table` crates (Q11),
@@ -8,6 +8,10 @@
 #   * the RP2350 set builds for thumbv8m.main-none-eabihf (Cortex-M33, the
 #     Pico 2): the pure core, `fw_ota::service` (`trust`) and the serial
 #     link, with no cloud dependency and no host feature;
+#   * the README's application (`examples/thermostat`) builds with its
+#     board wirings and postcard for all three board targets without std,
+#     a cloud dependency or prost, and with prost for the two targets that
+#     have atomics; `prost` itself does not build for thumbv6m-none-eabi;
 #   * `fw-sim` (the bootrom model, host only) builds on the host;
 #   * the board Zenoh client `zenoh-lite` builds for the i.MX RT target
 #     thumbv7em-none-eabihf (and thumbv6m) without std, alloc or a cloud
@@ -147,6 +151,31 @@ for set in "zenoh-lite" "zenoh-lite,serial,trust,postcard" "mtls-lite" "mtls-lit
         fail "[$set] on $IMXRT_TARGET enables std or a host feature ($HOST_FEATURES)"
     fi
 done
+
+# The README's application (examples/thermostat): one crate whose messages
+# and logic are written once and whose board wirings (a serial link, the
+# Zenoh client) build without std, a heap or a cloud dependency for every
+# board target. `postcard` is the codec there: `prost` needs alloc
+# everywhere and atomics that thumbv6m lacks (its `bytes` dependency), so
+# the protobuf build is checked only where it exists (APP2).
+for target in "$EMBEDDED_TARGET" "$IMXRT_TARGET" "$RP2350_TARGET"; do
+    echo "== APP1: mw-example-thermostat [board,postcard] on $target"
+    cargo build --quiet --target "$target" -p mw-example-thermostat --features board,postcard
+    if deps --target "$target" -p mw-example-thermostat --features board,postcard | grep -Eq "$CLOUD_CRATES|^(prost|bytes) "; then
+        fail "mw-example-thermostat [board,postcard] on $target pulls in a cloud dependency or prost"
+    fi
+    if features_of_self --target "$target" -p mw-example-thermostat --features board,postcard | grep -Eqx "$HOST_FEATURES"; then
+        fail "mw-example-thermostat [board,postcard] on $target enables std or a host feature ($HOST_FEATURES)"
+    fi
+done
+for target in "$IMXRT_TARGET" "$RP2350_TARGET"; do
+    echo "== APP2: mw-example-thermostat [board,prost] on $target"
+    cargo build --quiet --target "$target" -p mw-example-thermostat --features board,prost
+done
+echo "== APP2: [prost] does not build for $EMBEDDED_TARGET (the README says so)"
+if cargo build --quiet --target "$EMBEDDED_TARGET" --no-default-features --features prost 2>/dev/null; then
+    fail "[prost] now builds for $EMBEDDED_TARGET: update the README (Protobuf on a microcontroller) and this check"
+fi
 
 echo "== Y11: [fw-sim] on host"
 cargo build --quiet --no-default-features --features fw-sim
