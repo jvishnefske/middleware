@@ -132,8 +132,13 @@ def bundle_file(d: str, name: str) -> str:
     return full
 
 
-def boot_scr_path(path: str) -> str:
+def boot_scr_path(path: str, bundle: str) -> str:
+    """--boot-scr, resolved: a file under the working directory or inside the
+    bundle, symlinks resolved, so the option cannot read a file from elsewhere."""
     full = os.path.realpath(path)
+    roots = (os.path.realpath(os.getcwd()), os.path.realpath(bundle))
+    if not any(os.path.commonpath([root, full]) == root for root in roots):
+        die(f"--boot-scr {path}: not under the working directory nor inside the bundle")
     if not os.path.isfile(full):
         die(f"--boot-scr {path}: not a file")
     return full
@@ -142,7 +147,9 @@ def boot_scr_path(path: str) -> str:
 # ---- the card's layout ----
 
 def layout(card: str):
-    out = subprocess.run(["sfdisk", "-J", card], capture_output=True, text=True)
+    # `--`: the card is an operand, never an option (card_path already
+    # makes it absolute; this keeps sfdisk from parsing it either way).
+    out = subprocess.run(["sfdisk", "-J", "--", card], capture_output=True, text=True)
     if out.returncode != 0:
         die(f"sfdisk cannot read {card}: {out.stderr.strip()}")
     parts = json.loads(out.stdout)["partitiontable"]["partitions"]
@@ -220,7 +227,7 @@ def main() -> int:
     a.card = card_path(a.card)
     a.bundle = bundle_path(a.bundle)
     if a.boot_scr:
-        a.boot_scr = boot_scr_path(a.boot_scr)
+        a.boot_scr = boot_scr_path(a.boot_scr, a.bundle)
 
     boot, slots = layout(a.card)
     off = offsets(boot, slots)

@@ -33,9 +33,10 @@ if len(sys.argv) < 3:
     sys.exit(__doc__)
 archive, entries = archive_path(sys.argv[1]), sys.argv[2:]
 bindir = nightly_bindir()
-objs = subprocess.run([f"{bindir}/llvm-ar", "t", archive], capture_output=True, text=True).stdout.split()
+# `--` ends llvm-ar's options, so the archive is only ever an operand.
+objs = subprocess.run([f"{bindir}/llvm-ar", "t", "--", archive], capture_output=True, text=True).stdout.split()
 d = tempfile.mkdtemp()
-subprocess.run([f"{bindir}/llvm-ar", "x", archive], cwd=d, check=True)
+subprocess.run([f"{bindir}/llvm-ar", "x", "--", archive], cwd=d, check=True)
 frames, calls, tails, indirect = {}, {}, {}, set()
 for o in objs:
     p = os.path.join(d, o)

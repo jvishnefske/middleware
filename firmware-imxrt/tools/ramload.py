@@ -181,7 +181,8 @@ def load(elf, listen_seconds=0.0, quiet=False, release=True, session=None):
     elf = elf_file(elf)
     with tempfile.TemporaryDirectory() as d:
         blob_path = os.path.join(d, "image.bin")
-        subprocess.run([llvm_tool("llvm-objcopy"), "-O", "binary", elf, blob_path], check=True)
+        # `--` ends llvm-objcopy's options: the ELF and output are operands.
+        subprocess.run([llvm_tool("llvm-objcopy"), "-O", "binary", "--", elf, blob_path], check=True)
         blob = open(blob_path, "rb").read()
     blob += b"\0" * (-len(blob) % 4)
     syms = symbols(elf)
