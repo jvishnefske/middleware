@@ -83,12 +83,19 @@ def regions(g):
             print(f"  IVT header tag 0xD1, length {length}, version {data[3]:#x}")
 
 
+def serial_path(port: str) -> str:
+    """The serial device, resolved: a /dev/serial/by-id link becomes the
+    /dev/tty* (Linux) or /dev/cu.* (macOS) device it names, and anything
+    else is refused before it is opened."""
+    full = os.path.realpath(port)
+    if not (full.startswith("/dev/tty") or full.startswith("/dev/cu.")):
+        sys.exit(f"--port {port}: not a serial device (/dev/tty* or /dev/cu.*)")
+    return full
+
+
 def console(port, seconds):
     # A serial device: /dev/ttyACM0, or a /dev/serial/by-id link to one.
-    full = os.path.realpath(port)
-    if os.path.commonpath(["/dev", full]) != "/dev" or full == "/dev":
-        sys.exit(f"--port {port}: not a device under /dev")
-    fd = os.open(full, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    fd = os.open(serial_path(port), os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     try:
         attrs = termios.tcgetattr(fd)
         attrs[4] = attrs[5] = termios.B115200
