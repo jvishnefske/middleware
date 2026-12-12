@@ -21,13 +21,17 @@ def die(msg: str) -> None:
     sys.exit(f"stack.py: {msg}")
 
 
+# This script's directory: run.sh builds the library under it.
+HERE = os.path.realpath(os.path.dirname(os.path.abspath(__file__)))
+
+
 def archive_file(path: str) -> str:
     """`path` resolved (symlinks too), which must be a file under the
-    working directory, or exit."""
+    working directory or this script's directory, or exit."""
     full = os.path.realpath(path)
     cwd = os.path.realpath(os.getcwd())
-    if not full.startswith(cwd + os.sep):
-        die(f"{path}: not under the working directory")
+    if not (full.startswith(cwd + os.sep) or full.startswith(HERE + os.sep)):
+        die(f"{path}: not under the working directory nor this script's directory")
     if not os.path.isfile(full):
         die(f"{path}: not a file")
     return full
@@ -49,7 +53,7 @@ def staged_archive(path: str, d: str) -> str:
 
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-ap.add_argument("archive", help="the static library (ARCHIVE.a), under the working directory")
+ap.add_argument("archive", help="the static library (ARCHIVE.a), under the working directory or this script's")
 ap.add_argument("entries", nargs="+", metavar="ENTRY", help="an entry symbol")
 args = ap.parse_args()
 entries = args.entries
