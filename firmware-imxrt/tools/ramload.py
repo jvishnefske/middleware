@@ -51,16 +51,21 @@ def llvm_tool(name):
     return path
 
 
-def elf_bytes(path):
-    """The contents of the ELF file at `path`, which must be under the
-    working directory (symlinks resolved), or exit."""
+def elf_path(path):
+    """`path` resolved (symlinks too), which must be a file under the
+    working directory, or exit."""
     full = os.path.realpath(path)
     cwd = os.path.realpath(os.getcwd())
     if not full.startswith(cwd + os.sep):
         sys.exit(f"{path}: not under the working directory")
     if not os.path.isfile(full):
         sys.exit(f"{path}: not a file")
-    with open(full, "rb") as f:
+    return full
+
+
+def elf_bytes(path):
+    """The contents of the ELF file at `path` (see `elf_path`), or exit."""
+    with open(elf_path(path), "rb") as f:
         data = f.read()
     if data[:4] != b"\x7fELF":
         sys.exit(f"{path}: not an ELF file")
