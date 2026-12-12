@@ -17,22 +17,29 @@ def nightly_bindir():
     return os.path.join(sysroot, "lib", "rustlib", triple, "bin")
 
 
-def archive_path(path):
-    """An absolute path to an existing static library (`!<arch>`), so llvm-ar
-    never takes it for an option."""
+def staged_archive(path, d):
+    """A copy of the static library at `path` (`!<arch>`) as `d`/input.a, a
+    name this script chose: llvm-ar is given only that, so nothing from the
+    command line reaches its own (where a path starting with `-` would be
+    read as an option), and it reads the bytes that were checked."""
     full = os.path.abspath(path)
-    if not full.startswith(os.sep) or not os.path.isfile(full):
+    if not os.path.isfile(full):
         sys.exit(f"{path}: not a file")
     with open(full, "rb") as f:
-        if f.read(8) != b"!<arch>\n":
-            sys.exit(f"{path}: not an ar archive")
-    return full
+        data = f.read()
+    if data[:8] != b"!<arch>\n":
+        sys.exit(f"{path}: not an ar archive")
+    copy = os.path.join(d, "input.a")
+    with open(copy, "wb") as f:
+        f.write(data)
+    return copy
 
 
 if len(sys.argv) < 3:
     sys.exit(__doc__)
-archive, entries = archive_path(sys.argv[1]), sys.argv[2:]
+entries = sys.argv[2:]
 bindir = nightly_bindir()
+archive = staged_archive(sys.argv[1], tempfile.mkdtemp())
 objs = subprocess.run([f"{bindir}/llvm-ar", "t", archive], capture_output=True, text=True).stdout.split()
 d = tempfile.mkdtemp()
 subprocess.run([f"{bindir}/llvm-ar", "x", archive], cwd=d, check=True)

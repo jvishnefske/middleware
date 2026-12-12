@@ -339,12 +339,15 @@ def main() -> int:
     global STATE, ISSUER
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=18080)
-    ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--access-ttl", type=int, default=300, help="seconds an access token lives")
     a = ap.parse_args()
     STATE = State(a.access_ttl)
-    ISSUER = f"http://{a.host}:{a.port}{REALM}"
-    srv = ThreadingHTTPServer((a.host, a.port), Handler)
+    # Plain HTTP, so this machine only: the provider binds the loopback
+    # address and nothing else, which is also all that `mw_wsgw::auth`
+    # accepts of a plain-http issuer. It hands out tokens; a real provider
+    # is served over TLS.
+    ISSUER = f"http://127.0.0.1:{a.port}{REALM}"
+    srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     log(f"issuer {ISSUER}")
     try:
         srv.serve_forever()

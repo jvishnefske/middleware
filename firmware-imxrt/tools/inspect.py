@@ -85,10 +85,10 @@ def regions(g):
 
 def console(port, seconds):
     # A serial device: /dev/ttyACM0, or a /dev/serial/by-id link to one.
-    port = os.path.realpath(port)
-    if not port.startswith("/dev/"):
+    full = os.path.realpath(port)
+    if os.path.commonpath(["/dev", full]) != "/dev" or full == "/dev":
         sys.exit(f"--port {port}: not a device under /dev")
-    fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    fd = os.open(full, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     try:
         attrs = termios.tcgetattr(fd)
         attrs[4] = attrs[5] = termios.B115200

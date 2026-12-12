@@ -29,7 +29,7 @@ usage: python3 -I ramload.py ELF [--listen SECONDS]
 The probe is $IMXRT_PROBE; the console is $IMXRT_VCOM (default: the
 onboard OpenSDA J-Link's VCOM).
 """
-import os, re, select, subprocess, sys, tempfile, termios, time
+import contextlib, os, re, select, subprocess, sys, tempfile, termios, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from rsp import PROBE, Rsp  # noqa: E402
@@ -51,22 +51,37 @@ def llvm_tool(name):
     return path
 
 
-def elf_file(path):
-    """`path` as an absolute path to an existing ELF file (so a tool never
-    takes it for an option), or exit."""
+def elf_bytes(path):
+    """The contents of the ELF file at `path`, or exit."""
     full = os.path.abspath(path)
-    if not full.startswith(os.sep) or not os.path.isfile(full):
+    if not os.path.isfile(full):
         sys.exit(f"{path}: not a file")
     with open(full, "rb") as f:
-        if f.read(4) != b"\x7fELF":
-            sys.exit(f"{path}: not an ELF file")
-    return full
+        data = f.read()
+    if data[:4] != b"\x7fELF":
+        sys.exit(f"{path}: not an ELF file")
+    return data
+
+
+@contextlib.contextmanager
+def staged_elf(path):
+    """A private copy of the ELF file at `path`, under a name this module
+    chose in a fresh directory. The LLVM tools are given only that name, so
+    nothing from the command line reaches theirs (where a path starting with
+    `-` would be read as an option), and they read exactly the bytes that
+    were checked to be ELF, even if `path` changes meanwhile."""
+    data = elf_bytes(path)
+    with tempfile.TemporaryDirectory() as d:
+        copy = os.path.join(d, "input.elf")
+        with open(copy, "wb") as f:
+            f.write(data)
+        yield copy
 
 
 def symbols(elf):
     """Demangled symbol name -> address."""
-    elf = elf_file(elf)
-    out = subprocess.run([llvm_tool("llvm-nm"), "-C", elf], capture_output=True, text=True, check=True).stdout
+    with staged_elf(elf) as copy:
+        out = subprocess.run([llvm_tool("llvm-nm"), "-C", copy], capture_output=True, text=True, check=True).stdout
     syms = {}
     for line in out.splitlines():
         parts = line.split(None, 2)
@@ -77,8 +92,9 @@ def symbols(elf):
 
 def section_address(elf, name):
     """VMA of section `name`."""
-    elf = elf_file(elf)
-    out = subprocess.run([llvm_tool("llvm-objdump"), "-h", elf], capture_output=True, text=True, check=True).stdout
+    with staged_elf(elf) as copy:
+        out = subprocess.run([llvm_tool("llvm-objdump"), "-h", copy], capture_output=True, text=True,
+                             check=True).stdout
     for line in out.splitlines():
         parts = line.split()
         if len(parts) >= 4 and parts[1] == name:
@@ -178,11 +194,11 @@ def load(elf, listen_seconds=0.0, quiet=False, release=True, session=None):
     callers that check the image came up (flash.py) pass `release=False`.
     """
     say = (lambda *a: None) if quiet else print
-    elf = elf_file(elf)
-    with tempfile.TemporaryDirectory() as d:
-        blob_path = os.path.join(d, "image.bin")
-        subprocess.run([llvm_tool("llvm-objcopy"), "-O", "binary", elf, blob_path], check=True)
-        blob = open(blob_path, "rb").read()
+    with staged_elf(elf) as copy:
+        blob_path = os.path.join(os.path.dirname(copy), "image.bin")
+        subprocess.run([llvm_tool("llvm-objcopy"), "-O", "binary", copy, blob_path], check=True)
+        with open(blob_path, "rb") as f:
+            blob = f.read()
     blob += b"\0" * (-len(blob) % 4)
     syms = symbols(elf)
     # The image starts with its vector table (objcopy -O binary starts at the
