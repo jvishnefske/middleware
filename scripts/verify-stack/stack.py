@@ -17,11 +17,11 @@ def nightly_bindir():
     return os.path.join(sysroot, "lib", "rustlib", triple, "bin")
 
 
-def die(msg):
+def die(msg: str) -> None:
     sys.exit(f"stack.py: {msg}")
 
 
-def archive_file(path):
+def archive_file(path: str) -> str:
     """`path` resolved (symlinks too), which must be a file under the
     working directory, or exit."""
     full = os.path.realpath(path)
@@ -33,7 +33,7 @@ def archive_file(path):
     return full
 
 
-def staged_archive(path, d):
+def staged_archive(path: str, d: str) -> str:
     """A copy of the static library at `path` (`!<arch>`, see `archive_file`)
     as `d`/input.a, a name this script chose: llvm-ar is given only that, so
     nothing from the command line reaches its own (where a path starting with
