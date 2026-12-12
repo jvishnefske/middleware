@@ -51,17 +51,13 @@ def llvm_tool(name):
     return path
 
 
-# The checkout this file is in: firmware is built under it.
-REPO = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-
-
 def elf_bytes(path):
-    """The contents of the ELF file at `path`, which must be inside this
-    checkout or under the working directory (symlinks resolved), or exit."""
+    """The contents of the ELF file at `path`, which must be under the
+    working directory (symlinks resolved), or exit."""
     full = os.path.realpath(path)
-    base = REPO if os.path.commonpath([REPO, full]) == REPO else os.path.realpath(os.getcwd())
+    base = os.path.realpath(os.getcwd())
     if os.path.commonpath([base, full]) != base:
-        sys.exit(f"{path}: not inside this checkout nor under the working directory")
+        sys.exit(f"{path}: not under the working directory")
     if not os.path.isfile(full):
         sys.exit(f"{path}: not a file")
     with open(full, "rb") as f:
