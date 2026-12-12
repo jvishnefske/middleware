@@ -147,9 +147,7 @@ def boot_scr_path(path: str, bundle: str) -> str:
 # ---- the card's layout ----
 
 def layout(card: str):
-    # `--`: the card is an operand, never an option (card_path already
-    # makes it absolute; this keeps sfdisk from parsing it either way).
-    out = subprocess.run(["sfdisk", "-J", "--", card], capture_output=True, text=True)
+    out = subprocess.run(["sfdisk", "-J", card], capture_output=True, text=True)
     if out.returncode != 0:
         die(f"sfdisk cannot read {card}: {out.stderr.strip()}")
     parts = json.loads(out.stdout)["partitiontable"]["partitions"]
