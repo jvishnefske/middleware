@@ -17,12 +17,20 @@ def nightly_bindir():
     return os.path.join(sysroot, "lib", "rustlib", triple, "bin")
 
 
+# The checkout this file is in: the libraries it checks are built under it.
+REPO = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+
+
 def staged_archive(path, d):
-    """A copy of the static library at `path` (`!<arch>`) as `d`/input.a, a
+    """A copy of the static library at `path` (`!<arch>`, inside this checkout
+    or under the working directory, symlinks resolved) as `d`/input.a, a
     name this script chose: llvm-ar is given only that, so nothing from the
     command line reaches its own (where a path starting with `-` would be
     read as an option), and it reads the bytes that were checked."""
-    full = os.path.abspath(path)
+    full = os.path.realpath(path)
+    base = REPO if os.path.commonpath([REPO, full]) == REPO else os.path.realpath(os.getcwd())
+    if os.path.commonpath([base, full]) != base:
+        sys.exit(f"{path}: not inside this checkout nor under the working directory")
     if not os.path.isfile(full):
         sys.exit(f"{path}: not a file")
     with open(full, "rb") as f:
