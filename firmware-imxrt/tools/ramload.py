@@ -51,13 +51,17 @@ def llvm_tool(name):
     return path
 
 
+# The firmware tree (firmware-imxrt): its builds land under it.
+FIRMWARE = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+
 def elf_path(path: str) -> str:
     """`path` resolved (symlinks too), which must be a file under the
-    working directory, or exit."""
+    working directory or in the firmware tree, or exit."""
     full = os.path.realpath(path)
     cwd = os.path.realpath(os.getcwd())
-    if not full.startswith(cwd + os.sep):
-        sys.exit(f"{path}: not under the working directory")
+    if not (full.startswith(cwd + os.sep) or full.startswith(FIRMWARE + os.sep)):
+        sys.exit(f"{path}: not under the working directory nor in the firmware tree")
     if not os.path.isfile(full):
         sys.exit(f"{path}: not a file")
     return full
@@ -283,7 +287,7 @@ def load(elf, listen_seconds=0.0, quiet=False, release=True, session=None):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("elf", help="a RAM-linked ELF under the working directory")
+    ap.add_argument("elf", help="a RAM-linked ELF, under the working directory or the firmware tree")
     ap.add_argument("--listen", type=float, default=3.0, metavar="SECONDS",
                     help="how long to read the console after starting it")
     a = ap.parse_args()
