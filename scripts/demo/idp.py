@@ -339,6 +339,8 @@ def main() -> int:
     global STATE, ISSUER
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=18080)
+    ap.add_argument("--host", default="127.0.0.1", choices=["127.0.0.1"],
+                    help="the address to listen on: loopback only, since this is plain HTTP")
     ap.add_argument("--access-ttl", type=int, default=300, help="seconds an access token lives")
     a = ap.parse_args()
     STATE = State(a.access_ttl)

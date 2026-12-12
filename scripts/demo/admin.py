@@ -222,6 +222,8 @@ class Handler(BaseHTTPRequestHandler):
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=18081)
+    ap.add_argument("--host", default=LOOPBACK, choices=[LOOPBACK],
+                    help="the address to listen on: loopback only, since this is plain HTTP")
     ap.add_argument("--idp", required=True, help="the issuer URL, .../realms/demo (https, or http to this machine)")
     ap.add_argument("--client", default="admin-api:admin-secret", help="id:secret that may introspect")
     ap.add_argument("--pki-dir", required=True, help="the dir of scripts/zenoh-pki.sh (env, ca/ca.crt)")
