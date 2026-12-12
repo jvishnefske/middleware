@@ -88,7 +88,7 @@ def serial_path(port: str) -> str:
     /dev/tty* (Linux) or /dev/cu.* (macOS) device it names, and anything
     else is refused before it is opened."""
     full = os.path.realpath(port)
-    if not (full.startswith("/dev/tty") or full.startswith("/dev/cu.")):
+    if not full.startswith(("/dev/tty", "/dev/cu.")):
         sys.exit(f"--port {port}: not a serial device (/dev/tty* or /dev/cu.*)")
     return full
 
