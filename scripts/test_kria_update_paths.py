@@ -47,3 +47,52 @@ def test_a_symlinked_bundle_directory_still_works(tmp_path):
     link = tmp_path / "link"
     link.symlink_to(real, target_is_directory=True)
     assert kria.bundle_file(str(link), "dtb") == os.path.realpath(real / "dtb")
+
+
+def test_boot_scr_inside_the_bundle_is_accepted(tmp_path, monkeypatch):
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "boot.scr").write_bytes(b"x")
+    monkeypatch.chdir(tmp_path / "bundle")
+    assert kria.boot_scr_path(str(bundle / "boot.scr"), str(bundle)) == os.path.realpath(bundle / "boot.scr")
+
+
+def test_boot_scr_under_the_working_directory_is_accepted(tmp_path, monkeypatch):
+    work, bundle = tmp_path / "work", tmp_path / "bundle"
+    work.mkdir()
+    bundle.mkdir()
+    (work / "boot.scr").write_bytes(b"x")
+    monkeypatch.chdir(work)
+    assert kria.boot_scr_path("boot.scr", str(bundle)) == os.path.realpath(work / "boot.scr")
+
+
+def test_boot_scr_outside_both_is_refused(tmp_path, monkeypatch):
+    work, bundle = tmp_path / "work", tmp_path / "bundle"
+    work.mkdir()
+    bundle.mkdir()
+    (tmp_path / "elsewhere.scr").write_bytes(b"x")
+    monkeypatch.chdir(work)
+    with pytest.raises(SystemExit):
+        kria.boot_scr_path(str(tmp_path / "elsewhere.scr"), str(bundle))
+    with pytest.raises(SystemExit):
+        kria.boot_scr_path("../elsewhere.scr", str(bundle))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks")
+def test_boot_scr_that_links_out_is_refused(tmp_path, monkeypatch):
+    work, bundle = tmp_path / "work", tmp_path / "bundle"
+    work.mkdir()
+    bundle.mkdir()
+    (tmp_path / "outside.scr").write_bytes(b"x")
+    (work / "boot.scr").symlink_to(tmp_path / "outside.scr")
+    monkeypatch.chdir(work)
+    with pytest.raises(SystemExit):
+        kria.boot_scr_path("boot.scr", str(bundle))
+
+
+def test_boot_scr_that_is_a_directory_is_refused(tmp_path, monkeypatch):
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    monkeypatch.chdir(bundle)
+    with pytest.raises(SystemExit):
+        kria.boot_scr_path(".", str(bundle))
