@@ -56,7 +56,7 @@ def elf_path(path):
     working directory, or exit."""
     full = os.path.realpath(path)
     cwd = os.path.realpath(os.getcwd())
-    if not full.startswith(cwd + os.sep):
+    if os.path.commonpath([cwd, full]) != cwd:
         sys.exit(f"{path}: not under the working directory")
     if not os.path.isfile(full):
         sys.exit(f"{path}: not a file")
