@@ -138,10 +138,11 @@ def boot_scr_path(path: str, bundle: str) -> str:
     """--boot-scr, resolved: a file inside the bundle or under the working
     directory, symlinks resolved, so the option cannot read a file from elsewhere."""
     full = os.path.realpath(path)
-    inside = os.path.realpath(bundle)
-    base = inside if os.path.commonpath([inside, full]) == inside else os.path.realpath(os.getcwd())
-    if os.path.commonpath([base, full]) != base:
-        die(f"--boot-scr {path}: not under the working directory nor inside the bundle")
+    cwd = os.path.realpath(os.getcwd())
+    if os.path.commonpath([cwd, full]) != cwd:
+        inside = os.path.realpath(bundle)
+        if os.path.commonpath([inside, full]) != inside:
+            die(f"--boot-scr {path}: not under the working directory nor inside the bundle")
     if not os.path.isfile(full):
         die(f"--boot-scr {path}: not a file")
     return full
@@ -153,6 +154,12 @@ def tool_path(fd: int) -> str:
     path from the command line, only this one, which cannot be read as an
     option, and they open the very file that `card_path` checked."""
     return f"/dev/fd/{fd}"
+
+
+def read_boot_scr(path: str, bundle: str) -> bytes:
+    """The contents of --boot-scr, once `boot_scr_path` has placed it."""
+    with open(boot_scr_path(path, bundle), "rb") as f:
+        return f.read()
 
 
 # ---- the card's layout ----
@@ -236,8 +243,7 @@ def main() -> int:
     a = ap.parse_args()
     a.card = card_path(a.card)
     a.bundle = bundle_path(a.bundle)
-    if a.boot_scr:
-        a.boot_scr = boot_scr_path(a.boot_scr, a.bundle)
+    script = read_boot_scr(a.boot_scr, a.bundle) if a.boot_scr else None
 
     # The card stays open for the whole run: the tools below reach it
     # through this descriptor, and read-only unless --write.
@@ -263,8 +269,8 @@ def main() -> int:
     print(f"bundle {meta.get('version', '?')}")
     for f in ("rootfs.squashfs", *FILES):
         print(f"  {f:16} {os.path.getsize(bundle_file(a.bundle, f)):>12} bytes")
-    if a.boot_scr:
-        print(f"  boot.scr        {os.path.getsize(a.boot_scr):>12} bytes (FAT root)")
+    if script is not None:
+        print(f"  boot.scr        {len(script):>12} bytes (FAT root)")
     if not a.write:
         print("plan only: rerun with --write to update the card")
         return 0
@@ -281,9 +287,7 @@ def main() -> int:
         with open(src, "rb") as f:
             payload = f.read()
         mtools(fd, off["boot"], "mcopy", "-o", "-", f"::{d}/{name_f}", data=payload)
-    if a.boot_scr:
-        with open(a.boot_scr, "rb") as f:
-            script = f.read()
+    if script is not None:
         mtools(fd, off["boot"], "mcopy", "-o", "-", "::boot.scr", data=script)
     # 3. read everything back and check it
     back = read_at(a.card, off["slots"][target], len(data))
