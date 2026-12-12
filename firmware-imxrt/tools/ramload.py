@@ -55,8 +55,7 @@ def elf_bytes(path):
     """The contents of the ELF file at `path`, which must be under the
     working directory (symlinks resolved), or exit."""
     full = os.path.realpath(path)
-    base = os.path.realpath(os.getcwd())
-    if os.path.commonpath([base, full]) != base:
+    if not full.startswith(os.path.realpath(os.getcwd()) + os.sep):
         sys.exit(f"{path}: not under the working directory")
     if not os.path.isfile(full):
         sys.exit(f"{path}: not a file")

@@ -24,8 +24,7 @@ def staged_archive(path, d):
     own (where a path starting with `-` would be read as an option), and it
     reads the bytes that were checked."""
     full = os.path.realpath(path)
-    base = os.path.realpath(os.getcwd())
-    if os.path.commonpath([base, full]) != base:
+    if not full.startswith(os.path.realpath(os.getcwd()) + os.sep):
         sys.exit(f"{path}: not under the working directory")
     if not os.path.isfile(full):
         sys.exit(f"{path}: not a file")
