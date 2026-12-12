@@ -29,7 +29,7 @@ usage: python3 -I ramload.py ELF [--listen SECONDS]
 The probe is $IMXRT_PROBE; the console is $IMXRT_VCOM (default: the
 onboard OpenSDA J-Link's VCOM).
 """
-import contextlib, os, re, select, subprocess, sys, tempfile, termios, time
+import argparse, contextlib, os, re, select, subprocess, sys, tempfile, termios, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from rsp import PROBE, Rsp  # noqa: E402
@@ -282,9 +282,12 @@ def load(elf, listen_seconds=0.0, quiet=False, release=True, session=None):
 
 
 def main():
-    elf = sys.argv[1]
-    secs = float(sys.argv[sys.argv.index("--listen") + 1]) if "--listen" in sys.argv else 3.0
-    out = load(elf, secs)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("elf", help="a RAM-linked ELF under the working directory")
+    ap.add_argument("--listen", type=float, default=3.0, metavar="SECONDS",
+                    help="how long to read the console after starting it")
+    a = ap.parse_args()
+    out = load(a.elf, a.listen)
     print("console:", out.decode(errors="replace") if out else "(nothing)")
 
 

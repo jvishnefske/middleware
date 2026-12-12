@@ -6,7 +6,7 @@ disassembly (bl/blx to symbols; b/b.w tail calls reuse the frame).
 usage: stack.py ARCHIVE.a ENTRY...
 The LLVM tools are the nightly toolchain's (`rustc +nightly --print sysroot`).
 """
-import os, re, subprocess, sys, tempfile
+import argparse, os, re, subprocess, sys, tempfile
 
 
 def nightly_bindir():
@@ -48,11 +48,13 @@ def staged_archive(path: str, d: str) -> str:
     return copy
 
 
-if len(sys.argv) < 3:
-    sys.exit(__doc__)
-entries = sys.argv[2:]
+ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+ap.add_argument("archive", help="the static library (ARCHIVE.a), under the working directory")
+ap.add_argument("entries", nargs="+", metavar="ENTRY", help="an entry symbol")
+args = ap.parse_args()
+entries = args.entries
 bindir = nightly_bindir()
-archive = staged_archive(sys.argv[1], tempfile.mkdtemp())
+archive = staged_archive(args.archive, tempfile.mkdtemp())
 objs = subprocess.run([f"{bindir}/llvm-ar", "t", archive], capture_output=True, text=True).stdout.split()
 d = tempfile.mkdtemp()
 subprocess.run([f"{bindir}/llvm-ar", "x", archive], cwd=d, check=True)
