@@ -107,6 +107,8 @@ def card_path(card: str) -> str:
     cwd = os.path.realpath(os.getcwd())
     if not (full.startswith("/dev/") or full.startswith(cwd + os.sep)):
         die(f"{card}: not a device under /dev (nor a file under the working directory)")
+    if not os.path.exists(full):
+        die(f"{card}: no such device or file")
     return full
 
 
@@ -133,21 +135,30 @@ def bundle_file(d: str, name: str) -> str:
 
 
 def boot_scr_path(path: str, bundle: str) -> str:
-    """--boot-scr, resolved: a file under the working directory or inside the
-    bundle, symlinks resolved, so the option cannot read a file from elsewhere."""
+    """--boot-scr, resolved: a file inside the bundle or under the working
+    directory, symlinks resolved, so the option cannot read a file from elsewhere."""
     full = os.path.realpath(path)
-    roots = (os.path.realpath(os.getcwd()), os.path.realpath(bundle))
-    if not any(os.path.commonpath([root, full]) == root for root in roots):
+    inside = os.path.realpath(bundle)
+    base = inside if os.path.commonpath([inside, full]) == inside else os.path.realpath(os.getcwd())
+    if os.path.commonpath([base, full]) != base:
         die(f"--boot-scr {path}: not under the working directory nor inside the bundle")
     if not os.path.isfile(full):
         die(f"--boot-scr {path}: not a file")
     return full
 
 
+def tool_path(fd: int) -> str:
+    """The name under which a tool opens the card that this process holds
+    open as `fd` (passed to it with `pass_fds`). The tools never see the
+    path from the command line, only this one, which cannot be read as an
+    option, and they open the very file that `card_path` checked."""
+    return f"/dev/fd/{fd}"
+
+
 # ---- the card's layout ----
 
-def layout(card: str):
-    out = subprocess.run(["sfdisk", "-J", card], capture_output=True, text=True)
+def layout(fd: int, card: str):
+    out = subprocess.run(["sfdisk", "-J", tool_path(fd)], capture_output=True, text=True, pass_fds=(fd,))
     if out.returncode != 0:
         die(f"sfdisk cannot read {card}: {out.stderr.strip()}")
     parts = json.loads(out.stdout)["partitiontable"]["partitions"]
@@ -198,18 +209,19 @@ def load_bundle(d: str):
 
 # ---- mtools on the FAT partition ----
 
-def mtools(card: str, boot_off: int, *args: str, data: bytes | None = None) -> None:
-    """Runs one mtools command on the FAT partition at boot_off (no mount)."""
+def mtools(fd: int, boot_off: int, *args: str, data: bytes | None = None) -> None:
+    """Runs one mtools command on the FAT partition at boot_off (no mount)
+    of the card open as `fd`."""
     env = dict(os.environ, MTOOLS_SKIP_CHECK="1")
-    r = subprocess.run([args[0], "-i", f"{card}@@{boot_off}", *args[1:]],
-                       input=data, capture_output=True, env=env)
+    r = subprocess.run([args[0], "-i", f"{tool_path(fd)}@@{boot_off}", *args[1:]],
+                       input=data, capture_output=True, env=env, pass_fds=(fd,))
     if r.returncode not in (0, 1):  # mmd exits 1 when the directory exists
         die(f"{args[0]}: {r.stderr.decode().strip()}")
 
 
-def fat_file(card: str, boot_off: int, name: str) -> bytes:
-    r = subprocess.run(["mtype", "-i", f"{card}@@{boot_off}", f"::{name}"],
-                       capture_output=True)
+def fat_file(fd: int, boot_off: int, name: str) -> bytes:
+    r = subprocess.run(["mtype", "-i", f"{tool_path(fd)}@@{boot_off}", f"::{name}"],
+                       capture_output=True, pass_fds=(fd,))
     if r.returncode != 0:
         die(f"cannot read {name} back: {r.stderr.decode().strip()}")
     return r.stdout
@@ -227,7 +239,10 @@ def main() -> int:
     if a.boot_scr:
         a.boot_scr = boot_scr_path(a.boot_scr, a.bundle)
 
-    boot, slots = layout(a.card)
+    # The card stays open for the whole run: the tools below reach it
+    # through this descriptor, and read-only unless --write.
+    fd = os.open(a.card, os.O_RDWR if a.write else os.O_RDONLY)
+    boot, slots = layout(fd, a.card)
     off = offsets(boot, slots)
     state = newest(a.card)
     if state is None:
@@ -260,15 +275,15 @@ def main() -> int:
     write_at(a.card, off["slots"][target], data)
     # 2. the boot files, into the slot's FAT directory
     d = "ab"[target]
-    mtools(a.card, off["boot"], "mmd", f"::{d}")
+    mtools(fd, off["boot"], "mmd", f"::{d}")
     for name_f in FILES:
         src = bundle_file(a.bundle, name_f)
         with open(src, "rb") as f:
             payload = f.read()
-        mtools(a.card, off["boot"], "mcopy", "-o", "-", f"::{d}/{name_f}", data=payload)
+        mtools(fd, off["boot"], "mcopy", "-o", "-", f"::{d}/{name_f}", data=payload)
     if a.boot_scr:
         with open(a.boot_scr, "rb") as f:
-            mtools(a.card, off["boot"], "mcopy", "-o", "-", "::boot.scr", data=f.read())
+            mtools(fd, off["boot"], "mcopy", "-o", "-", "::boot.scr", data=f.read())
     # 3. read everything back and check it
     back = read_at(a.card, off["slots"][target], len(data))
     want_squash = next(f["sha256"] for f in meta["files"] if f["name"] == "rootfs.squashfs")
@@ -276,7 +291,7 @@ def main() -> int:
         die("the squashfs read back differs from the bundle: the card is not updated")
     for name_f in FILES:
         want = next(f["sha256"] for f in meta["files"] if f["name"] == name_f)
-        got = hashlib.sha256(fat_file(a.card, off["boot"], f"{d}/{name_f}")).hexdigest()
+        got = hashlib.sha256(fat_file(fd, off["boot"], f"{d}/{name_f}")).hexdigest()
         if got != want:
             die(f"{d}/{name_f} read back differs from the bundle")
     # 4. the boot state: the new slot is tried once; the committed one stays as fallback

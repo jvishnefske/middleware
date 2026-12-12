@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import html
 import json
 import os
 import re
@@ -45,6 +46,12 @@ from pathlib import Path
 
 CN = re.compile(r"kd240-[0-9a-f]{16}")
 REQUEST_ID = re.compile(r"[A-Za-z0-9-]{8,64}")
+# One or more PEM certificates and nothing else: base64 lines between the
+# BEGIN and END lines, so none of HTML's special characters can be in them.
+PEM_CERTS = re.compile(
+    r"(?:-----BEGIN CERTIFICATE-----\r?\n(?:[A-Za-z0-9+/=]{1,76}\r?\n)+-----END CERTIFICATE-----\r?\n?)+"
+)
+LOOPBACK = "127.0.0.1"
 SEEN_MAX = 256
 SEEN: dict[str, tuple[str, str, dict]] = {}  # request_id -> (cn, csr, the answer given)
 MAX_BODY = 16384
@@ -101,7 +108,33 @@ def sign(csr: str, cn: str) -> tuple[str, str]:
             r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
         if r.returncode != 0 or not out.exists():
             raise RuntimeError((r.stderr or r.stdout).strip()[-300:])
-        return out.read_text(), ca.read_text()
+        return pem_certs(out.read_text(), "the signed certificate"), pem_certs(ca.read_text(), "the CA certificate")
+
+
+def pem_certs(text: str, what: str) -> str:
+    """`text` if it is PEM certificates and nothing else, HTML-escaped.
+
+    The answer quotes these files to the client, so anything else in them
+    (a tool that printed a message into its output file, say) is refused
+    rather than passed on. A PEM certificate holds no `<`, `>`, `&` or quote,
+    so the escape leaves a valid one exactly as it was; it is there so that
+    no file content reaches a response unescaped, whatever the check above
+    lets through."""
+    if not PEM_CERTS.fullmatch(text):
+        raise RuntimeError(f"{what} is not a PEM certificate")
+    return html.escape(text, quote=True)
+
+
+def idp_url(url: str) -> str:
+    """The issuer URL: https, or plain http only to this machine, as
+    `mw_wsgw::auth` requires of an issuer -- the introspection request
+    carries the client secret."""
+    u = urllib.parse.urlsplit(url.rstrip("/"))
+    if not u.hostname or u.username or u.password:
+        sys.exit(f"--idp {url}: not a URL with a host")
+    if u.scheme != "https" and not (u.scheme == "http" and u.hostname in ("127.0.0.1", "localhost", "::1")):
+        sys.exit(f"--idp {url}: use https (plain http only to this machine)")
+    return urllib.parse.urlunsplit(u)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -189,8 +222,7 @@ class Handler(BaseHTTPRequestHandler):
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=18081)
-    ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--idp", required=True, help="the issuer URL, http://host/realms/demo")
+    ap.add_argument("--idp", required=True, help="the issuer URL, .../realms/demo (https, or http to this machine)")
     ap.add_argument("--client", default="admin-api:admin-secret", help="id:secret that may introspect")
     ap.add_argument("--pki-dir", required=True, help="the dir of scripts/zenoh-pki.sh (env, ca/ca.crt)")
     ap.add_argument("--mw-pki", required=True)
@@ -198,16 +230,19 @@ def main() -> int:
     ap.add_argument("--allow", action="append", required=True, help="an email that may enrol (repeat)")
     a = ap.parse_args()
     CFG.update(
-        idp=a.idp.rstrip("/"),
-        issuer=a.idp.rstrip("/"),
+        idp=idp_url(a.idp),
+        issuer=idp_url(a.idp),
         client=a.client,
         pki_dir=a.pki_dir,
         mw_pki=a.mw_pki,
         key=a.key,
         allow=set(a.allow),
     )
-    srv = ThreadingHTTPServer((a.host, a.port), Handler)
-    log(f"listening on {a.host}:{a.port}; may enrol: {', '.join(sorted(CFG['allow']))}")
+    # Plain HTTP, so this machine only: the server binds the loopback
+    # address and nothing else (it answers with certificates and reads
+    # bearer tokens); a real deployment would sit behind TLS.
+    srv = ThreadingHTTPServer((LOOPBACK, a.port), Handler)
+    log(f"listening on {LOOPBACK}:{a.port}; may enrol: {', '.join(sorted(CFG['allow']))}")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

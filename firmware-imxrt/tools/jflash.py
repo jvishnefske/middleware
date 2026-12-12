@@ -67,11 +67,11 @@ def mem32(addr, n=1):
 
 
 def load_flasher(elf):
-    elf = ramload.elf_file(elf)
-    with tempfile.TemporaryDirectory() as d:
-        blob = os.path.join(d, "flasher.bin")
-        subprocess.run([ramload.llvm_tool("llvm-objcopy"), "-O", "binary", elf, blob], check=True)
-        data = open(blob, "rb").read()
+    with ramload.staged_elf(elf) as copy:
+        blob = os.path.join(os.path.dirname(copy), "flasher.bin")
+        subprocess.run([ramload.llvm_tool("llvm-objcopy"), "-O", "binary", copy, blob], check=True)
+        with open(blob, "rb") as f:
+            data = f.read()
         base = ramload.section_address(elf, ".vector_table")
         sp, reset = int.from_bytes(data[0:4], "little"), int.from_bytes(data[4:8], "little")
         flexram = ramload.symbols(elf).get("__flexram_config")
