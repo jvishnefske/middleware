@@ -243,10 +243,11 @@ def main() -> int:
     # bearer tokens); a real deployment would sit behind TLS.
     srv = ThreadingHTTPServer((LOOPBACK, a.port), Handler)
     log(f"listening on {LOOPBACK}:{a.port}; may enrol: {', '.join(sorted(CFG['allow']))}")
-    try:
-        srv.serve_forever()
-    except KeyboardInterrupt:
-        pass
+    with srv:  # closes the listening socket however the loop ends
+        try:
+            srv.serve_forever()
+        except KeyboardInterrupt:
+            pass
     return 0
 
 

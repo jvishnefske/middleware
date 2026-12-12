@@ -283,7 +283,8 @@ def main() -> int:
         mtools(fd, off["boot"], "mcopy", "-o", "-", f"::{d}/{name_f}", data=payload)
     if a.boot_scr:
         with open(a.boot_scr, "rb") as f:
-            mtools(fd, off["boot"], "mcopy", "-o", "-", "::boot.scr", data=f.read())
+            script = f.read()
+        mtools(fd, off["boot"], "mcopy", "-o", "-", "::boot.scr", data=script)
     # 3. read everything back and check it
     back = read_at(a.card, off["slots"][target], len(data))
     want_squash = next(f["sha256"] for f in meta["files"] if f["name"] == "rootfs.squashfs")

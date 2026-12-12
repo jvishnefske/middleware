@@ -349,10 +349,11 @@ def main() -> int:
     ISSUER = f"http://127.0.0.1:{a.port}{REALM}"
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     log(f"issuer {ISSUER}")
-    try:
-        srv.serve_forever()
-    except KeyboardInterrupt:
-        pass
+    with srv:  # closes the listening socket however the loop ends
+        try:
+            srv.serve_forever()
+        except KeyboardInterrupt:
+            pass
     return 0
 
 
