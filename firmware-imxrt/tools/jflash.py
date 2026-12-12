@@ -70,8 +70,7 @@ def load_flasher(elf):
     elf = ramload.elf_file(elf)
     with tempfile.TemporaryDirectory() as d:
         blob = os.path.join(d, "flasher.bin")
-        # `--` ends llvm-objcopy's options: the ELF and output are operands.
-        subprocess.run([ramload.llvm_tool("llvm-objcopy"), "-O", "binary", "--", elf, blob], check=True)
+        subprocess.run([ramload.llvm_tool("llvm-objcopy"), "-O", "binary", elf, blob], check=True)
         data = open(blob, "rb").read()
         base = ramload.section_address(elf, ".vector_table")
         sp, reset = int.from_bytes(data[0:4], "little"), int.from_bytes(data[4:8], "little")
