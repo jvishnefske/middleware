@@ -17,19 +17,24 @@ def nightly_bindir():
     return os.path.join(sysroot, "lib", "rustlib", triple, "bin")
 
 
-def staged_archive(path, d):
-    """A copy of the static library at `path` (`!<arch>`, under the working
-    directory, symlinks resolved) as `d`/input.a, a name this script chose:
-    llvm-ar is given only that, so nothing from the command line reaches its
-    own (where a path starting with `-` would be read as an option), and it
-    reads the bytes that were checked."""
+def archive_file(path):
+    """`path` resolved (symlinks too), which must be a file under the
+    working directory, or exit."""
     full = os.path.realpath(path)
     cwd = os.path.realpath(os.getcwd())
     if not full.startswith(cwd + os.sep):
         sys.exit(f"{path}: not under the working directory")
     if not os.path.isfile(full):
         sys.exit(f"{path}: not a file")
-    with open(full, "rb") as f:
+    return full
+
+
+def staged_archive(path, d):
+    """A copy of the static library at `path` (`!<arch>`, see `archive_file`)
+    as `d`/input.a, a name this script chose: llvm-ar is given only that, so
+    nothing from the command line reaches its own (where a path starting with
+    `-` would be read as an option), and it reads the bytes that were checked."""
+    with open(archive_file(path), "rb") as f:
         data = f.read()
     if data[:8] != b"!<arch>\n":
         sys.exit(f"{path}: not an ar archive")
