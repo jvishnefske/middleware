@@ -217,6 +217,179 @@ fn a_fresh_node_id_is_sixteen_lowercase_hex_digits() {
     );
 }
 
+/// Names drawn by many threads are all distinct **with the clock frozen**,
+/// which is the case the clock cannot cover: a test binary's rigs start on
+/// parallel threads and nothing stops two of them reading one nanosecond.
+/// Before the name carried a process-wide counter, every name below would
+/// have been the same string. Needs no docker.
+#[test]
+fn names_drawn_by_many_threads_at_one_instant_are_all_distinct() {
+    const THREADS: usize = 16;
+    const PER_THREAD: usize = 1_000;
+    /// One reading for every call: the clock never ticks.
+    const FROZEN: u32 = 980_062_304;
+
+    let gate = std::sync::Arc::new(std::sync::Barrier::new(THREADS));
+    let drawn: Vec<_> = (0..THREADS)
+        .map(|_| {
+            let gate = std::sync::Arc::clone(&gate);
+            std::thread::spawn(move || {
+                // Everyone leaves at once, as a test binary's rigs do.
+                gate.wait();
+                (0..PER_THREAD)
+                    .map(|_| support::unique_name_at(support::router::CONTAINER_PREFIX, FROZEN))
+                    .collect::<Vec<_>>()
+            })
+        })
+        .collect();
+
+    let mut seen = std::collections::HashSet::new();
+    for thread in drawn {
+        for name in thread.join().expect("a naming thread panicked") {
+            assert!(
+                !seen.contains(&name),
+                "{name} was handed out twice: two rigs in one test process would fight over \
+                 one container name (or one scratch directory)"
+            );
+            seen.insert(name);
+        }
+    }
+    assert_eq!(seen.len(), THREADS * PER_THREAD);
+}
+
+/// A name is `<prefix>-<pid>-<nanos>-<n>`: the pid is there so a leftover
+/// is attributable to the process that leaked it, and nothing in it is a
+/// character docker refuses in a container name or zenoh refuses in a TLS
+/// path. Two consecutive real names differ. Needs no docker.
+#[test]
+fn a_name_carries_the_pid_and_only_safe_characters() {
+    let prefix = support::router::CONTAINER_PREFIX;
+    let a = support::unique_name(prefix);
+    let b = support::unique_name(prefix);
+    assert_ne!(a, b);
+    for name in [&a, &b] {
+        let rest = name
+            .strip_prefix(&format!("{prefix}-{}-", std::process::id()))
+            .unwrap_or_else(|| panic!("{name} does not start with the prefix and this pid"));
+        let (nanos, n) = rest
+            .split_once('-')
+            .unwrap_or_else(|| panic!("{name} has no counter after the nanoseconds"));
+        assert_eq!(nanos.len(), 9, "{name}");
+        assert!(nanos.chars().all(|c| c.is_ascii_digit()), "{name}");
+        assert!(
+            !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()),
+            "{name}"
+        );
+        assert!(
+            name.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+            "{name}"
+        );
+    }
+}
+
+/// Two scratch directories made back to back are two directories — the
+/// same generator, used for the place a rig keeps its PKI. Needs no
+/// docker.
+#[test]
+fn two_scratch_directories_are_never_the_same_one() {
+    let a = support::Scratch::new().unwrap();
+    let b = support::Scratch::new().unwrap();
+    assert_ne!(a.path(), b.path());
+    assert!(a.path().is_dir() && b.path().is_dir());
+}
+
+/// The router image is in the daemon's store once `ensure_image` has
+/// answered, so that no `docker run` in this process is ever the one to
+/// pull it — six rigs each pulling it is what put six creates on the
+/// daemon in one instant (`support::router::ensure_image`). Asking again
+/// is the same answer.
+#[test]
+fn the_router_image_is_present_before_any_container_is_created() {
+    let Some(docker) = support::docker() else {
+        return;
+    };
+    support::router::ensure_image(&docker).unwrap_or_else(|e| panic!("{e}"));
+    support::router::ensure_image(&docker).unwrap_or_else(|e| panic!("{e}"));
+    let inspect = docker
+        .cmd()
+        .args(["image", "inspect", "--format", "{{.Id}}"])
+        .arg(support::router::IMAGE)
+        .output()
+        .expect("docker image inspect");
+    assert!(
+        inspect.status.success(),
+        "ensure_image answered Ok and {} is still not in the store:\n{}",
+        support::router::IMAGE,
+        String::from_utf8_lossy(&inspect.stderr)
+    );
+}
+
+/// When `docker run` is refused because the name it was given is taken,
+/// the container holding that name is removed as the error propagates.
+///
+/// This is the refusal the rig once flaked on, set up on purpose with a
+/// container that was *created* under the name and never started. A rig's
+/// names are its own (`support::unique_name`), so whatever is registered
+/// under one is this rig's to remove; without the removal every such
+/// failure would leak a container nothing else knows the id of.
+#[test]
+fn a_name_conflict_on_docker_run_leaves_no_container_behind() {
+    let Some(docker) = support::docker() else {
+        return;
+    };
+    support::router::ensure_image(&docker).unwrap_or_else(|e| panic!("{e}"));
+    let scratch = support::Scratch::new().unwrap();
+    let pki =
+        support::pki::mint(scratch.path(), "tool-wsgw-rig", "kd240-0123456789abcdef").unwrap();
+
+    // Take the name first.
+    let name = support::unique_name(support::router::CONTAINER_PREFIX);
+    let held = docker
+        .cmd()
+        .args(["create", "--pull", "never", "--name", &name])
+        .arg(support::router::IMAGE)
+        .output()
+        .expect("docker create");
+    assert!(
+        held.status.success(),
+        "docker create --name {name}: {}",
+        String::from_utf8_lossy(&held.stderr)
+    );
+
+    let refused = support::router::Router::up_named(
+        &docker,
+        &pki,
+        scratch.path(),
+        &support::repo_root().join(support::router::CONFIG),
+        &pki.tool.cn,
+        &name,
+    )
+    .err();
+
+    // Looked at, then cleared, then asserted on: a failing assertion here
+    // must not itself be what leaves the container on the machine.
+    let left = docker
+        .cmd()
+        .args(["ps", "-a", "--filter", &format!("name={name}"), "-q"])
+        .output()
+        .expect("docker ps");
+    let left = String::from_utf8_lossy(&left.stdout).trim().to_owned();
+    if !left.is_empty() {
+        let _ = docker.cmd().args(["rm", "-f", &name]).output();
+    }
+
+    let refused = refused.expect("docker run was given a name already in use and started anyway");
+    assert!(
+        refused.contains("is already in use"),
+        "the router failed to start, but not on the name conflict this test set up:\n{refused}"
+    );
+    assert!(
+        left.is_empty(),
+        "a refused docker run left the container holding {name} behind: {left}"
+    );
+}
+
 /// The minted PKI has the three details that are load-bearing, checked on
 /// the files themselves: no docker needed.
 #[test]

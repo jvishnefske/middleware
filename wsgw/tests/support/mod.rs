@@ -69,6 +69,7 @@ pub mod router;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Set to keep the rig's scratch directory (PKI, derived router config,
@@ -188,11 +189,41 @@ pub fn free_port() -> Result<u16, String> {
         .map_err(|e| format!("reserve a loopback port: {e}"))
 }
 
-/// Nanoseconds of the current second, for a name unique to this instant.
-pub fn nanos() -> u32 {
+/// Nanoseconds of the current second. Part of a name, never the whole of
+/// its uniqueness: see [`unique_name`].
+fn nanos() -> u32 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos())
+}
+
+/// `<prefix>-<pid>-<nanos>-<n>`: a name no other call in this process
+/// returns, for a container or a scratch directory.
+///
+/// Each part does one job. The pid keeps two test processes apart and
+/// makes a leftover attributable to the run that leaked it. The counter
+/// keeps two *threads* of one process apart, which the clock cannot:
+/// `cargo test` runs a binary's tests on parallel threads, they all leave
+/// the same gate at the same moment, and nothing stops two of them reading
+/// the same nanosecond. Two rigs with one name is a `docker run` refused
+/// with "the container name is already in use", and — worse — a refused
+/// rig whose cleanup removes the *other* rig's router. The nanosecond is
+/// kept so that a recycled pid (whose counter starts at 0 again) does not
+/// meet a name an earlier process leaked.
+///
+/// Only `[a-z0-9-]` after the prefix, so the result is a valid docker
+/// container name and holds no character zenoh refuses in a TLS path.
+pub fn unique_name(prefix: &str) -> String {
+    unique_name_at(prefix, nanos())
+}
+
+/// [`unique_name`] with the clock reading supplied, so that a test can
+/// freeze the clock and show the names are distinct anyway.
+pub fn unique_name_at(prefix: &str, nanos: u32) -> String {
+    /// Process-wide, and only ever incremented: no two calls see one value.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}-{}-{nanos:09}-{n}", std::process::id())
 }
 
 /// Polls `ready` until it is true or `budget` runs out.
@@ -263,7 +294,8 @@ pub struct Scratch {
 }
 
 impl Scratch {
-    /// Creates a fresh scratch directory for this process and instant.
+    /// Creates a fresh scratch directory, named by [`unique_name`] so that
+    /// two rigs brought up at once by one test binary never share one.
     ///
     /// # Errors
     ///
@@ -271,7 +303,7 @@ impl Scratch {
     pub fn new() -> Result<Self, String> {
         let root =
             option_env!("CARGO_TARGET_TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
-        let dir = root.join(format!("wsgw-rig-{}-{:09}", std::process::id(), nanos()));
+        let dir = root.join(unique_name("wsgw-rig"));
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         Ok(Scratch { dir })
     }

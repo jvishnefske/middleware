@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### The `mw-wsgw` test rig: a name is handed out once, and the image is pulled before any container is created
+
+- Fixed a CI flake: `-p mw-wsgw --test endpoint` could fail one of its six tests with `docker run eclipse/zenoh:1.10.1 failed … Conflict. The container name "/mw-wsgw-rig-<pid>-<nanos>" is already in use`, on a runner that did not have the image yet.
+- The container name and the scratch directory name gain a process-wide counter (`<prefix>-<pid>-<nanos>-<n>`, `support::unique_name`). Pid and nanosecond alone do not keep two threads of one test binary apart, and by the source of the docker that ran (29.4.2) two creates under one name is the only way to that error: a create refused for want of an image reserves no name. Not proven from the log — the rig that kept the name passed and printed nothing — but consistent with it: the other five tests survived the refused rig's `docker rm -f <name>` because a container still being created is not yet visible to `rm`.
+- `wsgw/tests/support/router.rs` gains `ensure_image`: `docker image inspect` and, when that finds nothing, `docker pull`, once per test process behind a `OnceLock`, before any container is created; `docker run` now carries `--pull never`. Each rig's `docker run` used to be the one to pull, which is create, pull, then the same create again — six of them at once, all landing on the instant the shared pull ended. A registry failure is now reported as one.
+- Tests, in `wsgw/tests/rig.rs`: sixteen threads drawing names with the clock frozen get sixteen thousand different ones (every one the same string before the counter); and, with a real daemon, a `docker run` refused for a name conflict leaves no container behind, because the router handle's `docker rm -f <name>` runs as the error propagates.
+
 ### Native payloads on a Linux node
 
 - `mw-posix-node` takes a second kind of payload when `MW_POSIX_NODE_NATIVE=1`: one signed executable, stored under `<state>/native/` (two slots, up to `MW_POSIX_NODE_NATIVE_MAX_BYTES`, default 64 MiB) and run as a supervised child process beside the WASM payload. For work a WASM module cannot do: video, files, sockets, devices.

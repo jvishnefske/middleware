@@ -46,15 +46,21 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use super::pki::Pki;
-use super::{Docker, free_port, wait_until};
+use super::{Docker, free_port, unique_name, wait_until};
 
 /// The router image. `scripts/zenoh-e2e.sh` and CI's `zenoh-mtls` job use
-/// the same tag; it is pulled in a step of its own so that a registry
-/// failure is reported as a registry failure and not as a test failure.
+/// the same tag. [`ensure_image`] pulls it in a step of its own, before
+/// any container is created, so that a registry failure is reported as a
+/// registry failure and not as a test failure.
 pub const IMAGE: &str = "eclipse/zenoh:1.10.1";
+
+/// The prefix of every container this rig creates; [`unique_name`] adds
+/// the pid, so a leftover names the test process that leaked it.
+pub const CONTAINER_PREFIX: &str = "mw-wsgw-rig";
 
 /// `deploy/zenoh/mtls/zenohd.json5`, relative to the repository root.
 pub const CONFIG: &str = "deploy/zenoh/mtls/zenohd.json5";
@@ -214,6 +220,82 @@ pub fn derive(source: &str, node_cn: &str, tool_cn: &str) -> Result<String, Drif
     Ok(text)
 }
 
+/// Makes sure [`IMAGE`] is in the daemon's store, at most once per test
+/// process, and before any `docker run` names it.
+///
+/// # Why `docker run` must never be the one to pull
+///
+/// `docker run` of an absent image is not one request. The CLI asks the
+/// daemon to create the container, is told the image is not there, pulls
+/// it, and asks for the *same create again under the same name*. A test
+/// binary's rigs start on parallel threads, so on a machine without the
+/// image six `docker run`s each pulled it, the six pulls ended together,
+/// and six second creates reached the daemon in one instant. That is the
+/// run in which one rig was refused with `Conflict. The container name
+/// "/mw-wsgw-rig-…" is already in use`.
+///
+/// The pull is not what took the name. In the docker that ran (29.4.2) a
+/// create refused for want of an image fails before it reserves anything,
+/// so a name in use had been given to two creates: two rigs had drawn one
+/// name, which `unique_name` now rules out. What the pull did was line
+/// every rig's create up on the same instant and turn each `docker run`
+/// into two creates. With the image present, and `--pull never` on the
+/// `docker run` below, there is exactly one create per rig and no herd.
+///
+/// # Once, and everyone else waits
+///
+/// `OnceLock::get_or_init` runs one initialiser and blocks every other
+/// caller until it has finished, which is exactly the property needed:
+/// the first rig inspects and, if it must, pulls; the rigs on the other
+/// threads wait for that answer instead of racing it. The answer is kept
+/// for the life of the process, the failure included — a registry that
+/// refused once is reported by every rig with the same sentence rather
+/// than retried six times in parallel. One answer per process is right
+/// because [`super::docker`] settles on the same daemon every time it is
+/// called in one process.
+///
+/// # Errors
+///
+/// A string saying that the image is absent and could not be pulled, with
+/// `docker pull`'s own stderr: a registry or network failure, named as
+/// one.
+pub fn ensure_image(docker: &Docker) -> Result<(), String> {
+    static PRESENT: OnceLock<Result<(), String>> = OnceLock::new();
+    PRESENT.get_or_init(|| pull_if_absent(docker)).clone()
+}
+
+/// `docker image inspect`, and `docker pull` when that finds nothing.
+///
+/// A failed inspect is not told apart from an absent image: either way
+/// the pull is what happens next, and its error is the one worth reading.
+fn pull_if_absent(docker: &Docker) -> Result<(), String> {
+    let present = docker
+        .cmd()
+        .args(["image", "inspect", "--format", "{{.Id}}", IMAGE])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| format!("docker image inspect {IMAGE}: {e}"))?;
+    if present.success() {
+        return Ok(());
+    }
+    let pull = docker
+        .cmd()
+        .args(["pull", "--quiet", IMAGE])
+        .output()
+        .map_err(|e| format!("docker pull {IMAGE}: {e}"))?;
+    if !pull.status.success() {
+        return Err(format!(
+            "the router image {IMAGE} is not in the docker daemon's store and `docker pull` \
+             could not fetch it ({}). That is a registry or network failure, not a defect \
+             in mw-wsgw:\n{}",
+            pull.status,
+            String::from_utf8_lossy(&pull.stderr)
+        ));
+    }
+    Ok(())
+}
+
 /// A running router container, removed on drop.
 pub struct Router {
     /// `tls/127.0.0.1:<port>` — the locator every party uses, and the
@@ -248,6 +330,38 @@ impl Router {
         source_path: &Path,
         acl_tool_cn: &str,
     ) -> Result<Self, String> {
+        Self::up_named(
+            docker,
+            pki,
+            dir,
+            source_path,
+            acl_tool_cn,
+            &unique_name(CONTAINER_PREFIX),
+        )
+    }
+
+    /// [`Router::up`] with the container's name supplied.
+    ///
+    /// `up` is the only caller a rig has. This exists so that a test can
+    /// hand in a name that is already taken and watch what the error path
+    /// does with it (`rig.rs`,
+    /// `a_name_conflict_on_docker_run_leaves_no_container_behind`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Router::up`].
+    pub fn up_named(
+        docker: &Docker,
+        pki: &Pki,
+        dir: &Path,
+        source_path: &Path,
+        acl_tool_cn: &str,
+        container: &str,
+    ) -> Result<Self, String> {
+        // Before anything is created: `docker run` must find the image
+        // there and never pull it itself. See `ensure_image`.
+        ensure_image(docker)?;
+
         let source = std::fs::read_to_string(source_path).map_err(|e| {
             format!(
                 "{}: {e} — the mw-wsgw rig derives its router config from this \
@@ -262,18 +376,21 @@ impl Router {
             .map_err(|e| format!("{}: {e}", config_path.display()))?;
 
         let port = free_port()?;
-        let nanos = super::nanos();
-        let container = format!("mw-wsgw-rig-{}-{nanos:09}", std::process::id());
         // Exactly `scripts/zenoh-e2e.sh`'s arguments: the derived config
         // at the path the image is told to read, the router's credentials
         // directory as /etc/mesh/tls, and 7447 published on loopback only.
+        // Plus `--pull never`: `ensure_image` has already answered, so an
+        // image that is somehow absent now is an error to report, never a
+        // reason for the CLI to pull and create a second time.
         let run = docker
             .cmd()
             .args([
                 "run",
                 "-d",
+                "--pull",
+                "never",
                 "--name",
-                &container,
+                container,
                 "-p",
                 &format!("127.0.0.1:{port}:7447"),
                 "-v",
@@ -287,12 +404,24 @@ impl Router {
             .output()
             .map_err(|e| format!("docker run: {e}"))?;
         // The handle is built before the status is checked, so that a
-        // container which started and then failed is still removed.
+        // container which started and then failed is still removed — and
+        // so is one that was only *created*. That covers the name-conflict
+        // case too: when `docker run` is refused because the name is
+        // taken, this handle's `docker rm -f <name>` removes whatever is
+        // registered under it as the error below propagates, and `rig.rs`
+        // pins that with a real daemon. It is only right because the name
+        // is this call's alone (`unique_name`): while two rigs could draw
+        // one name, this same line would have removed the other rig's
+        // router. What it cannot reach is a create still in flight inside
+        // the daemon, which holds its name before the container is
+        // registered — `docker rm -f` answers "no such container" for it
+        // and exits 0. Nothing can be in that state under a name that was
+        // handed out once.
         let router = Router {
             endpoint: format!("tls/127.0.0.1:{port}"),
             port,
             config_path,
-            container,
+            container: container.to_owned(),
             docker: docker.clone(),
         };
         if !run.status.success() {
@@ -350,10 +479,13 @@ impl Router {
 }
 
 impl Drop for Router {
-    /// `docker rm -f`. A `Drop` that leaks a container is a bug: the next
-    /// run would collide on nothing (the name carries a nanosecond) but
-    /// the machine would accumulate stopped containers and a published
-    /// port, and `/home` on the development host is already at 89%.
+    /// `docker rm -f`, by name — which removes whatever is registered
+    /// under the name, running, exited or only created, and is therefore
+    /// also what clears the holder after a refused `docker run`. A `Drop`
+    /// that leaks a container is a bug: the next run would collide on
+    /// nothing (no name is ever handed out twice) but the machine would
+    /// accumulate stopped containers and a published port, and `/home` on
+    /// the development host is already at 89%.
     fn drop(&mut self) {
         let removed = self
             .docker
