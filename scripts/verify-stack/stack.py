@@ -17,15 +17,19 @@ def nightly_bindir():
     return os.path.join(sysroot, "lib", "rustlib", triple, "bin")
 
 
+def die(msg):
+    sys.exit(f"stack.py: {msg}")
+
+
 def archive_file(path):
     """`path` resolved (symlinks too), which must be a file under the
     working directory, or exit."""
     full = os.path.realpath(path)
     cwd = os.path.realpath(os.getcwd())
     if not full.startswith(cwd + os.sep):
-        sys.exit(f"{path}: not under the working directory")
+        die(f"{path}: not under the working directory")
     if not os.path.isfile(full):
-        sys.exit(f"{path}: not a file")
+        die(f"{path}: not a file")
     return full
 
 
