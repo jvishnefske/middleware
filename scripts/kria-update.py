@@ -139,10 +139,9 @@ def boot_scr_path(path: str, bundle: str) -> str:
     directory, symlinks resolved, so the option cannot read a file from elsewhere."""
     full = os.path.realpath(path)
     cwd = os.path.realpath(os.getcwd())
-    if os.path.commonpath([cwd, full]) != cwd:
-        inside = os.path.realpath(bundle)
-        if os.path.commonpath([inside, full]) != inside:
-            die(f"--boot-scr {path}: not under the working directory nor inside the bundle")
+    inside = os.path.realpath(bundle)
+    if not (full.startswith(cwd + os.sep) or full.startswith(inside + os.sep)):
+        die(f"--boot-scr {path}: not under the working directory nor inside the bundle")
     if not os.path.isfile(full):
         die(f"--boot-scr {path}: not a file")
     return full
