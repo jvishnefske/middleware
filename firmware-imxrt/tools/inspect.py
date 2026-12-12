@@ -83,12 +83,18 @@ def regions(g):
             print(f"  IVT header tag 0xD1, length {length}, version {data[3]:#x}")
 
 
+# Where serial devices live once a /dev/serial/by-id link is resolved:
+# Linux names them /dev/tty*, macOS /dev/cu.*.
+LINUX_TTY = "/dev/tty"
+MACOS_CU = "/dev/cu."
+
+
 def serial_path(port: str) -> str:
     """The serial device, resolved: a /dev/serial/by-id link becomes the
     /dev/tty* (Linux) or /dev/cu.* (macOS) device it names, and anything
     else is refused before it is opened."""
     full = os.path.realpath(port)
-    if not full.startswith(("/dev/tty", "/dev/cu.")):
+    if not (full.startswith(LINUX_TTY) or full.startswith(MACOS_CU)):
         sys.exit(f"--port {port}: not a serial device (/dev/tty* or /dev/cu.*)")
     return full
 
