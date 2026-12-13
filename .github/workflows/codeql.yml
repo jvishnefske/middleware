@@ -90,7 +90,7 @@ jobs:
     outputs:
       languages: ${{ steps.pick.outputs.languages }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The pull request's base commit has to be in the history for the
           # diff below. The repository is about 16 MiB, so a full clone
@@ -175,7 +175,7 @@ jobs:
       matrix:
         language: ${{ fromJSON(needs.changes.outputs.languages) }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Rust is the slow language here, and the extractor's own timings say
       # where the time goes: of a 15m22s extraction, `LoadManifest` -- cargo
