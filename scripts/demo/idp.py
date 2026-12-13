@@ -121,7 +121,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle(self):
         # The handshake, here in this request's thread rather than in the
-        # server's accept loop (`serve_tls`). A client that fails it gets
+        # server's accept loop (see main). A client that fails it gets
         # one log line, not a traceback.
         try:
             self.request.do_handshake()
@@ -355,15 +355,13 @@ class Handler(BaseHTTPRequestHandler):
         )
 
 
-def serve_tls(srv: ThreadingHTTPServer, cert: str, key: str) -> None:
-    """Puts TLS on `srv`'s listening socket: TLS 1.2 or later, with the
-    certificate chain in `cert` and its key in `key`. The handshake runs in
-    each request's own thread (`Handler.setup`), so a client that connects
-    and says nothing holds up only itself."""
+def tls_context(cert: str, key: str) -> ssl.SSLContext:
+    """The server's TLS settings: TLS 1.2 or later, with the certificate
+    chain in `cert` and its key in `key`."""
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(cert, key)
-    srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
+    return ctx
 
 
 def main() -> int:
@@ -382,12 +380,15 @@ def main() -> int:
     # loopback address and nothing else, and it hands out tokens, so it
     # speaks HTTPS only, with the certificate the demo or the rig minted.
     ISSUER = f"https://127.0.0.1:{a.port}{REALM}"
-    srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
-    serve_tls(srv, a.tls_cert, a.tls_key)
+    httpd = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
+    # The handshake runs in each request's own thread (Handler.handle), so
+    # a client that connects and says nothing holds up only itself.
+    tls = tls_context(a.tls_cert, a.tls_key)
+    httpd.socket = tls.wrap_socket(httpd.socket, server_side=True, do_handshake_on_connect=False)
     log(f"issuer {ISSUER}")
-    with srv:  # closes the listening socket however the loop ends
+    with httpd:  # closes the listening socket however the loop ends
         try:
-            srv.serve_forever()
+            httpd.serve_forever()
         except KeyboardInterrupt:
             pass
     return 0
