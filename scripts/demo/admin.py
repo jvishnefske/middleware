@@ -173,7 +173,7 @@ class Handler(BaseHTTPRequestHandler):
         # one log line, not a traceback.
         try:
             self.request.do_handshake()
-        except (ssl.SSLError, OSError) as e:
+        except OSError as e:  # ssl.SSLError is an OSError
             log(f"TLS handshake with {self.client_address[0]} failed: {e}")
             self.close_connection = True
             return
