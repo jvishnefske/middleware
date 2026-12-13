@@ -151,15 +151,13 @@ def idp_tls(cafile: str | None) -> ssl.SSLContext:
     return ctx
 
 
-def serve_tls(srv: ThreadingHTTPServer, cert: str, key: str) -> None:
-    """Puts TLS on `srv`'s listening socket: TLS 1.2 or later, with the
-    certificate chain in `cert` and its key in `key`. The handshake runs in
-    each request's own thread (`Handler.setup`), so a client that connects
-    and says nothing holds up only itself."""
+def tls_context(cert: str, key: str) -> ssl.SSLContext:
+    """The server's TLS settings: TLS 1.2 or later, with the certificate
+    chain in `cert` and its key in `key`."""
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(cert, key)
-    srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
+    return ctx
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -169,7 +167,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle(self):
         # The handshake, here in this request's thread rather than in the
-        # server's accept loop (`serve_tls`). A client that fails it gets
+        # server's accept loop (see main). A client that fails it gets
         # one log line, not a traceback.
         try:
             self.request.do_handshake()
@@ -288,12 +286,15 @@ def main() -> int:
     # A demo stand-in, so this machine only: the server binds the loopback
     # address and nothing else, and since it answers with certificates and
     # reads bearer tokens it speaks HTTPS only.
-    srv = ThreadingHTTPServer((LOOPBACK, a.port), Handler)
-    serve_tls(srv, a.tls_cert, a.tls_key)
+    httpd = ThreadingHTTPServer((LOOPBACK, a.port), Handler)
+    # The handshake runs in each request's own thread (Handler.handle), so
+    # a client that connects and says nothing holds up only itself.
+    tls = tls_context(a.tls_cert, a.tls_key)
+    httpd.socket = tls.wrap_socket(httpd.socket, server_side=True, do_handshake_on_connect=False)
     log(f"listening on https://{LOOPBACK}:{a.port}; may enrol: {', '.join(sorted(CFG['allow']))}")
-    with srv:  # closes the listening socket however the loop ends
+    with httpd:  # closes the listening socket however the loop ends
         try:
-            srv.serve_forever()
+            httpd.serve_forever()
         except KeyboardInterrupt:
             pass
     return 0
