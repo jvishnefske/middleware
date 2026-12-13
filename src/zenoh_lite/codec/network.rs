@@ -484,9 +484,14 @@ fn write_node_id(
 /// Reads the extensions of a network message: the common ones into
 /// `exts`, the others through `other` (which returns `false` for an id it
 /// does not know, so the extension is skipped or refused as mandatory).
+/// `node_id` is false for the messages that carry no node id extension
+/// (Response, ResponseFinal, OAM): there, as in `zenoh-codec`, its id is
+/// an unknown mandatory extension and refused, rather than read into a
+/// field the message never writes back.
 fn read_net_exts<'a, F>(
     r: &mut Reader<'a>,
     present: bool,
+    node_id: bool,
     exts: &mut NetExts<'a>,
     mut other: F,
 ) -> Result<(), CodecError>
@@ -499,7 +504,7 @@ where
         match e.id {
             EXT_QOS => exts.qos = e.z64()? as u8,
             EXT_TSTAMP => exts.timestamp = Some(read_tstamp(e.zbuf()?)?),
-            EXT_NODE_ID => exts.node_id = e.z64()? as u16,
+            EXT_NODE_ID if node_id => exts.node_id = e.z64()? as u16,
             _ => {
                 if !other(&e)? {
                     e.skip()?;
@@ -871,7 +876,7 @@ impl<'a> Push<'a> {
     fn read(r: &mut Reader<'a>, h: u8) -> Result<Self, CodecError> {
         let wire_expr = WireExpr::read(r, has(h, FLAG_N), has(h, FLAG_M))?;
         let mut exts = NetExts::DEFAULT;
-        read_net_exts(r, has(h, FLAG_Z), &mut exts, |_| Ok(false))?;
+        read_net_exts(r, has(h, FLAG_Z), true, &mut exts, |_| Ok(false))?;
         let body = PushBody::read(r)?;
         Ok(Push {
             wire_expr,
@@ -923,7 +928,7 @@ impl<'a> Request<'a> {
         let wire_expr = WireExpr::read(r, has(h, FLAG_N), has(h, FLAG_M))?;
         let mut exts = NetExts::DEFAULT;
         let (mut target, mut budget, mut timeout_ms) = (QueryTarget::BestMatching, None, None);
-        read_net_exts(r, has(h, FLAG_Z), &mut exts, |e| {
+        read_net_exts(r, has(h, FLAG_Z), true, &mut exts, |e| {
             match e.id {
                 EXT_TARGET => {
                     target = match e.z64()? {
@@ -993,7 +998,7 @@ impl<'a> Response<'a> {
         let wire_expr = WireExpr::read(r, has(h, FLAG_N), has(h, FLAG_M))?;
         let mut exts = NetExts::DEFAULT;
         let mut responder = None;
-        read_net_exts(r, has(h, FLAG_Z), &mut exts, |e| {
+        read_net_exts(r, has(h, FLAG_Z), false, &mut exts, |e| {
             if e.id == EXT_RESPONDER {
                 let mut er = Reader::new(e.zbuf()?);
                 responder = Some(EntityGlobalId::read(&mut er)?);
@@ -1028,7 +1033,7 @@ impl<'a> ResponseFinal<'a> {
     fn read(r: &mut Reader<'a>, h: u8) -> Result<Self, CodecError> {
         let rid = r.zu32()?;
         let mut exts = NetExts::DEFAULT;
-        read_net_exts(r, has(h, FLAG_Z), &mut exts, |_| Ok(false))?;
+        read_net_exts(r, has(h, FLAG_Z), false, &mut exts, |_| Ok(false))?;
         Ok(ResponseFinal { rid, exts })
     }
 }
@@ -1270,7 +1275,7 @@ impl<'a> Declare<'a> {
             None
         };
         let mut exts = NetExts::DEFAULT;
-        read_net_exts(r, has(h, FLAG_Z), &mut exts, |_| Ok(false))?;
+        read_net_exts(r, has(h, FLAG_Z), true, &mut exts, |_| Ok(false))?;
         let body = DeclareBody::read(r)?;
         Ok(Declare {
             interest_id,
@@ -1348,7 +1353,7 @@ impl<'a> Interest<'a> {
             }
         }
         let mut exts = NetExts::DEFAULT;
-        read_net_exts(r, has(h, 1 << 7), &mut exts, |_| Ok(false))?;
+        read_net_exts(r, has(h, 1 << 7), true, &mut exts, |_| Ok(false))?;
         Ok(Interest {
             id,
             mode,
@@ -1385,7 +1390,7 @@ impl<'a> NetworkMessage<'a> {
             id::OAM => {
                 let _id = r.zint_max(u64::from(u16::MAX))?;
                 let mut exts = NetExts::DEFAULT;
-                read_net_exts(r, has(h, FLAG_Z), &mut exts, |_| Ok(false))?;
+                read_net_exts(r, has(h, FLAG_Z), false, &mut exts, |_| Ok(false))?;
                 super::transport::skip_oam_body(r, h)?;
                 NetworkMessage::Oam
             }

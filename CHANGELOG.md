@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fuzzing for the parsers, and a Zenoh decode fix it found
+
+- New `fuzz/` (cargo-fuzz, its own workspace) with six targets: DNS/mDNS messages, the `zenoh_lite` codec (batches and network messages), the serial/UDP framing and COBS, the key-value and ESP-NOW RPC wire formats, the key-value log, and keys with the Zenoh attachment and key-expression formats. Each checks round trips and invariants, not only the absence of panics (`fuzz/README.md`).
+- `.github/workflows/fuzz.yml` runs each target for a minute on pull requests and pushes to `main`, ten minutes each in a daily run that keeps its corpus in the Actions cache, and uploads crash inputs.
+- Fixed in `zenoh_lite::codec::network`: Response, ResponseFinal and network OAM messages took a node id extension (0x33) and read it into `exts.node_id`, which writing the message then dropped. Those messages carry no node id; `zenoh-codec` refuses the extension as an unknown mandatory one, and so does this codec now (`CodecError::Mandatory`). Push, Request, Declare and Interest read it as before. Test: `zn1_node_id_extension_is_refused_where_the_message_has_none`, checked against `zenoh-codec`.
+
 ### The demo's identity provider and enrolment server speak HTTPS only
 
 - `scripts/demo/idp.py` and `scripts/demo/admin.py` take `--tls-cert` and `--tls-key` (both required) and serve HTTPS only, TLS 1.2 or later. A plain-HTTP request or a client that does not trust the certificate is refused and logged; the handshake runs in the request's own thread with a 30-second timeout, so a silent client holds up nobody else. `admin.py` takes `--idp-ca` for the provider's CA and refuses an `--idp` that is not `https://`.
