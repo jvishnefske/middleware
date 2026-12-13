@@ -137,6 +137,7 @@ async fn run() -> Result<(), String> {
         &config.policy.issuer,
         config.introspect_id.clone(),
         config.introspect_secret.clone(),
+        config.auth_ca.as_deref(),
     )?);
 
     // The configuration, logged in full -- and it holds no secret that

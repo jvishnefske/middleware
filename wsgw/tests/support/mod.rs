@@ -404,7 +404,7 @@ impl Rig {
             &node::Options::default(),
         )
         .map_err(|e| format!("{e}\n--- router log ---\n{}", router.logs()))?;
-        let idp = idp::Idp::up(&tools.repo, &dir)?;
+        let idp = idp::Idp::up(&tools.repo, &dir, &pki.idp)?;
 
         Ok(Rig {
             node,
@@ -541,8 +541,17 @@ impl Rig {
             .to_str()
             .ok_or_else(|| "the operator credentials path is not UTF-8".to_owned())?
             .to_owned();
+        let auth_ca = self
+            .idp
+            .ca
+            .to_str()
+            .ok_or_else(|| "the identity provider's CA path is not UTF-8".to_owned())?
+            .to_owned();
         Ok(vec![
             ("MW_AUTH_ISSUER".to_owned(), self.issuer().to_owned()),
+            // The provider serves HTTPS with a certificate from the rig's
+            // own hierarchy, so the endpoint is told which CA to trust.
+            ("MW_AUTH_CA".to_owned(), auth_ca),
             (
                 "MW_WSGW_INTROSPECT_CLIENT".to_owned(),
                 idp::INTROSPECT_CLIENT.to_owned(),

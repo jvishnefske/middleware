@@ -52,6 +52,12 @@ pub const ENV_ISSUER: &str = "MW_AUTH_ISSUER";
 pub const ENV_CLIENT_ID: &str = "MW_AUTH_CLIENT_ID";
 /// Where the tokens are kept.
 pub const ENV_STORE: &str = "MW_AUTH_STORE";
+/// A PEM file of the CA certificate(s) that the issuer's and the
+/// enrolment server's HTTPS certificates chain to. Set, mwctl trusts those
+/// and nothing else for both; unset, the system's trusted CAs. For a
+/// provider whose CA is not a public one, such as the demo's
+/// (`scripts/demo/demo.sh`). The same variable `mw-wsgw` reads.
+pub const ENV_CA: &str = "MW_AUTH_CA";
 /// The client when [`ENV_CLIENT_ID`] is unset.
 pub const DEFAULT_CLIENT_ID: &str = "mwctl";
 /// The scopes asked for: the services check the email.
@@ -605,15 +611,46 @@ pub fn forget(cfg: &Config) -> Result<Option<Tokens>, String> {
 
 /// The HTTP client every request here and in [`crate::enroll`] uses:
 /// 20-second timeout, no redirects (one could carry a POSTed token
-/// elsewhere), and mwctl's user agent.
+/// elsewhere), mwctl's user agent, and the CAs [`ENV_CA`] names when it is
+/// set.
 pub(crate) fn client() -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder()
+    let ca = std::env::var_os(ENV_CA)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    client_trusting(ca.as_deref())
+}
+
+/// [`client`], trusting only the CA certificates in `ca` when given.
+fn client_trusting(ca: Option<&Path>) -> Result<reqwest::blocking::Client, String> {
+    let mut builder = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(20))
         // A redirect could carry a POSTed code or refresh token elsewhere.
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent(concat!("mwctl/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|e| format!("HTTP client: {e}"))
+        .user_agent(concat!("mwctl/", env!("CARGO_PKG_VERSION")));
+    if let Some(path) = ca {
+        builder = builder.tls_certs_only(ca_roots(path)?);
+    }
+    builder.build().map_err(|e| format!("HTTP client: {e}"))
+}
+
+/// The CA certificates in the PEM file at `path`, for [`ENV_CA`].
+///
+/// # Errors
+///
+/// A sentence naming the variable and the file when it cannot be read, is
+/// not PEM, or holds no certificate: a CA file that silently trusted
+/// nothing would fail every request with an error about TLS.
+fn ca_roots(path: &Path) -> Result<Vec<reqwest::Certificate>, String> {
+    let pem = std::fs::read(path).map_err(|e| format!("{ENV_CA} {}: {e}", path.display()))?;
+    let roots = reqwest::Certificate::from_pem_bundle(&pem)
+        .map_err(|e| format!("{ENV_CA} {}: {}", path.display(), e.without_url()))?;
+    if roots.is_empty() {
+        return Err(format!(
+            "{ENV_CA} {}: no PEM certificate in it",
+            path.display()
+        ));
+    }
+    Ok(roots)
 }
 
 fn send(req: reqwest::blocking::RequestBuilder, what: &str) -> Result<(u16, Value), String> {
@@ -888,6 +925,34 @@ mod tests {
         let d = std::env::temp_dir().join(format!("mwctl-auth-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    /// A self-signed CA certificate (public half only, no key kept), for
+    /// the [`ENV_CA`] tests.
+    const TEST_CA: &str = "-----BEGIN CERTIFICATE-----\nMIIBvzCCAWWgAwIBAgIUAMWh0PA8eZLqbHpc8KicuuuCpP8wCgYIKoZIzj0EAwIw\nLTErMCkGA1UEAwwibXdjdGwgdGVzdCBDQSAoTVdfQVVUSF9DQSBmaXh0dXJlKTAe\nFw0yNjEyMTMxNDM4MjhaFw0zNjEyMTAxNDM4MjhaMC0xKzApBgNVBAMMIm13Y3Rs\nIHRlc3QgQ0EgKE1XX0FVVEhfQ0EgZml4dHVyZSkwWTATBgcqhkjOPQIBBggqhkjO\nPQMBBwNCAAQMNECPIIdcPZzLQhtgMjahK+SkXw5vMqrtJ2pQMSQULL/AnYiZY3cE\na+5b+5PzLdC7f7+7HbNlGs/zj51MS5MJo2MwYTAdBgNVHQ4EFgQU+A6vzIauPC3F\nA9hw3ZjR+w+vwOIwHwYDVR0jBBgwFoAU+A6vzIauPC3FA9hw3ZjR+w+vwOIwDwYD\nVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAgQwCgYIKoZIzj0EAwIDSAAwRQIg\nZI35vVF80y6sVHiQZ31R7OQSH+U5cmybvGMr50DnlR8CIQD6JQ+KGNAJarZSikfC\n7cJtOsYou6JXblIxU61eGvRgyg==\n-----END CERTIFICATE-----\n";
+
+    #[test]
+    fn the_ca_file_is_optional_and_must_hold_a_certificate() {
+        client_trusting(None).expect("the system's CAs");
+        let d = tmp("ca");
+        std::fs::create_dir_all(&d).unwrap();
+
+        let e = client_trusting(Some(&d.join("missing.pem"))).expect_err("no file");
+        assert!(
+            e.starts_with("MW_AUTH_CA ") && e.contains("missing.pem"),
+            "{e}"
+        );
+
+        let empty = d.join("empty.pem");
+        std::fs::write(&empty, "not a certificate\n").unwrap();
+        let e = client_trusting(Some(&empty)).expect_err("no certificate in it");
+        assert!(e.contains("no PEM certificate"), "{e}");
+
+        let good = d.join("ca.pem");
+        std::fs::write(&good, TEST_CA).unwrap();
+        assert_eq!(ca_roots(&good).expect("one root").len(), 1);
+        client_trusting(Some(&good)).expect("a client trusting that CA alone");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

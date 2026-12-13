@@ -39,7 +39,7 @@ build: tens of minutes, then cached. Everything lives in `target/demo`
 `DEMO_IDP_PORT` and `DEMO_ADMIN_PORT`. `DEMO_KEEP=1 just demo` leaves it up.
 
 The demo names its own servers in the environment of each command it runs
-(`MW_AUTH_ISSUER`, `MW_ADMIN_URL`, `MW_ZENOH_ROUTER`). The environment comes
+(`MW_AUTH_ISSUER`, `MW_ADMIN_URL`, `MW_ZENOH_ROUTER`, `MW_AUTH_CA`). The environment comes
 before `~/.config/mwctl/remote.env`, so servers stored with `just remote` do
 not change what the demo talks to.
 
@@ -52,7 +52,10 @@ not change what the demo talks to.
    `deploy/zenoh/mtls/zenohd.json5` (default deny, a role per certificate CN),
    with this demo's CNs filled in.
 3. **OAuth.** `idp.py` is a small stand-in for Keycloak: discovery, the device
-   grant, refresh, revocation and introspection. `admin.py` is the enrolment
+   grant, refresh, revocation and introspection. Both it and `admin.py` speak
+   HTTPS only, with a loopback certificate from a throwaway CA the demo makes in
+   `target/demo/tls`; `mwctl` and `just provision` trust that CA, and only it,
+   through `MW_AUTH_CA`. `admin.py` is the enrolment
    server (`MW_ADMIN_URL`): it asks the provider whether the bearer token is
    active, requires the user to be an allowed enroller, checks the CN is a node
    name, and has `mw-pki` sign the CSR with the token-held CA key. A repeated
@@ -92,6 +95,7 @@ not change what the demo talks to.
 | SoftHSM token | an HSM or a TPM (`docs/pki-ceremony.md`) |
 | `idp.py` | Keycloak or another OpenID Connect provider (`MW_AUTH_ISSUER`) |
 | `admin.py` | the admin server behind `MW_ADMIN_URL` (same `/api/enroll`) |
+| the throwaway TLS CA in `MW_AUTH_CA` | the public roots (leave `MW_AUTH_CA` unset), or your own CA |
 | QEMU VM, file key | a board; on x86 with `mw.x86.tpm.enable` the key is in the TPM |
 | the CA pinned by `MW_PKI_CA` | the same, or `MW_MESH_CA_SHA256` |
 

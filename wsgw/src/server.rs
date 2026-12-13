@@ -67,7 +67,7 @@
 //! password).
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -123,6 +123,12 @@ pub const ENV_TLS_DIR: &str = "MW_ZENOH_TLS_DIR";
 /// The node this endpoint serves, 16 lowercase hex digits (module docs on
 /// why this exists and where else it needs listing).
 pub const ENV_NODE: &str = "MW_WSGW_NODE";
+/// A PEM file of the CA certificate(s) the issuer's HTTPS certificate
+/// chains to. Set, introspection trusts those and nothing else; unset, the
+/// system's trusted CAs. For an issuer whose CA is not a public one, such
+/// as the demo's (`scripts/demo/demo.sh`) and the test rig's. The same
+/// variable `mwctl` reads.
+pub const ENV_AUTH_CA: &str = "MW_AUTH_CA";
 
 /// Loopback: something in front terminates TLS, so binding a routable
 /// address is a deliberate choice rather than the default. The same
@@ -178,6 +184,9 @@ pub struct Config {
     pub router: String,
     /// `MW_ZENOH_TLS_DIR`.
     pub tls_dir: PathBuf,
+    /// `MW_AUTH_CA`: the CA file introspection trusts, when not the
+    /// system's.
+    pub auth_ca: Option<PathBuf>,
 }
 
 impl Config {
@@ -256,6 +265,7 @@ impl Config {
             node_id,
             router,
             tls_dir: PathBuf::from(tls_dir),
+            auth_ca: get(ENV_AUTH_CA).map(PathBuf::from),
         })
     }
 }
@@ -345,6 +355,26 @@ pub async fn check<I: Introspect + ?Sized>(
     }
 }
 
+/// The CA certificates in the PEM file at `path`, for [`ENV_AUTH_CA`].
+///
+/// # Errors
+///
+/// A sentence naming the variable and the file when it cannot be read, is
+/// not PEM, or holds no certificate: a CA file that silently trusted
+/// nothing would refuse every operator with an error about TLS.
+pub fn issuer_roots(path: &Path) -> Result<Vec<reqwest::Certificate>, String> {
+    let pem = std::fs::read(path).map_err(|e| format!("{ENV_AUTH_CA} {}: {e}", path.display()))?;
+    let roots = reqwest::Certificate::from_pem_bundle(&pem)
+        .map_err(|e| format!("{ENV_AUTH_CA} {}: {}", path.display(), e.without_url()))?;
+    if roots.is_empty() {
+        return Err(format!(
+            "{ENV_AUTH_CA} {}: no PEM certificate in it",
+            path.display()
+        ));
+    }
+    Ok(roots)
+}
+
 /// RFC 7662 against a Keycloak realm, over `reqwest`'s async client.
 pub struct Keycloak {
     client: reqwest::Client,
@@ -354,17 +384,28 @@ pub struct Keycloak {
 }
 
 impl Keycloak {
-    /// An introspection client for `issuer`.
+    /// An introspection client for `issuer`, trusting only the CA
+    /// certificates in `ca` when it is given ([`ENV_AUTH_CA`]) and the
+    /// system's otherwise.
     ///
     /// # Errors
     ///
-    /// When the HTTP client cannot be built (no usable TLS backend, no
-    /// resolver). The message is `reqwest`'s own with its URL removed —
-    /// the same precaution `mwctl` takes, because a URL can carry a query
-    /// string.
-    pub fn new(issuer: &str, id: String, secret: Secret) -> Result<Keycloak, String> {
-        let client = reqwest::Client::builder()
-            .timeout(INTROSPECT_TIMEOUT)
+    /// When `ca` cannot be read or holds no certificate ([`issuer_roots`]),
+    /// or the HTTP client cannot be built (no usable TLS backend, no
+    /// resolver). The client's message is `reqwest`'s own with its URL
+    /// removed — the same precaution `mwctl` takes, because a URL can carry
+    /// a query string.
+    pub fn new(
+        issuer: &str,
+        id: String,
+        secret: Secret,
+        ca: Option<&Path>,
+    ) -> Result<Keycloak, String> {
+        let mut builder = reqwest::Client::builder().timeout(INTROSPECT_TIMEOUT);
+        if let Some(path) = ca {
+            builder = builder.tls_certs_only(issuer_roots(path)?);
+        }
+        let client = builder
             .build()
             .map_err(|e| format!("{}", e.without_url()))?;
         Ok(Keycloak {
@@ -1732,8 +1773,13 @@ mod tests {
 
     #[test]
     fn the_introspection_url_is_the_issuer_plus_the_rfc_7662_path() {
-        let k = Keycloak::new(ISSUER, "mw-wsgw".to_owned(), Secret::new("s".to_owned()))
-            .expect("a client");
+        let k = Keycloak::new(
+            ISSUER,
+            "mw-wsgw".to_owned(),
+            Secret::new("s".to_owned()),
+            None,
+        )
+        .expect("a client");
         assert_eq!(
             k.url(),
             "http://127.0.0.1:18080/realms/fleet/protocol/openid-connect/token/introspect"
@@ -1743,6 +1789,7 @@ mod tests {
             "http://127.0.0.1:18080/realms/fleet/",
             "mw-wsgw".to_owned(),
             Secret::new("s".to_owned()),
+            None,
         )
         .expect("a client");
         assert_eq!(
@@ -1750,6 +1797,80 @@ mod tests {
             "http://127.0.0.1:18080/realms/fleet/protocol/openid-connect/token/introspect"
         );
         assert_eq!(INTROSPECT_PATH, "/protocol/openid-connect/token/introspect");
+    }
+
+    #[test]
+    fn the_issuers_ca_is_optional_and_comes_from_mw_auth_ca() {
+        assert_eq!(config().auth_ca, None, "unset: the system's CAs");
+        let mut pairs = env_pairs();
+        pairs.push((ENV_AUTH_CA, "/etc/mw-wsgw/issuer-ca.pem"));
+        let c = Config::from_env(env(&pairs)).expect("configured");
+        assert_eq!(
+            c.auth_ca.as_deref(),
+            Some(Path::new("/etc/mw-wsgw/issuer-ca.pem"))
+        );
+        // Blank is unset, as everywhere else in the table.
+        let mut pairs = env_pairs();
+        pairs.push((ENV_AUTH_CA, "  "));
+        let c = Config::from_env(env(&pairs)).expect("configured");
+        assert_eq!(c.auth_ca, None);
+    }
+
+    #[test]
+    fn the_issuers_ca_file_must_hold_a_certificate() {
+        let dir = std::env::temp_dir().join(format!(
+            "mw-wsgw-issuer-ca-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("a scratch dir");
+
+        // Missing: refused, naming the variable and the file.
+        let missing = dir.join("missing.pem");
+        let e = issuer_roots(&missing).expect_err("no file");
+        assert!(
+            e.starts_with("MW_AUTH_CA ") && e.contains("missing.pem"),
+            "{e}"
+        );
+
+        // Present but with no certificate in it: refused, not trusted-nothing.
+        let empty = dir.join("empty.pem");
+        std::fs::write(&empty, "not a certificate\n").expect("written");
+        let e = issuer_roots(&empty).expect_err("no certificate");
+        assert!(e.contains("no PEM certificate"), "{e}");
+        let e = Keycloak::new(
+            ISSUER,
+            "mw-wsgw".to_owned(),
+            Secret::new("s".to_owned()),
+            Some(&empty),
+        )
+        .err()
+        .expect("a client that would trust nothing is not built");
+        assert!(e.contains("MW_AUTH_CA"), "{e}");
+
+        // A CA certificate: one root, and a client is built on it.
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+        let mut params = rcgen::CertificateParams::new(Vec::new()).expect("params");
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca = params.self_signed(&key).expect("a CA certificate");
+        let good = dir.join("ca.pem");
+        std::fs::write(&good, ca.pem()).expect("written");
+        assert_eq!(issuer_roots(&good).expect("one root").len(), 1);
+        let k = Keycloak::new(
+            "https://127.0.0.1:18080/realms/fleet",
+            "mw-wsgw".to_owned(),
+            Secret::new("s".to_owned()),
+            Some(&good),
+        )
+        .expect("a client trusting that CA alone");
+        assert_eq!(
+            k.url(),
+            "https://127.0.0.1:18080/realms/fleet/protocol/openid-connect/token/introspect"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

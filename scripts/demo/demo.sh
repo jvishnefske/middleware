@@ -37,7 +37,12 @@ HUB=${DEMO_HUB_PORT:-7457}
 NODEP=${DEMO_NODE_PORT:-17447}
 IDPP=${DEMO_IDP_PORT:-18080}
 ADMP=${DEMO_ADMIN_PORT:-18081}
-ISSUER=http://127.0.0.1:$IDPP/realms/demo
+ISSUER=https://127.0.0.1:$IDPP/realms/demo
+# Both demo servers speak HTTPS only, with a loopback certificate from a
+# throwaway CA (tls() makes it). mwctl and just provision trust that CA, and
+# only it, through MW_AUTH_CA; curl and python here are given it directly.
+TLS=$W/tls
+export MW_AUTH_CA=$TLS/ca
 HUB_CONTAINER=mw-demo-hub
 FLAKE=${DEMO_FLAKE:-.}
 TARGET=${CARGO_TARGET_DIR:-$ROOT/target}/release
@@ -114,7 +119,7 @@ login_as() {
   done
   [ -n "$code" ] || { kill "$pid" 2>/dev/null; return 1; }
   # What a browser would do: open the verification page and sign in.
-  curl -fsS -X POST "$ISSUER/device" --data-urlencode "user_code=$code" \
+  curl -fsS --cacert "$TLS/ca" -X POST "$ISSUER/device" --data-urlencode "user_code=$code" \
     --data-urlencode "username=$user" --data-urlencode "password=$pass" >/dev/null || true
   wait "$pid"
 }
@@ -122,15 +127,16 @@ login_as() {
 enroll_status() { # <store-dir> -> prints the HTTP status of an enrolment request
   local dir=$1 token cn=kd240-$ID
   token=$(MW_AUTH_ISSUER=$ISSUER MW_AUTH_STORE=$dir/auth.json "$MWCTL" auth token 2>/dev/null) || token=""
-  python3 -I - "$ADMP" "${token:--}" "$cn" "$W/pki/probe.csr" <<'EOF'
-import json, sys, urllib.request, urllib.error
+  python3 -I - "$ADMP" "${token:--}" "$cn" "$W/pki/probe.csr" "$TLS/ca" <<'EOF'
+import json, ssl, sys, urllib.request, urllib.error
 port, tok, cn, csr = sys.argv[1], sys.argv[2], sys.argv[3], open(sys.argv[4]).read()
+tls = ssl.create_default_context(cafile=sys.argv[5])
 h = {"Content-Type": "application/json"}
 if tok != "-":
     h["Authorization"] = "Bearer " + tok
-r = urllib.request.Request(f"http://127.0.0.1:{port}/api/enroll", json.dumps({"cn": cn, "csr": csr}).encode(), h)
+r = urllib.request.Request(f"https://127.0.0.1:{port}/api/enroll", json.dumps({"cn": cn, "csr": csr}).encode(), h)
 try:
-    print(urllib.request.urlopen(r, timeout=30).status)
+    print(urllib.request.urlopen(r, timeout=30, context=tls).status)
 except urllib.error.HTTPError as e:
     print(e.code)
 EOF
@@ -203,17 +209,36 @@ hub() {
   pass "the hub listens on tls/127.0.0.1:$HUB, client certificates required"
 }
 
+# tls: a throwaway CA and one loopback server certificate (127.0.0.1 and
+# localhost, serverAuth) that both demo servers present. Nothing else trusts
+# this CA; it lives and dies with $W.
+tls() {
+  rm -rf "$TLS" && mkdir -p "$TLS" && chmod 700 "$TLS"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 7 \
+    -subj "/CN=mw demo TLS CA" -keyout "$TLS/ca.key" -out "$TLS/ca" \
+    -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign" 2>/dev/null &&
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+    -subj "/CN=127.0.0.1" -keyout "$TLS/key" -out "$TLS/req" 2>/dev/null &&
+  openssl x509 -req -in "$TLS/req" -CA "$TLS/ca" -CAkey "$TLS/ca.key" -CAcreateserial -days 7 \
+    -extfile <(printf 'subjectAltName=IP:127.0.0.1,DNS:localhost\nextendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:FALSE\n') \
+    -out "$TLS/cert" 2>/dev/null || die "could not make the demo TLS certificate (openssl)"
+  rm -f "$TLS/req"
+}
+
 oauth() {
   say "OAuth: the identity provider and the enrolment server"
   mkdir -p "$W/run" "$W/log"
-  python3 "$ROOT/scripts/demo/idp.py" --port "$IDPP" > "$W/log/idp.log" 2>&1 &
+  tls
+  python3 "$ROOT/scripts/demo/idp.py" --port "$IDPP" --tls-cert "$TLS/cert" --tls-key "$TLS/key" \
+    > "$W/log/idp.log" 2>&1 &
   echo $! > "$W/run/idp.pid"
-  python3 "$ROOT/scripts/demo/admin.py" --port "$ADMP" --idp "$ISSUER" --pki-dir "$W/pki" \
+  python3 "$ROOT/scripts/demo/admin.py" --port "$ADMP" --tls-cert "$TLS/cert" --tls-key "$TLS/key" \
+    --idp "$ISSUER" --idp-ca "$TLS/ca" --pki-dir "$W/pki" \
     --mw-pki "$MW_PKI_BIN" --allow operator@demo.local > "$W/log/admin.log" 2>&1 &
   echo $! > "$W/run/admin.pid"
-  wait_for 20 "the identity provider" curl -fsS "http://127.0.0.1:$IDPP/healthz" || die "idp"
-  wait_for 20 "the enrolment server" curl -fsS "http://127.0.0.1:$ADMP/healthz" || die "admin"
-  pass "provider at $ISSUER; enrolment server at http://127.0.0.1:$ADMP (operator@demo.local may enrol)"
+  wait_for 20 "the identity provider" curl -fsS --cacert "$TLS/ca" "https://127.0.0.1:$IDPP/healthz" || die "idp"
+  wait_for 20 "the enrolment server" curl -fsS --cacert "$TLS/ca" "https://127.0.0.1:$ADMP/healthz" || die "admin"
+  pass "provider at $ISSUER; enrolment server at https://127.0.0.1:$ADMP, both HTTPS only (operator@demo.local may enrol)"
 }
 
 vm() {
@@ -254,7 +279,7 @@ provision() {
   (
     cd "$ROOT" || exit 2
     MW_HIL_LAN="zenoh:tcp/127.0.0.1:$NODEP@$ID" MW_ZENOH_ROUTER="tls/10.0.2.2:$HUB" \
-    MW_ADMIN_URL="http://127.0.0.1:$ADMP" MW_AUTH_ISSUER="$ISSUER" MW_AUTH_STORE="$W/auth/operator/auth.json" \
+    MW_ADMIN_URL="https://127.0.0.1:$ADMP" MW_AUTH_ISSUER="$ISSUER" MW_AUTH_STORE="$W/auth/operator/auth.json" \
     MW_PKI_CA="$W/pki/ca/ca.crt" \
       just provision --env-only --enroll-lan --all --no-mdns --mwctl "$MWCTL"
   ) > "$out" 2>&1
@@ -287,7 +312,7 @@ verify() {
   login_as intruder@demo.local intruder-pass "$W/auth/intruder" >/dev/null 2>&1
   code=$(enroll_status "$W/auth/intruder")
   [ "$code" = 403 ] && pass "a signed-in user who may not enrol is refused (403)" || fail "the intruder's enrolment answered $code, not 403"
-  code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$IDPP/realms/demo/device" \
+  code=$(curl -s --cacert "$TLS/ca" -o /dev/null -w '%{http_code}' -X POST "$ISSUER/device" \
     -d "user_code=NOPE-NOPE&username=operator@demo.local&password=wrong")
   [ "$code" = 400 ] || [ "$code" = 401 ] && pass "the provider refuses a bad code or password ($code)" || fail "the provider answered $code"
 

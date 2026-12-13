@@ -80,6 +80,7 @@ impl Endpoint {
                 &config.policy.issuer,
                 config.introspect_id.clone(),
                 config.introspect_secret.clone(),
+                config.auth_ca.as_deref(),
             )
             .expect("an introspection client"),
         );
