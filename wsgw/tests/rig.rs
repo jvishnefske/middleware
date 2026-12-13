@@ -88,6 +88,7 @@ fn the_rigs_endpoint_environment_uses_the_endpoints_own_variable_names() {
     assert_eq!(s::ENV_ROUTER, "MW_ZENOH_ROUTER");
     assert_eq!(s::ENV_TLS_DIR, "MW_ZENOH_TLS_DIR");
     assert_eq!(s::ENV_NODE, "MW_WSGW_NODE");
+    assert_eq!(s::ENV_AUTH_CA, "MW_AUTH_CA");
     // `MW_WSGW_ALLOW_KEYS` is the one §3 variable the rig leaves unset on
     // purpose: unset takes the endpoint's default key set, while
     // set-but-empty allows none. A rig that set it to "" would refuse
@@ -593,6 +594,7 @@ async fn the_rig_brings_up_a_real_router_node_and_identity_provider() {
     assert_eq!(
         names,
         [
+            "MW_AUTH_CA",
             "MW_AUTH_ISSUER",
             "MW_WSGW_ALLOW",
             "MW_WSGW_ALLOW_TELEMETRY",
@@ -622,6 +624,12 @@ async fn the_rig_brings_up_a_real_router_node_and_identity_provider() {
     assert_eq!(value("MW_WSGW_NODE"), node_id);
     assert_eq!(value("MW_ZENOH_ROUTER"), rig.endpoint());
     assert_eq!(value("MW_AUTH_ISSUER"), rig.issuer());
+    assert!(
+        rig.issuer().starts_with("https://"),
+        "the provider serves HTTPS only: {}",
+        rig.issuer()
+    );
+    assert_eq!(value("MW_AUTH_CA"), rig.idp.ca.to_string_lossy());
     assert_eq!(
         value("MW_ZENOH_TLS_DIR"),
         rig.operator_creds().to_string_lossy()

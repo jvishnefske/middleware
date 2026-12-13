@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### The demo's identity provider and enrolment server speak HTTPS only
+
+- `scripts/demo/idp.py` and `scripts/demo/admin.py` take `--tls-cert` and `--tls-key` (both required) and serve HTTPS only, TLS 1.2 or later. A plain-HTTP request or a client that does not trust the certificate is refused and logged; the handshake runs in the request's own thread with a 30-second timeout, so a silent client holds up nobody else. `admin.py` takes `--idp-ca` for the provider's CA and refuses an `--idp` that is not `https://`.
+- New `MW_AUTH_CA`: a PEM file of the only CA certificates trusted for the issuer (`mw-wsgw`, `mwctl auth`) and for the admin server (`just provision`). Unset, the platform's roots are trusted, as before. A file that cannot be read or holds no certificate is an error that names `MW_AUTH_CA`.
+- `just demo` makes a throwaway CA and one loopback certificate (127.0.0.1 and localhost) in `target/demo/tls` and points everything at it; the `mw-wsgw` test rig mints an identity-provider certificate beside the router's in its test PKI.
+- Why: SonarCloud flagged the two demo servers for serving clear-text HTTP (S5332). They only ever listened on loopback, but the bearer tokens they carry are now encrypted anyway, and the demo exercises the same TLS path as production.
+
 ### The `mw-wsgw` test rig: a name is handed out once, and the image is pulled before any container is created
 
 - Fixed a CI flake: `-p mw-wsgw --test endpoint` could fail one of its six tests with `docker run eclipse/zenoh:1.10.1 failed … Conflict. The container name "/mw-wsgw-rig-<pid>-<nanos>" is already in use`, on a runner that did not have the image yet.

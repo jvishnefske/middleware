@@ -10,6 +10,8 @@ private `_install-<chip>` recipes.
 A Linux board is given its mesh identity instead (enroll): that needs
 MW_ZENOH_ROUTER and, to sign through the admin server, MW_ADMIN_URL and
 MW_AUTH_ISSUER, each from the environment or from what `just remote` stored.
+MW_AUTH_CA, when set, is the only CA trusted for the admin server (as mwctl
+trusts it, and only it, for the issuer).
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ import hashlib
 import json
 import os
 import re
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -198,6 +201,19 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def admin_tls(env=None) -> ssl.SSLContext:
+    """The TLS context for the admin server: the system's roots, or only the
+    CA file MW_AUTH_CA names when it is set (a private CA, like the demo's)."""
+    env = os.environ if env is None else env
+    ca = env.get("MW_AUTH_CA") or None
+    try:
+        ctx = ssl.create_default_context(cafile=ca)
+    except (OSError, ssl.SSLError) as e:
+        raise B.InstallError(f"MW_AUTH_CA {ca}: {e}") from None
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    return ctx
+
+
 admin_url_ok = remote.url_ok
 
 
@@ -235,7 +251,7 @@ def sign_by_admin(csr: str, cn: str, mw: B.Mwctl, admin: str) -> str:
     if tok.returncode != 0:
         raise B.InstallError(f"no sign-in ({tok.stderr.strip()}); run: just auth login")
     body = json.dumps({"cn": cn, "csr": csr, "request_id": str(uuid.uuid4())}).encode()
-    opener = urllib.request.build_opener(_NoRedirect)
+    opener = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=admin_tls()))
     for attempt in (1, 2):
         try:
             req = urllib.request.Request(

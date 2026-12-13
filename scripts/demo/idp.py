@@ -23,7 +23,12 @@ omitted them would let a check pass in the demo that fails in production.
 `intruder@demo.local` is deliberately an account whose address was never
 verified, so the refusal has something real to refuse.
 
-    idp.py --port 18080
+    idp.py --port 18080 --tls-cert W/tls/cert --tls-key W/tls/key
+
+It serves HTTPS only: `--tls-cert` is the server certificate followed by
+any CA certificates under it, `--tls-key` its key. A client trusts the CA
+that signed it (`MW_AUTH_CA` for mwctl and mw-wsgw, `--idp-ca` for
+admin.py, `--cacert` for curl).
 """
 
 from __future__ import annotations
@@ -33,6 +38,7 @@ import base64
 import hmac
 import json
 import secrets
+import ssl
 import sys
 import threading
 import time
@@ -110,6 +116,20 @@ def log(msg: str) -> None:
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "demo-idp"
+    # Seconds a connection may sit idle, the TLS handshake included.
+    timeout = 30
+
+    def handle(self):
+        # The handshake, here in this request's thread rather than in the
+        # server's accept loop (`serve_tls`). A client that fails it gets
+        # one log line, not a traceback.
+        try:
+            self.request.do_handshake()
+        except (ssl.SSLError, OSError) as e:
+            log(f"TLS handshake with {self.client_address[0]} failed: {e}")
+            self.close_connection = True
+            return
+        super().handle()
 
     def log_message(self, format, *args):  # noqa: A002  (our own audit lines only)
         pass
@@ -335,21 +355,35 @@ class Handler(BaseHTTPRequestHandler):
         )
 
 
+def serve_tls(srv: ThreadingHTTPServer, cert: str, key: str) -> None:
+    """Puts TLS on `srv`'s listening socket: TLS 1.2 or later, with the
+    certificate chain in `cert` and its key in `key`. The handshake runs in
+    each request's own thread (`Handler.setup`), so a client that connects
+    and says nothing holds up only itself."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(cert, key)
+    srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
+
+
 def main() -> int:
     global STATE, ISSUER
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=18080)
     ap.add_argument("--host", default="127.0.0.1", choices=["127.0.0.1"],
-                    help="the address to listen on: loopback only, since this is plain HTTP")
+                    help="the address to listen on: loopback only, since this is a demo stand-in")
+    ap.add_argument("--tls-cert", required=True,
+                    help="the server certificate, then any CA certificates under it (PEM)")
+    ap.add_argument("--tls-key", required=True, help="the server certificate's key (PEM)")
     ap.add_argument("--access-ttl", type=int, default=300, help="seconds an access token lives")
     a = ap.parse_args()
     STATE = State(a.access_ttl)
-    # Plain HTTP, so this machine only: the provider binds the loopback
-    # address and nothing else, which is also all that `mw_wsgw::auth`
-    # accepts of a plain-http issuer. It hands out tokens; a real provider
-    # is served over TLS.
-    ISSUER = f"http://127.0.0.1:{a.port}{REALM}"
+    # A demo stand-in, so this machine only: the provider binds the
+    # loopback address and nothing else, and it hands out tokens, so it
+    # speaks HTTPS only, with the certificate the demo or the rig minted.
+    ISSUER = f"https://127.0.0.1:{a.port}{REALM}"
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
+    serve_tls(srv, a.tls_cert, a.tls_key)
     log(f"issuer {ISSUER}")
     with srv:  # closes the listening socket however the loop ends
         try:

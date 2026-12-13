@@ -22,8 +22,13 @@ second signature; the same id with another CN or CSR is refused (409).
 It answers {"certificate": PEM, "ca": PEM}. Each decision is logged with the
 email and the CN, never a token, a PIN or a key.
 
-    admin.py --port 18081 --idp http://127.0.0.1:18080/realms/demo \
+    admin.py --port 18081 --tls-cert W/tls/cert --tls-key W/tls/key \
+             --idp https://127.0.0.1:18080/realms/demo --idp-ca W/tls/ca \
              --pki-dir W/pki --mw-pki target/release/mw-pki --allow operator@demo.local
+
+It serves HTTPS only (`--tls-cert`, the certificate then any CA certificates
+under it, and `--tls-key`), and it asks the provider over HTTPS, trusting
+`--idp-ca` when given and the system's CAs otherwise.
 """
 
 from __future__ import annotations
@@ -34,6 +39,7 @@ import html
 import json
 import os
 import re
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -88,7 +94,7 @@ def introspect(token: str) -> dict | None:
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with urllib.request.urlopen(req, timeout=10, context=CFG["idp_tls"]) as r:
             return json.load(r)
     except (urllib.error.URLError, OSError, ValueError) as e:
         log(f"introspection failed: {e}")
@@ -126,19 +132,52 @@ def pem_certs(text: str, what: str) -> str:
 
 
 def idp_url(url: str) -> str:
-    """The issuer URL: https, or plain http only to this machine, as
-    `mw_wsgw::auth` requires of an issuer -- the introspection request
+    """The issuer URL, which must be https: the introspection request
     carries the client secret."""
     u = urllib.parse.urlsplit(url.rstrip("/"))
     if not u.hostname or u.username or u.password:
         sys.exit(f"--idp {url}: not a URL with a host")
-    if u.scheme != "https" and not (u.scheme == "http" and u.hostname in ("127.0.0.1", "localhost", "::1")):
-        sys.exit(f"--idp {url}: use https (plain http only to this machine)")
+    if u.scheme != "https":
+        sys.exit(f"--idp {url}: use https")
     return urllib.parse.urlunsplit(u)
+
+
+def idp_tls(cafile: str | None) -> ssl.SSLContext:
+    """How the provider's certificate is checked: against `cafile` when
+    given (the demo's own CA), the system's CAs otherwise. Host names are
+    checked either way."""
+    ctx = ssl.create_default_context(cafile=cafile)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    return ctx
+
+
+def serve_tls(srv: ThreadingHTTPServer, cert: str, key: str) -> None:
+    """Puts TLS on `srv`'s listening socket: TLS 1.2 or later, with the
+    certificate chain in `cert` and its key in `key`. The handshake runs in
+    each request's own thread (`Handler.setup`), so a client that connects
+    and says nothing holds up only itself."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(cert, key)
+    srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
 
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "demo-admin"
+    # Seconds a connection may sit idle, the TLS handshake included.
+    timeout = 30
+
+    def handle(self):
+        # The handshake, here in this request's thread rather than in the
+        # server's accept loop (`serve_tls`). A client that fails it gets
+        # one log line, not a traceback.
+        try:
+            self.request.do_handshake()
+        except (ssl.SSLError, OSError) as e:
+            log(f"TLS handshake with {self.client_address[0]} failed: {e}")
+            self.close_connection = True
+            return
+        super().handle()
 
     def log_message(self, format, *args):  # noqa: A002
         pass
@@ -223,8 +262,13 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=18081)
     ap.add_argument("--host", default=LOOPBACK, choices=[LOOPBACK],
-                    help="the address to listen on: loopback only, since this is plain HTTP")
-    ap.add_argument("--idp", required=True, help="the issuer URL, .../realms/demo (https, or http to this machine)")
+                    help="the address to listen on: loopback only, since this is a demo stand-in")
+    ap.add_argument("--tls-cert", required=True,
+                    help="the server certificate, then any CA certificates under it (PEM)")
+    ap.add_argument("--tls-key", required=True, help="the server certificate's key (PEM)")
+    ap.add_argument("--idp", required=True, help="the issuer URL, https://.../realms/demo")
+    ap.add_argument("--idp-ca", help="the CA certificate(s) the provider's certificate chains to (PEM); "
+                    "the system's CAs when not given")
     ap.add_argument("--client", default="admin-api:admin-secret", help="id:secret that may introspect")
     ap.add_argument("--pki-dir", required=True, help="the dir of scripts/zenoh-pki.sh (env, ca/ca.crt)")
     ap.add_argument("--mw-pki", required=True)
@@ -233,6 +277,7 @@ def main() -> int:
     a = ap.parse_args()
     CFG.update(
         idp=idp_url(a.idp),
+        idp_tls=idp_tls(a.idp_ca),
         issuer=idp_url(a.idp),
         client=a.client,
         pki_dir=a.pki_dir,
@@ -240,11 +285,12 @@ def main() -> int:
         key=a.key,
         allow=set(a.allow),
     )
-    # Plain HTTP, so this machine only: the server binds the loopback
-    # address and nothing else (it answers with certificates and reads
-    # bearer tokens); a real deployment would sit behind TLS.
+    # A demo stand-in, so this machine only: the server binds the loopback
+    # address and nothing else, and since it answers with certificates and
+    # reads bearer tokens it speaks HTTPS only.
     srv = ThreadingHTTPServer((LOOPBACK, a.port), Handler)
-    log(f"listening on {LOOPBACK}:{a.port}; may enrol: {', '.join(sorted(CFG['allow']))}")
+    serve_tls(srv, a.tls_cert, a.tls_key)
+    log(f"listening on https://{LOOPBACK}:{a.port}; may enrol: {', '.join(sorted(CFG['allow']))}")
     with srv:  # closes the listening socket however the loop ends
         try:
             srv.serve_forever()

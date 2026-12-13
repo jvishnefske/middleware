@@ -14,6 +14,7 @@
 //!   root        EC P-384, self-signed, CA:TRUE pathlen:1
 //!     └── issuing CA   EC P-256, root-signed, CA:TRUE pathlen:0, EKU serverAuth+clientAuth
 //!           ├── router leaf    CN localhost, SAN DNS:localhost + IP:127.0.0.1, EKU serverAuth
+//!           ├── idp leaf       CN localhost, SAN DNS:localhost + IP:127.0.0.1, EKU serverAuth
 //!           ├── operator leaf  CN tool-<id>,                     EKU clientAuth
 //!           └── node leaf      CN kd240-<16 hex>,                EKU clientAuth
 //! ```
@@ -66,6 +67,11 @@ pub struct Pki {
     pub issuing_pem: String,
     /// The router's credentials (CN `localhost`, SAN `IP:127.0.0.1`).
     pub router: Party,
+    /// The identity provider's HTTPS credentials, the same shape as the
+    /// router's: `scripts/demo/idp.py` serves HTTPS only, and the rig
+    /// reaches it at `https://127.0.0.1:<port>`, so the address is in the
+    /// SAN list. Its `ca` is the root, which is `MW_AUTH_CA`.
+    pub idp: Party,
     /// The operator's credentials: the identity `mw-wsgw` and `mwctl`
     /// present. Its CN is what the `router` module substitutes into the
     /// shipped ACL's `tool` subject.
@@ -186,21 +192,31 @@ pub fn mint(dir: &Path, tool_cn: &str, node_cn: &str) -> Result<Pki, String> {
     };
 
     let loopback: IpAddr = "127.0.0.1".parse().map_err(|e| format!("loopback: {e}"))?;
-    let router = leaf(
-        "router",
-        ROUTER_CN,
-        ExtendedKeyUsagePurpose::ServerAuth,
-        vec![
+    let loopback_sans = || -> Result<Vec<SanType>, String> {
+        Ok(vec![
             SanType::DnsName(
                 ROUTER_CN
                     .to_owned()
                     .try_into()
                     .map_err(|e| format!("SAN {ROUTER_CN}: {e}"))?,
             ),
-            // Load-bearing: the rig connects by address, and
-            // `verify_name_on_connect=true` checks the SANs.
+            // Load-bearing: the rig connects by address, and both
+            // `verify_name_on_connect=true` (the router) and an HTTPS
+            // client (the provider) check the SANs.
             SanType::IpAddress(loopback),
-        ],
+        ])
+    };
+    let router = leaf(
+        "router",
+        ROUTER_CN,
+        ExtendedKeyUsagePurpose::ServerAuth,
+        loopback_sans()?,
+    )?;
+    let idp = leaf(
+        "idp",
+        ROUTER_CN,
+        ExtendedKeyUsagePurpose::ServerAuth,
+        loopback_sans()?,
     )?;
     let tool = leaf(
         "tool",
@@ -219,6 +235,7 @@ pub fn mint(dir: &Path, tool_cn: &str, node_cn: &str) -> Result<Pki, String> {
         root_pem,
         issuing_pem,
         router,
+        idp,
         tool,
         node,
     })

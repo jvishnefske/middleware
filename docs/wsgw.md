@@ -95,6 +95,7 @@ Every address comes from the environment; nothing here names a deployment.
 | --- | --- |
 | `MW_WSGW_LISTEN` | `host:port` to serve on. Loopback by default: something in front terminates TLS. |
 | `MW_AUTH_ISSUER` | the OIDC issuer. Introspection goes to `<issuer>/protocol/openid-connect/token/introspect`, and a token whose `iss` is not exactly this is refused. |
+| `MW_AUTH_CA` | optional: a PEM file of the CA certificates that sign the issuer's TLS certificate. When set, **only** these are trusted for introspection (a private CA, like the demo's and the test rig's); unset, the platform's roots are. A file with no certificate stops `mw-wsgw` at start. |
 | `MW_WSGW_INTROSPECT_CLIENT` | `<id>:<secret>` for the resource server that may introspect. **From an `EnvironmentFile` only.** |
 | `MW_WSGW_AUDIENCE` | the audience a token must carry. |
 | `MW_WSGW_CLIENTS` | the client ids whose tokens are accepted (`azp` or `client_id`). Empty accepts none. |

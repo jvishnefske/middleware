@@ -84,9 +84,11 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// A running `idp.py`, killed and reaped on drop.
 pub struct Idp {
-    /// `http://127.0.0.1:<port>/realms/demo` — the value of
+    /// `https://127.0.0.1:<port>/realms/demo` — the value of
     /// `MW_AUTH_ISSUER`, and the `iss` every token carries.
     pub issuer: String,
+    /// The CA its certificate chains to — the value of `MW_AUTH_CA`.
+    pub ca: PathBuf,
     /// The reserved port, for `/healthz` and for an error message.
     pub port: u16,
     /// The script's stderr (it logs one audit line per decision, and
@@ -104,7 +106,7 @@ impl Idp {
     /// A string naming the step that failed, with the script's log tail
     /// appended — a `python3` that cannot import something says so there
     /// and nowhere else.
-    pub fn up(repo: &Path, dir: &Path) -> Result<Self, String> {
+    pub fn up(repo: &Path, dir: &Path, tls: &super::pki::Party) -> Result<Self, String> {
         let script = repo.join(SCRIPT);
         if !script.is_file() {
             return Err(format!(
@@ -128,6 +130,10 @@ impl Idp {
             .arg("127.0.0.1")
             .arg("--port")
             .arg(port.to_string())
+            .arg("--tls-cert")
+            .arg(tls.dir.join("cert"))
+            .arg("--tls-key")
+            .arg(tls.dir.join("key"))
             .current_dir(repo)
             .stdin(Stdio::null())
             .stdout(Stdio::from(out))
@@ -136,16 +142,17 @@ impl Idp {
             .map_err(|e| format!("python3 {}: {e}", script.display()))?;
 
         let idp = Idp {
-            issuer: format!("http://127.0.0.1:{port}{REALM}"),
+            issuer: format!("https://127.0.0.1:{port}{REALM}"),
+            ca: tls.dir.join("ca"),
             port,
             log,
             child,
         };
-        let health = format!("http://127.0.0.1:{port}/healthz");
+        let health = format!("https://127.0.0.1:{port}/healthz");
         wait_until(
             || {
                 blocking(async {
-                    client()
+                    client(&idp.ca)
                         .ok()?
                         .get(&health)
                         .send()
@@ -182,10 +189,11 @@ impl Idp {
     /// A string naming the request that failed and what it answered.
     pub fn login(&self, email: &str, password: &str) -> Result<String, String> {
         let issuer = self.issuer.clone();
+        let ca = self.ca.clone();
         let email = email.to_owned();
         let password = password.to_owned();
         blocking(async move {
-            let c = client()?;
+            let c = client(&ca)?;
             let device: serde_json::Value = post_form(
                 &c,
                 &format!("{issuer}/protocol/openid-connect/auth/device"),
@@ -259,11 +267,12 @@ impl Idp {
     pub fn introspect(&self, token: &str) -> Result<serde_json::Value, String> {
         let url = format!("{}/protocol/openid-connect/token/introspect", self.issuer);
         let token = token.to_owned();
+        let ca = self.ca.clone();
         let (id, secret) = INTROSPECT_CLIENT
             .split_once(':')
             .ok_or_else(|| format!("{INTROSPECT_CLIENT:?} is not id:secret"))?;
         blocking(async move {
-            let c = client()?;
+            let c = client(&ca)?;
             let r = c
                 .post(&url)
                 .basic_auth(id, Some(secret))
@@ -316,13 +325,18 @@ impl Drop for Idp {
     }
 }
 
-/// An HTTP client for the stand-in: plain loopback HTTP, bounded, and
-/// with no proxy from the environment (a developer's `HTTP_PROXY` must not
-/// be consulted for 127.0.0.1).
-fn client() -> Result<reqwest::Client, String> {
+/// An HTTP client for the stand-in: HTTPS to loopback, trusting the rig's
+/// root (`ca`) and nothing else, bounded, and with no proxy from the
+/// environment (a developer's `HTTPS_PROXY` must not be consulted for
+/// 127.0.0.1).
+fn client(ca: &Path) -> Result<reqwest::Client, String> {
+    let pem = std::fs::read(ca).map_err(|e| format!("{}: {e}", ca.display()))?;
+    let roots = reqwest::Certificate::from_pem_bundle(&pem)
+        .map_err(|e| format!("{}: {e}", ca.display()))?;
     reqwest::Client::builder()
         .no_proxy()
         .timeout(REQUEST_TIMEOUT)
+        .tls_certs_only(roots)
         .build()
         .map_err(|e| format!("http client: {e}"))
 }

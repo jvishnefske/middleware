@@ -1280,6 +1280,11 @@ variable that is set in neither place fails with an error that names the
 variable and `just remote`, for example
 `MW_ZENOH_ROUTER is not set: export it, or store it with: just remote router <tls/host:port>`.
 
+`MW_AUTH_CA`, when set in the environment, is a PEM file of the only CA
+certificates `mwctl auth` and `just provision` trust for the issuer and the
+enrolment server (a private CA, like the demo's); unset, the platform's roots
+are. It is not stored by `just remote`.
+
 `just remote` checks a value before it stores it: the two URLs are
 `https://<host>` (plain `http` only to localhost or 127.0.0.1, no `user@`),
 the router is `tls/host:port`, and the TLS directory exists and is stored as

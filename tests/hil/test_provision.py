@@ -268,3 +268,22 @@ def test_the_pin_is_the_last_certificate_of_mw_pki_ca(pki, monkeypatch):
     monkeypatch.setenv("MW_PKI_CA", str(chain))
     with pytest.raises(B.InstallError, match="at most 2"):
         P.pinned_ca_sha256()
+
+
+# --- the admin server's TLS (admin_tls) --------------------------------------
+
+
+def test_the_admin_server_is_trusted_through_mw_auth_ca_alone_when_it_is_set(pki, tmp_path):
+    ctx = P.admin_tls({})
+    assert ctx.verify_mode == P.ssl.CERT_REQUIRED and ctx.check_hostname
+    assert ctx.minimum_version == P.ssl.TLSVersion.TLSv1_2
+
+    pki.self_signed_ca(name="demo TLS CA", out="demo")
+    only = P.admin_tls({"MW_AUTH_CA": pki.p("demo", "pem")})
+    assert [c["subject"] for c in only.get_ca_certs()] == [((("organizationName", ORG),), (("commonName", "demo TLS CA"),))]
+    assert only.verify_mode == P.ssl.CERT_REQUIRED and only.check_hostname
+    assert only.minimum_version == P.ssl.TLSVersion.TLSv1_2
+
+    for bad in (str(tmp_path / "missing"), str(tmp_path)):
+        with pytest.raises(B.InstallError, match="MW_AUTH_CA"):
+            P.admin_tls({"MW_AUTH_CA": bad})
