@@ -208,7 +208,7 @@ def admin_tls(env=None) -> ssl.SSLContext:
     ca = env.get("MW_AUTH_CA") or None
     try:
         ctx = ssl.create_default_context(cafile=ca)
-    except (OSError, ssl.SSLError) as e:
+    except OSError as e:  # ssl.SSLError is an OSError
         raise B.InstallError(f"MW_AUTH_CA {ca}: {e}") from None
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     return ctx
