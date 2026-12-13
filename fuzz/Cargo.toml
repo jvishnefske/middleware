@@ -1,0 +1,59 @@
+[package]
+name = "middleware-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace: never a member of the root one (built with nightly and
+# libFuzzer instrumentation only).
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+middleware = { path = "..", features = ["std", "kv-file", "zenoh-lite"] }
+
+[[bin]]
+name = "dns_message"
+path = "fuzz_targets/dns_message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "zenoh_lite_codec"
+path = "fuzz_targets/zenoh_lite_codec.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "serial_frame"
+path = "fuzz_targets/serial_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "request_wire"
+path = "fuzz_targets/request_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kv_log"
+path = "fuzz_targets/kv_log.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "keys"
+path = "fuzz_targets/keys.rs"
+test = false
+doc = false
+bench = false

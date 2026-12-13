@@ -424,3 +424,60 @@ fn zn1_network_oam_is_skipped() {
         Err(CodecError::Invalid)
     );
 }
+
+#[test]
+fn zn1_node_id_extension_is_refused_where_the_message_has_none() {
+    // Response, ResponseFinal and OAM carry no node id extension (0x33, a
+    // mandatory z64): zenoh-codec refuses it as an unknown mandatory
+    // extension, and so does this codec, instead of reading a node id
+    // that writing the message would then drop (found by fuzzing).
+    let response_final = [0x80 | id::RESPONSE_FINAL, 0x01, 0x33, 0x09];
+    assert!(zref::zenoh_read_network(&response_final).is_none());
+    assert_eq!(
+        NetworkMessage::decode(&response_final),
+        Err(CodecError::Mandatory)
+    );
+    let oam = [0x80 | 0x20 | id::OAM, 0x01, 0x33, 0x09, 0x07];
+    assert!(zref::zenoh_read_network(&oam).is_none());
+    assert_eq!(NetworkMessage::decode(&oam), Err(CodecError::Mandatory));
+    // Response: rid 1, plain key "k", node id ext, then a reply body (Put
+    // with no payload) as the samples write it.
+    let ok = zref::ours(|w| {
+        NetworkMessage::Response(Response {
+            rid: 1,
+            wire_expr: plain("k"),
+            exts: NetExts::DEFAULT,
+            responder: None,
+            body: ResponseBody::Reply(Reply {
+                consolidation: 0,
+                body: PushBody::Put(Put::default()),
+            }),
+        })
+        .write(w)
+    });
+    let mut response = ok.clone();
+    response[0] |= 0x80;
+    response.splice(5..5, [0x33, 0x09]);
+    assert!(zref::zenoh_read_network(&response).is_none());
+    assert_eq!(
+        NetworkMessage::decode(&response),
+        Err(CodecError::Mandatory)
+    );
+    // Where the message has one, it is still read.
+    let push = [
+        0x80 | id::PUSH | FLAG_N,
+        0x00,
+        0x01,
+        b'k',
+        0x33,
+        0x09,
+        0x01,
+        0x00,
+    ];
+    assert!(zref::zenoh_read_network(&push).is_some());
+    let (m, _) = NetworkMessage::decode(&push).expect("push with a node id");
+    let NetworkMessage::Push(p) = m else {
+        panic!("not a push: {m:?}");
+    };
+    assert_eq!(p.exts.node_id, 9);
+}
