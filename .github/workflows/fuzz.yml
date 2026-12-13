@@ -74,7 +74,10 @@ jobs:
             workflow_dispatch) secs="${INPUT_SECONDS:-300}" ;;
             *) secs=60 ;;
           esac
-          case "$secs" in ''|*[!0-9]*) echo "seconds must be a number" >&2; exit 1 ;; esac
+          if [[ ! "$secs" =~ ^[0-9]+$ ]]; then
+            echo "seconds must be a number" >&2
+            exit 1
+          fi
           cargo +nightly fuzz run "$TARGET" -- -max_total_time="$secs" -rss_limit_mb=2048 -timeout=10
       - name: Upload crash artifacts
         if: failure()
