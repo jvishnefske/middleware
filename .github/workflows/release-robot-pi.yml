@@ -2,8 +2,9 @@ name: Release robot Pi image
 
 # MS55: on a tag `robot-pi-v<version>`, builds the Raspberry Pi robot SD
 # image (nix, `.#packages.aarch64-linux.sd-image-robot-pi`, Pi Zero 2 W and
-# Pi 3) natively on an arm runner, checks its contents
-# (`checks.aarch64-linux.robot-pi-image`) and attaches it to that tag's
+# Pi 3) on a stock x86_64 runner (cross-compiled, aarch64 steps under qemu
+# binfmt, like release-kd240.yml; no arm runner needed), checks its contents
+# (`checks.x86_64-linux.robot-pi-image`) and attaches it to that tag's
 # release as `mw-robot-pi-<tag>.img.zst` with its `.sha256`.
 #
 # Kept apart from `release.yml` (the esp-base firmware and its Pages
@@ -26,16 +27,34 @@ concurrency:
 
 jobs:
   sd-image:
-    name: Raspberry Pi SD image (aarch64, nix)
-    runs-on: ubuntu-24.04-arm
+    name: Raspberry Pi SD image (x86_64, cross-compiled, nix)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The image's own small aarch64 derivations (units, initrd, the ext4
+      # image) build natively; the kernel and Rust binaries are cross-built
+      # or cached. setup-qemu-action registers aarch64 with binfmt's F flag,
+      # so the interpreter works inside the nix sandbox (same setup as
+      # release-kd240.yml).
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - name: aarch64 emulation is usable in the sandbox
+        run: |
+          grep -q '^flags: .*F' /proc/sys/fs/binfmt_misc/qemu-aarch64
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+        with:
+          extra_nix_config: |
+            extra-platforms = aarch64-linux
+      - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-robot-pi-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'Cargo.lock', '**/*.nix') }}
+          restore-prefixes-first-match: nix-robot-pi-${{ runner.os }}-${{ runner.arch }}-
+          gc-max-store-size-linux: 5G
       - name: Build the image and check its contents
         run: |
-          nix build -L --out-link sd \
-            .#packages.aarch64-linux.sd-image-robot-pi
-          nix build -L --no-link .#checks.aarch64-linux.robot-pi-image
+          nix build -L --out-link sd .#sd-image-robot-pi
+          nix build -L --no-link .#checks.x86_64-linux.robot-pi-image
       - name: Name and checksum
         env:
           REF_NAME: ${{ github.ref_name }}
