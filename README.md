@@ -699,7 +699,7 @@ The same robot runs on a Raspberry Pi Zero 2 W or a Pi 3, which is also
 the gateway for one Pico running the RP base firmware on its USB port and
 the host of `mw-posix-node`, the Linux payload runner (design.md MS49–MS56).
 Each `robot-pi-v<version>` release carries `mw-robot-pi-<tag>.img.zst` and
-its `.sha256`, built natively on an arm runner by
+its `.sha256`, cross-built on a stock x86_64 runner by
 `.github/workflows/release-robot-pi.yml`. To build it yourself, `nix build
 .#sd-image-robot-pi` on an x86_64 machine cross compiles it (the first
 build compiles the base system for aarch64 and takes a long time; the
