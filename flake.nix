@@ -207,6 +207,18 @@
         nixpkgs.buildPlatform = system;
         boot.kernelPackages = pkgsArm.linuxPackages;
         services.mw-robot.envoy.package = pkgsArm.envoy-bin;
+        # U-Boot for the firmware partition (sd-image-aarch64's
+        # populateFirmwareCommands) also comes from the native set: it is a
+        # cache.nixos.org substitute, and cross building it locally fails under
+        # Determinate Nix 2.33 ("path ... is too large ...; limit is 52 bytes",
+        # its empty structured-attrs outputChecks read as a size limit).
+        # (nix/robot-pi-sd.nix used to read a `nativePkgs` argument that no
+        # module system call passes any more, so the image did not evaluate.)
+        nixpkgs.overlays = [
+          (_: _: {
+            inherit (pkgsArm) ubootRaspberryPi3_64bit ubootRaspberryPi4_64bit;
+          })
+        ];
       };
       robotPi = { native }: nixpkgs.lib.nixosSystem {
         modules = [
