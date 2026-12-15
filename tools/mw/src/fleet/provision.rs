@@ -27,33 +27,72 @@ use super::run::Runner;
 use super::settings::{Settings, url_ok};
 use std::time::Duration;
 
+/// Why an enrolment POST got no HTTP answer. The text is the client's
+/// own with the URL removed, and never holds the bearer token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HttpError {
+    /// The HTTP client could not be built (no usable TLS backend).
+    Client(String),
+    /// No answer: refused, reset, timed out, a TLS failure, or a body that
+    /// could not be read. Enrolment retries this once.
+    Unreachable(String),
+}
+
+impl std::fmt::Display for HttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HttpError::Client(why) => write!(f, "HTTP client: {why}"),
+            HttpError::Unreachable(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for HttpError {}
+
 /// The one HTTP request enrolment makes.
 pub trait Http {
     /// POSTs `body` as JSON with the bearer token; the status and the
-    /// response text, or why the server could not be reached.
-    fn post_json(&mut self, url: &str, bearer: &str, body: &str) -> Result<(u16, String), String>;
+    /// response text.
+    ///
+    /// # Errors
+    ///
+    /// [`HttpError`] when the server could not be reached or its answer
+    /// read. A non-2xx status is an answer, not an error.
+    fn post_json(
+        &mut self,
+        url: &str,
+        bearer: &str,
+        body: &str,
+    ) -> Result<(u16, String), HttpError>;
 }
 
 /// The real client: rustls, no redirects.
 pub struct Https;
 
 impl Http for Https {
-    fn post_json(&mut self, url: &str, bearer: &str, body: &str) -> Result<(u16, String), String> {
+    fn post_json(
+        &mut self,
+        url: &str,
+        bearer: &str,
+        body: &str,
+    ) -> Result<(u16, String), HttpError> {
         let client = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(120))
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("mw/", env!("CARGO_PKG_VERSION")))
             .build()
-            .map_err(|e| format!("HTTP client: {e}"))?;
+            .map_err(|e| HttpError::Client(e.to_string()))?;
         let resp = client
             .post(url)
             .bearer_auth(bearer)
             .header("Content-Type", "application/json")
             .body(body.to_string())
             .send()
-            .map_err(|e| e.without_url().to_string())?;
+            .map_err(|e| HttpError::Unreachable(e.without_url().to_string()))?;
         let status = resp.status().as_u16();
-        let text = resp.text().map_err(|e| e.without_url().to_string())?;
+        let text = resp
+            .text()
+            .map_err(|e| HttpError::Unreachable(e.without_url().to_string()))?;
         Ok((status, text))
     }
 }
@@ -351,7 +390,7 @@ mod tests {
     const CN: &str = "kd240-00112233aabbccdd";
 
     struct FakeHttp {
-        answers: Vec<Result<(u16, String), String>>,
+        answers: Vec<Result<(u16, String), HttpError>>,
         calls: Vec<(String, String, String)>,
     }
 
@@ -361,7 +400,7 @@ mod tests {
             url: &str,
             bearer: &str,
             body: &str,
-        ) -> Result<(u16, String), String> {
+        ) -> Result<(u16, String), HttpError> {
             self.calls.push((url.into(), bearer.into(), body.into()));
             self.answers.remove(0)
         }
@@ -418,7 +457,7 @@ mod tests {
     /// server answers; returns the result, the HTTP calls and the runner.
     fn enroll_with(
         vars: &[(&str, &str)],
-        answers: Vec<Result<(u16, String), String>>,
+        answers: Vec<Result<(u16, String), HttpError>>,
         run: Fake,
         dry_run: bool,
         token: Result<&str, &str>,
@@ -514,7 +553,10 @@ mod tests {
         let run = || Fake::default().on("sys/cert/csr", 0, &p.csr, "");
         let (r, http, _) = enroll_with(
             FULL,
-            vec![Err("connection reset".into()), Ok((200, p.answer.clone()))],
+            vec![
+                Err(HttpError::Unreachable("connection reset".into())),
+                Ok((200, p.answer.clone())),
+            ],
             run(),
             false,
             Ok("t"),
@@ -528,7 +570,10 @@ mod tests {
         );
         let (r, http, run) = enroll_with(
             FULL,
-            vec![Err("refused".into()), Err("refused again".into())],
+            vec![
+                Err(HttpError::Unreachable("refused".into())),
+                Err(HttpError::Unreachable("refused again".into())),
+            ],
             run(),
             false,
             Ok("t"),
@@ -970,6 +1015,6 @@ mod tests {
         let e = https
             .post_json("http://127.0.0.1:1/api/enroll", "tok", "{}")
             .unwrap_err();
-        assert!(!e.contains("tok"), "{e}");
+        assert!(!e.to_string().contains("tok"), "{e}");
     }
 }

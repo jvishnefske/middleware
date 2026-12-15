@@ -18,6 +18,25 @@ use crate::Error;
 /// runtime can spawn graph runs; every built-in node satisfies it.
 pub type NodeFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<Value>, Error>> + Send + 'a>>;
 
+/// One step of a graph: a payload in, zero or more payloads out.
+///
+/// Object safe on purpose: a graph holds its nodes as `Box<dyn Node>`
+/// built by [`crate::Plugin`]s chosen at run time from graph JSON, so this
+/// is the `dyn` facade `docs/trait-style.md` rule 7 allows, and `process`
+/// returns a boxed [`NodeFuture`] rather than an `async fn` (rule 1). It
+/// needs an allocator, which every graph target has.
 pub trait Node: Send + Sync {
+    /// Processes one `input` and returns the payloads for the node's
+    /// successors, in order; an empty `Vec` drops the input.
+    ///
+    /// The future must be cancel safe only in the sense that dropping it
+    /// leaves the node usable: an input it was processing is lost, not
+    /// retried. A micro target polls it once and rejects a node that is
+    /// not ready at once.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`] when the input cannot be processed (a malformed payload,
+    /// an adapter's I/O failure); the graph run reports it and stops.
     fn process<'a>(&'a self, input: Value) -> NodeFuture<'a>;
 }
