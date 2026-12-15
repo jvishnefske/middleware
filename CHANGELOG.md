@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### One trait style, enforced by a ratchet
+
+- New `docs/trait-style.md`: seven rules for every first-party public trait (async is `async fn`, no boxed futures; a typed or `Self::Error` error, never `String`; caller-owned buffers; `&mut self` for state and I/O; one definition per concept; documented methods; no assumed object safety). The `no_std`, no-heap core in `src/` is the reference.
+- New `tests/trait_style.rs` checks rules 1, 2, 5 and 6 over the first-party public traits (vendored code, fixtures, examples and test files are skipped) against `tests/trait_style_baseline.txt`. The baseline lists the 20 existing violations (6 stringly errors, 12 duplicate names, 2 undocumented traits) and only shrinks: a new violation fails, and so does a baseline entry that has been fixed.
+- No trait changed in this release. The wasm ABI (v10) is untouched.
+
 ### Fuzzing for the parsers, and a Zenoh decode fix it found
 
 - New `fuzz/` (cargo-fuzz, its own workspace) with six targets: DNS/mDNS messages, the `zenoh_lite` codec (batches and network messages), the serial/UDP framing and COBS, the key-value and ESP-NOW RPC wire formats, the key-value log, and keys with the Zenoh attachment and key-expression formats. Each checks round trips and invariants, not only the absence of panics (`fuzz/README.md`).

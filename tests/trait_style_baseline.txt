@@ -1,0 +1,22 @@
+# Known violations of docs/trait-style.md. Only ever shrinks.
+# Format: <rule> <file>::<Trait>. Regenerate: MW_BLESS_TRAIT_STYLE=1 cargo test --test trait_style
+R2 tools/mw/src/fleet/provision.rs::Http
+R2 tools/mw/src/fleet/run.rs::Runner
+R2 wsgw/src/auth.rs::Introspect
+R2 wsgw/src/server.rs::Introspect
+R2 wsgw/src/session.rs::Node
+R2 wsgw/src/session.rs::Socket
+R5 posix-node/src/device.rs::Clock
+R5 src/clock.rs::Clock
+R5 src/datagram.rs::Datagram
+R5 src/smbus/target.rs::Clock
+R5 tools/graph-core/src/node.rs::Node
+R5 tools/mwctl/src/udp.rs::Datagram
+R5 wasm-hdl-ref/src/abi.rs::Host
+R5 wasm-micro/src/exec.rs::Host
+R5 wsgw/src/auth.rs::Introspect
+R5 wsgw/src/server.rs::Introspect
+R5 wsgw/src/session.rs::Clock
+R5 wsgw/src/session.rs::Node
+R6 tools/graph-core/src/node.rs::Node
+R6 tools/graph-core/src/plugin.rs::Plugin
