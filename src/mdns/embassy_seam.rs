@@ -175,16 +175,24 @@ pub fn subnet(cidr: Ipv4Cidr) -> Option<Subnet> {
 pub struct EmbassyClock;
 
 impl Clock for EmbassyClock {
-    fn now_ms(&mut self) -> u64 {
+    fn now_ms(&self) -> u64 {
         embassy_time::Instant::now().as_millis()
     }
 
-    async fn sleep_until_ms(&mut self, deadline_ms: u64) {
+    async fn sleep_until_ms(&self, deadline_ms: u64) {
         // A deadline past what an Instant can hold never comes.
         match ceil_ticks(deadline_ms, embassy_time::TICK_HZ) {
             Some(t) => embassy_time::Timer::at(embassy_time::Instant::from_ticks(t)).await,
             None => core::future::pending().await,
         }
+    }
+
+    fn now_us(&self) -> u64 {
+        embassy_time::Instant::now().as_micros()
+    }
+
+    async fn delay_us(&self, us: u32) {
+        embassy_time::Timer::after_micros(u64::from(us)).await;
     }
 }
 

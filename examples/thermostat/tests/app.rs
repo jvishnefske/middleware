@@ -221,21 +221,21 @@ fn a_set_point_that_cannot_be_stored_is_not_put_in_force() {
 struct TestClock(tokio::time::Instant);
 
 impl Clock for TestClock {
-    fn now_ms(&mut self) -> u64 {
+    fn now_ms(&self) -> u64 {
         u64::try_from(self.0.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
-    async fn sleep_until_ms(&mut self, deadline_ms: u64) {
+    async fn sleep_until_ms(&self, deadline_ms: u64) {
         tokio::time::sleep_until(self.0 + Duration::from_millis(deadline_ms)).await;
     }
 }
 
 #[tokio::test(start_paused = true)]
 async fn until_gives_the_output_or_gives_up_at_the_deadline() {
-    let mut clock = TestClock(tokio::time::Instant::now());
-    assert_eq!(until(&mut clock, 50, async { 7 }).await, Some(7));
+    let clock = TestClock(tokio::time::Instant::now());
+    assert_eq!(until(&clock, 50, async { 7 }).await, Some(7));
     let never = std::future::pending::<()>();
-    assert_eq!(until(&mut clock, 50, never).await, None);
+    assert_eq!(until(&clock, 50, never).await, None);
     assert!(clock.now_ms() >= 50);
 }
 
@@ -258,16 +258,9 @@ where
         publisher: device,
     };
     let mut app = Thermostat::new(codec, Store::new());
-    let mut clock = TestClock(tokio::time::Instant::now());
+    let clock = TestClock(tokio::time::Instant::now());
     let mut scratch = [0u8; 256];
-    let thermostat = run(
-        &mut node,
-        &mut clock,
-        &mut app,
-        || 294_000,
-        100,
-        &mut scratch,
-    );
+    let thermostat = run(&mut node, &clock, &mut app, || 294_000, 100, &mut scratch);
 
     let readings = operator
         .subscriber(KeyFilter::Exact(READING))
@@ -379,9 +372,9 @@ where
 {
     let mut node = node;
     let mut app = Thermostat::new(codec, Store::new());
-    let mut clock = TestClock(tokio::time::Instant::now());
+    let clock = TestClock(tokio::time::Instant::now());
     let mut scratch = [0u8; 64];
-    match run(&mut node, &mut clock, &mut app, || 0, 10, &mut scratch).await {
+    match run(&mut node, &clock, &mut app, || 0, 10, &mut scratch).await {
         Ok(never) => match never {},
         Err(e) => e,
     }

@@ -148,6 +148,7 @@ pub mod zenoh;
 #[cfg(feature = "zenoh-lite")]
 pub mod zenoh_lite;
 
+pub use clock::Clock;
 pub use codec::Codec;
 pub use key::{AsKey, Filter, Key, KeyBuf, KeyError, KeyFilter, KeyFilterBuf};
 pub use transport::{

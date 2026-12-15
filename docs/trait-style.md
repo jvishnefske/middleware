@@ -27,7 +27,9 @@ after a deliberate change.
    filled prefix or its length. No `Vec`, `String` or `Box` in a `no_std`
    trait's signature.
 4. **`&mut self` for anything with state or I/O; `&self` only for pure
-   lookups** (`Codec`, hashing). A time source is state: `Clock::now_ms(&mut self)`.
+   lookups** (`Codec`, hashing) and shared read-only views of time (`Clock`
+   methods take `&self` so a clock can be shared by reference across tasks;
+   virtual/test clocks that mutate use interior mutability).
 5. **One definition per concept.** [checked] A trait name may be defined once
    in first-party code. Two `Clock`s with different units and receivers are a
    bug waiting for the wrong import. A real difference gets a different name

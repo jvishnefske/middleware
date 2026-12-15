@@ -247,14 +247,14 @@ async fn serial_board() -> Result<Seen, String> {
         PERIOD_MS,
     );
     let operator = async {
-        let mut clock = TokioClock::new();
+        let clock = TokioClock::new();
         let step_ms = u64::try_from(STEP.as_millis()).unwrap_or(u64::MAX);
         let deadline = clock.now_ms().saturating_add(step_ms);
         let mut client: Client<_, _, RECV_BUF_LEN> =
             Client::new(SerialLink::new(operator_end), Postcard);
         // A serial link has no timeout of its own: the caller bounds the
         // call, here with the application's own `until`.
-        let ack: Ack = until(&mut clock, deadline, client.request(SET_POINT, &WANTED))
+        let ack: Ack = until(&clock, deadline, client.request(SET_POINT, &WANTED))
             .await
             .ok_or("the board did not answer in time")?
             .map_err(fail("serial request"))?;

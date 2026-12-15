@@ -69,12 +69,20 @@ const QUERYABLES: [middleware::Key<'static>; 6] = [
 pub struct EmbassyClock;
 
 impl Clock for EmbassyClock {
-    fn now_ms(&mut self) -> u64 {
+    fn now_ms(&self) -> u64 {
         Instant::now().as_millis()
     }
 
-    async fn sleep_until_ms(&mut self, deadline_ms: u64) {
+    async fn sleep_until_ms(&self, deadline_ms: u64) {
         Timer::at(Instant::from_millis(deadline_ms)).await;
+    }
+
+    fn now_us(&self) -> u64 {
+        Instant::now().as_micros()
+    }
+
+    async fn delay_us(&self, us: u32) {
+        Timer::after_micros(u64::from(us)).await;
     }
 }
 

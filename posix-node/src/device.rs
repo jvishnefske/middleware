@@ -34,15 +34,7 @@ use middleware::{Key, SenderId};
 /// Publications the outbox holds between drains.
 pub const OUTBOX: usize = 64;
 
-/// A monotonic microsecond clock.
-pub trait Clock {
-    /// Microseconds since an arbitrary fixed start.
-    fn now_us(&self) -> u64;
-    /// Milliseconds since the start, wrapping at `u32`.
-    fn now_ms(&self) -> u32 {
-        (self.now_us() / 1000) as u32
-    }
-}
+pub use middleware::clock::Clock;
 
 /// The process's monotonic clock, from when it was made.
 #[derive(Debug, Clone, Copy)]
@@ -56,8 +48,26 @@ impl SystemClock {
 }
 
 impl Clock for SystemClock {
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.0.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    async fn sleep_until_ms(&self, deadline_ms: u64) {
+        match self
+            .0
+            .checked_add(std::time::Duration::from_millis(deadline_ms))
+        {
+            Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await,
+            None => core::future::pending().await,
+        }
+    }
+
     fn now_us(&self) -> u64 {
         u64::try_from(self.0.elapsed().as_micros()).unwrap_or(u64::MAX)
+    }
+
+    async fn delay_us(&self, us: u32) {
+        tokio::time::sleep(std::time::Duration::from_micros(u64::from(us))).await;
     }
 }
 
@@ -223,7 +233,7 @@ impl<C: Clock> wasm_host::Device for PiDevice<C> {
     }
 
     fn now_ms(&mut self) -> u32 {
-        self.clock.now_ms()
+        (self.clock.now_us() / 1000) as u32
     }
 
     fn now_us(&mut self) -> u32 {
@@ -282,7 +292,16 @@ mod tests {
     #[derive(Debug, Default)]
     struct Manual(Cell<u64>);
 
-    impl Clock for &Manual {
+    impl Clock for Manual {
+        fn now_ms(&self) -> u64 {
+            self.0.get() / 1000
+        }
+
+        async fn sleep_until_ms(&self, deadline_ms: u64) {
+            self.0
+                .set(self.0.get().max(deadline_ms.saturating_mul(1000)));
+        }
+
         fn now_us(&self) -> u64 {
             self.0.get()
         }

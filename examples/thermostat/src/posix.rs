@@ -48,11 +48,11 @@ impl Default for TokioClock {
 }
 
 impl Clock for TokioClock {
-    fn now_ms(&mut self) -> u64 {
+    fn now_ms(&self) -> u64 {
         u64::try_from(self.0.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
-    async fn sleep_until_ms(&mut self, deadline_ms: u64) {
+    async fn sleep_until_ms(&self, deadline_ms: u64) {
         let now_ms = self.now_ms();
         tokio::time::sleep(Duration::from_millis(deadline_ms.saturating_sub(now_ms))).await;
     }
@@ -90,7 +90,7 @@ where
     let mut scratch = [0u8; SCRATCH];
     run(
         &mut node,
-        &mut TokioClock::new(),
+        &TokioClock::new(),
         &mut app,
         sensor,
         period_ms,

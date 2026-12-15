@@ -635,7 +635,7 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
             outbox.log(&format!("event queue full: {n} events dropped"));
         }
         *dropped = overflow;
-        p.tick(clock.now_ms()).map(|_| ())
+        p.tick((clock.now_us() / 1000) as u32).map(|_| ())
     }
 
     /// Delivers driver readings on their points' keys, to a payload bound
@@ -742,7 +742,9 @@ impl<F: NorFlash + Durable, C: Clock + Clone + 'static> Controller<F, C> {
             return provision;
         };
         let tick = p.next_tick().map(|due| {
-            now_us.saturating_add(u64::from(tick_delay(self.clock.now_ms(), due)) * 1000)
+            now_us.saturating_add(
+                u64::from(tick_delay((self.clock.now_us() / 1000) as u32, due)) * 1000,
+            )
         });
         let alarm = p.device().next_alarm_us();
         [tick, alarm, driver, provision].into_iter().flatten().min()

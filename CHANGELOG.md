@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### One `Clock`
+
+- Unified the workspace's four `Clock` traits (`src/clock.rs`, `src/smbus/target.rs`, `posix-node/src/device.rs`, `wsgw/src/session.rs`) into one `middleware::clock::Clock` (also re-exported as `middleware::Clock`, `zenoh_lite::Clock`, `smbus::Clock`, `mw_posix_node::device::Clock`, and `mw_wsgw::session::Clock`).
+- Every method on `Clock` takes `&self` so a clock can be shared by reference and used across tasks (`impl<C: Clock + ?Sized> Clock for &C` forwards all four methods; virtual/test clocks use interior mutability): required `now_ms(&self) -> u64` and cancel-safe `async fn sleep_until_ms(&self, deadline_ms: u64)`, plus defaults `now_us(&self) -> u64` (`now_ms() * 1000`, saturating) and cancel-safe `async fn delay_us(&self, us: u32)` (`sleep_until_ms(now_ms() + ceil(us / 1000))`).
+- Migrated all implementors and callers across `src/`, `tests/`, `examples/thermostat`, `posix-node`, `wsgw`, and `firmware-imxrt`, preserving the frozen wasm ABI v10 timer behaviour (`PiDevice::now_ms`/`now_us`) and SMBus wait semantics.
+- Updated `docs/trait-style.md` rule 4 for `&self` clocks and removed the four duplicate `Clock` R5 entries from `tests/trait_style_baseline.txt`.
+
 ### One trait style, enforced by a ratchet
 
 - New `docs/trait-style.md`: seven rules for every first-party public trait (async is `async fn`, no boxed futures; a typed or `Self::Error` error, never `String`; caller-owned buffers; `&mut self` for state and I/O; one definition per concept; documented methods; no assumed object safety). The `no_std`, no-heap core in `src/` is the reference.

@@ -358,6 +358,17 @@ impl Clock for TokioClock {
         u64::try_from(self.0.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
+    async fn sleep_until_ms(&self, deadline_ms: u64) {
+        match self.0.checked_add(Duration::from_millis(deadline_ms)) {
+            Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await,
+            None => core::future::pending().await,
+        }
+    }
+
+    fn now_us(&self) -> u64 {
+        u64::try_from(self.0.elapsed().as_micros()).unwrap_or(u64::MAX)
+    }
+
     async fn delay_us(&self, us: u32) {
         tokio::time::sleep(Duration::from_micros(u64::from(us))).await;
     }

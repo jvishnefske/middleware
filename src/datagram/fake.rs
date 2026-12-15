@@ -141,11 +141,11 @@ impl Datagram for FakeUdp {
 pub(crate) struct FakeClock(FakeNet);
 
 impl Clock for FakeClock {
-    fn now_ms(&mut self) -> u64 {
+    fn now_ms(&self) -> u64 {
         self.0.now_ms()
     }
 
-    async fn sleep_until_ms(&mut self, deadline_ms: u64) {
+    async fn sleep_until_ms(&self, deadline_ms: u64) {
         self.0.advance_to(deadline_ms);
     }
 }
@@ -214,7 +214,7 @@ mod tests {
     fn sends_record_time_and_can_fail() {
         let net = FakeNet::new();
         let mut udp = net.udp();
-        let mut clock = net.clock();
+        let clock = net.clock();
         futures::executor::block_on(clock.sleep_until_ms(250));
         futures::executor::block_on(udp.send_to(&[1], addr())).unwrap();
         net.fail_sends(true);

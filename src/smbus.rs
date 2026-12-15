@@ -59,10 +59,11 @@ pub mod retry;
 pub mod target;
 pub mod wire;
 
+pub use crate::clock::Clock;
 pub use address::{Address, AddressError};
 pub use node::{
     Config, ConfigError, DELIVERY, Filtered, RxStats, SmbusError, SmbusNode, SmbusRx, SmbusTx,
     Stats, TxStats,
 };
 pub use retry::RetryPolicy;
-pub use target::{Clock, I2cTarget, Transaction};
+pub use target::{I2cTarget, Transaction};

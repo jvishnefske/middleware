@@ -153,21 +153,7 @@ pub trait Socket: Send {
     fn send_binary(&mut self, bytes: Vec<u8>) -> impl Future<Output = Result<(), String>> + Send;
 }
 
-/// Monotonic time, injected.
-///
-/// Every bound in [`crate::limits`] takes a [`Duration`] and reads no
-/// clock, and [`Grant::session_deadline`] is a reading of *this* clock
-/// taken when the ticket was minted — so the one rule is that a process
-/// has exactly one origin for it. [`Monotonic`] is `Copy` for that
-/// reason: the server makes one at startup and hands copies out.
-pub trait Clock: Send + Sync {
-    /// Now, as time since this clock's origin.
-    fn now(&self) -> Duration;
-
-    /// Resolves once [`Clock::now`] has reached `deadline`. A deadline
-    /// already past resolves at once.
-    fn sleep_until(&self, deadline: Duration) -> impl Future<Output = ()> + Send;
-}
+pub use middleware::clock::Clock;
 
 /// `tokio::time` against a fixed origin: the production [`Clock`].
 #[derive(Debug, Clone, Copy)]
@@ -193,14 +179,23 @@ impl Default for Monotonic {
 }
 
 impl Clock for Monotonic {
-    fn now(&self) -> Duration {
-        self.started.elapsed()
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
-    async fn sleep_until(&self, deadline: Duration) {
-        // `saturating_sub` rather than a signed difference: a deadline in
-        // the past is a zero-length sleep, not a panic.
-        tokio::time::sleep(deadline.saturating_sub(self.now())).await;
+    async fn sleep_until_ms(&self, deadline_ms: u64) {
+        match self.started.checked_add(Duration::from_millis(deadline_ms)) {
+            Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await,
+            None => core::future::pending().await,
+        }
+    }
+
+    fn now_us(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_micros()).unwrap_or(u64::MAX)
+    }
+
+    async fn delay_us(&self, us: u32) {
+        tokio::time::sleep(Duration::from_micros(u64::from(us))).await;
     }
 }
 
@@ -571,13 +566,21 @@ impl<'a, S: Socket, C: Clock, N: Node> Session<'a, S, C, N> {
         (self.socket, ended)
     }
 
+    fn now(&self) -> Duration {
+        Duration::from_millis(self.clock.now_ms())
+    }
+
+    fn now_us(&self) -> Duration {
+        Duration::from_micros(self.clock.now_us())
+    }
+
     /// The handshake, then the loop.
     async fn play(&mut self) -> Ended {
         let abi = match self.handshake().await {
             Ok(abi) => abi,
             Err(ended) => return ended,
         };
-        let now = self.clock.now();
+        let now = self.now();
         let mut live = Live {
             cutter: Cutter::new(),
             bucket: self.limits.bucket(now),
@@ -603,14 +606,15 @@ impl<'a, S: Socket, C: Clock, N: Node> Session<'a, S, C, N> {
     /// it names checked against the ticket, the node's ABI asked for, and
     /// `ready` sent.
     async fn handshake(&mut self) -> Result<u32, Ended> {
-        let deadline = self.clock.now().saturating_add(self.limits.handshake);
+        let deadline = self.now().saturating_add(self.limits.handshake);
+        let deadline_ms = u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX);
         let incoming = {
             let socket = &mut self.socket;
             let clock = &self.clock;
             tokio::select! {
                 biased;
                 received = socket.recv() => received,
-                () = clock.sleep_until(deadline) => {
+                () = clock.sleep_until_ms(deadline_ms) => {
                     return Err(Ended::Refused(refusal(
                         codes::HANDSHAKE_TIMEOUT,
                         format!(
@@ -676,10 +680,9 @@ impl<'a, S: Socket, C: Clock, N: Node> Session<'a, S, C, N> {
     /// instead.
     async fn ask_abi(&mut self) -> Result<u32, Ended> {
         let key = loader_keys::INFO;
-        let started = self.clock.now();
+        let started = self.now_us();
         let answer = self.node.request(key, &[]).await;
-        self.metrics
-            .observe(self.clock.now().saturating_sub(started));
+        self.metrics.observe(self.now_us().saturating_sub(started));
         let body = match answer {
             Ok(body) => {
                 self.metrics.request(key.as_str(), RequestResult::Ok);
@@ -722,7 +725,7 @@ impl<'a, S: Socket, C: Clock, N: Node> Session<'a, S, C, N> {
             // so that a page sending a message every second cannot hold
             // a session open past its token's expiry simply by keeping
             // the inbound branch ready.
-            let now = self.clock.now();
+            let now = self.now();
             if now >= self.grant.session_deadline {
                 return Ended::Expired;
             }
@@ -737,6 +740,7 @@ impl<'a, S: Socket, C: Clock, N: Node> Session<'a, S, C, N> {
                 .grant
                 .session_deadline
                 .min(live.idle.last().saturating_add(live.idle.limit()));
+            let wake_ms = u64::try_from(wake.as_millis()).unwrap_or(u64::MAX);
             let event = {
                 let socket = &mut self.socket;
                 let clock = &self.clock;
@@ -765,7 +769,7 @@ impl<'a, S: Socket, C: Clock, N: Node> Session<'a, S, C, N> {
                     sample = telemetry.recv(), if room && !live.telemetry_done => {
                         Event::Sample(sample)
                     }
-                    () = clock.sleep_until(wake) => Event::Deadline,
+                    () = clock.sleep_until_ms(wake_ms) => Event::Deadline,
                 }
             };
             match event {
@@ -807,7 +811,7 @@ impl<'a, S: Socket, C: Clock, N: Node> Session<'a, S, C, N> {
                 ),
             )));
         }
-        live.idle.touch(self.clock.now());
+        live.idle.touch(self.now());
         // Collected rather than handled in the closure: handling a cut
         // awaits, and `Cutter::feed` takes a plain `FnMut`. A message is
         // at most `MAX_MESSAGE_BYTES`, so this is bounded by the bound
@@ -856,7 +860,7 @@ impl<'a, S: Socket, C: Clock, N: Node> Session<'a, S, C, N> {
         key: String,
         body: Vec<u8>,
     ) -> Option<Ended> {
-        if !live.bucket.allow(self.clock.now()) {
+        if !live.bucket.allow(self.now()) {
             self.metrics.rate_limited();
             self.metrics.request(&key, RequestResult::Denied);
             return Some(Ended::RateLimited);
@@ -910,7 +914,7 @@ impl<'a, S: Socket, C: Clock, N: Node> Session<'a, S, C, N> {
             return None;
         }
         let node = Arc::clone(&self.node);
-        let started = self.clock.now();
+        let started = self.now_us();
         live.tasks.spawn(async move {
             // `key` is owned by this task, so the borrow `Key::new` takes
             // lives exactly as long as the request does.
@@ -990,7 +994,7 @@ impl<'a, S: Socket, C: Clock, N: Node> Session<'a, S, C, N> {
                 result,
                 started,
             } => {
-                let took = self.clock.now().saturating_sub(started);
+                let took = self.now_us().saturating_sub(started);
                 self.metrics.observe(took);
                 self.metrics.request(
                     &key,
@@ -1155,22 +1159,28 @@ mod tests {
     }
 
     impl Clock for TestClock {
-        fn now(&self) -> Duration {
-            *self.tx.borrow()
+        fn now_ms(&self) -> u64 {
+            u64::try_from(self.tx.borrow().as_millis()).unwrap_or(u64::MAX)
         }
 
-        async fn sleep_until(&self, deadline: Duration) {
+        async fn sleep_until_ms(&self, deadline_ms: u64) {
             let mut rx = self.tx.subscribe();
             loop {
                 // `borrow_and_update` marks this reading seen, so a `set`
                 // between the check and the wait cannot be lost.
-                if *rx.borrow_and_update() >= deadline {
+                if u64::try_from(rx.borrow_and_update().as_millis()).unwrap_or(u64::MAX)
+                    >= deadline_ms
+                {
                     return;
                 }
                 if rx.changed().await.is_err() {
                     std::future::pending::<()>().await;
                 }
             }
+        }
+
+        fn now_us(&self) -> u64 {
+            u64::try_from(self.tx.borrow().as_micros()).unwrap_or(u64::MAX)
         }
     }
 
@@ -2348,7 +2358,10 @@ mod tests {
         // readings differ by however long the assertion took, and a test
         // that asserted a margin would be a test of this machine's load.
         assert_eq!(a.started, b.started);
-        assert!(a.now() < Duration::from_secs(1), "freshly made");
+        assert!(
+            Duration::from_millis(a.now_ms()) < Duration::from_secs(1),
+            "freshly made"
+        );
         assert!(Monotonic::default().started >= a.started);
     }
 }
