@@ -392,7 +392,7 @@ pub fn ask(
         match run.capture(&ctl(mw, &b.port, timeout_ms, &["info"]), None) {
             Ok(o) if o.code == 0 => b.info = Some(parse_fields(&o.stdout)),
             Ok(o) => b.error = Some(o.why()),
-            Err(e) => b.error = Some(e),
+            Err(e) => b.error = Some(e.to_string()),
         }
     }
 }

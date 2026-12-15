@@ -88,14 +88,70 @@ impl Output {
     }
 }
 
-/// Runs [`Cmd`]s. An `Err` is "could not start" (as a message that names
-/// the program); a started process reports its status.
+/// Why a [`Cmd`] did not run to an exit status. A process that started
+/// and failed is not this: it reports its status in [`Output`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunError {
+    /// The program is not on `PATH`.
+    NotInstalled {
+        /// The program asked for.
+        program: String,
+    },
+    /// The OS would not start it.
+    CannotStart {
+        /// The program asked for.
+        program: String,
+        /// The OS's reason.
+        reason: String,
+    },
+    /// It started but could not be waited for.
+    Wait {
+        /// The program asked for.
+        program: String,
+        /// The OS's reason.
+        reason: String,
+    },
+}
+
+impl std::fmt::Display for RunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RunError::NotInstalled { program } => {
+                write!(f, "{program} is not installed (not on PATH)")
+            }
+            RunError::CannotStart { program, reason } => {
+                write!(f, "cannot start {program}: {reason}")
+            }
+            RunError::Wait { program, reason } => write!(f, "{program}: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for RunError {}
+
+/// The fleet commands report a sentence; this is it, so `?` works there.
+impl From<RunError> for String {
+    fn from(e: RunError) -> String {
+        e.to_string()
+    }
+}
+
+/// Runs [`Cmd`]s. An `Err` is "could not start"; a started process
+/// reports its status.
 pub trait Runner {
     /// Runs with the terminal's own stdio (a flasher's progress bar).
-    fn run(&mut self, cmd: &Cmd) -> Result<i32, String>;
+    ///
+    /// # Errors
+    ///
+    /// [`RunError`] when the program could not be started or waited for.
+    fn run(&mut self, cmd: &Cmd) -> Result<i32, RunError>;
     /// Runs capturing stdout and stderr; `stdin`, when given, is written
     /// to the process and closed.
-    fn capture(&mut self, cmd: &Cmd, stdin: Option<&str>) -> Result<Output, String>;
+    ///
+    /// # Errors
+    ///
+    /// [`RunError`] when the program could not be started or waited for.
+    fn capture(&mut self, cmd: &Cmd, stdin: Option<&str>) -> Result<Output, RunError>;
 }
 
 /// The real runner: `std::process::Command`.
@@ -109,16 +165,21 @@ fn code(status: std::process::ExitStatus) -> i32 {
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
 }
 
-fn cannot_start(cmd: &Cmd, e: &std::io::Error) -> String {
+fn cannot_start(cmd: &Cmd, e: &std::io::Error) -> RunError {
     if e.kind() == std::io::ErrorKind::NotFound {
-        format!("{} is not installed (not on PATH)", cmd.program)
+        RunError::NotInstalled {
+            program: cmd.program.clone(),
+        }
     } else {
-        format!("cannot start {}: {e}", cmd.program)
+        RunError::CannotStart {
+            program: cmd.program.clone(),
+            reason: e.to_string(),
+        }
     }
 }
 
 impl Runner for System {
-    fn run(&mut self, cmd: &Cmd) -> Result<i32, String> {
+    fn run(&mut self, cmd: &Cmd) -> Result<i32, RunError> {
         Command::new(&cmd.program)
             .args(&cmd.args)
             .envs(cmd.env.iter().map(|(k, v)| (k, v)))
@@ -127,7 +188,7 @@ impl Runner for System {
             .map_err(|e| cannot_start(cmd, &e))
     }
 
-    fn capture(&mut self, cmd: &Cmd, stdin: Option<&str>) -> Result<Output, String> {
+    fn capture(&mut self, cmd: &Cmd, stdin: Option<&str>) -> Result<Output, RunError> {
         let mut child = Command::new(&cmd.program)
             .args(&cmd.args)
             .envs(cmd.env.iter().map(|(k, v)| (k, v)))
@@ -145,9 +206,10 @@ impl Runner for System {
             // status and stderr say why, so the write error is not ours.
             let _ = pipe.write_all(text.as_bytes());
         }
-        let out = child
-            .wait_with_output()
-            .map_err(|e| format!("{}: {e}", cmd.program))?;
+        let out = child.wait_with_output().map_err(|e| RunError::Wait {
+            program: cmd.program.clone(),
+            reason: e.to_string(),
+        })?;
         Ok(Output {
             code: code(out.status),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -175,13 +237,13 @@ pub fn self_exe(var: impl Fn(&str) -> Option<String>) -> String {
 /// command it was asked to run.
 #[cfg(test)]
 pub mod fake {
-    use super::{Cmd, Output, Runner};
+    use super::{Cmd, Output, RunError, Runner};
 
     /// One scripted answer: the first rule whose `needle` is in the
     /// command line wins.
     pub struct Rule {
         pub needle: String,
-        pub answer: Result<Output, String>,
+        pub answer: Result<Output, RunError>,
     }
 
     #[derive(Default)]
@@ -211,12 +273,14 @@ pub mod fake {
         pub fn missing(mut self, needle: &str) -> Fake {
             self.rules.push(Rule {
                 needle: needle.into(),
-                answer: Err(format!("{needle} is not installed (not on PATH)")),
+                answer: Err(RunError::NotInstalled {
+                    program: needle.into(),
+                }),
             });
             self
         }
 
-        fn answer(&mut self, cmd: &Cmd) -> Result<Output, String> {
+        fn answer(&mut self, cmd: &Cmd) -> Result<Output, RunError> {
             let line = cmd.line();
             self.seen.push(line.clone());
             self.envs.push(cmd.env.clone());
@@ -237,11 +301,11 @@ pub mod fake {
     }
 
     impl Runner for Fake {
-        fn run(&mut self, cmd: &Cmd) -> Result<i32, String> {
+        fn run(&mut self, cmd: &Cmd) -> Result<i32, RunError> {
             self.answer(cmd).map(|o| o.code)
         }
 
-        fn capture(&mut self, cmd: &Cmd, stdin: Option<&str>) -> Result<Output, String> {
+        fn capture(&mut self, cmd: &Cmd, stdin: Option<&str>) -> Result<Output, RunError> {
             self.stdin.push(stdin.map(str::to_string));
             self.answer(cmd)
         }
@@ -310,15 +374,19 @@ mod tests {
             .unwrap();
         assert_eq!(out.code, 137);
         let gone = Cmd::new("surely-not-a-program-mw", [""; 0]);
-        assert!(sys.run(&gone).unwrap_err().contains("is not installed"));
-        assert!(
-            sys.capture(&gone, None)
-                .unwrap_err()
-                .contains("is not installed")
+        let not_installed = RunError::NotInstalled {
+            program: "surely-not-a-program-mw".into(),
+        };
+        assert_eq!(sys.run(&gone).unwrap_err(), not_installed);
+        assert_eq!(sys.capture(&gone, None).unwrap_err(), not_installed);
+        assert_eq!(
+            not_installed.to_string(),
+            "surely-not-a-program-mw is not installed (not on PATH)"
         );
         // Present but not runnable: the other message.
         let e = sys.run(&Cmd::new("/", [""; 0])).unwrap_err();
-        assert!(e.starts_with("cannot start /"), "{e}");
+        assert!(matches!(e, RunError::CannotStart { .. }), "{e:?}");
+        assert!(e.to_string().starts_with("cannot start /"), "{e}");
     }
 
     #[test]

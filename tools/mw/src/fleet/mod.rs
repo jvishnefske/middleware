@@ -493,8 +493,15 @@ mod tests {
     struct NoHttp;
 
     impl provision::Http for NoHttp {
-        fn post_json(&mut self, _: &str, _: &str, _: &str) -> Result<(u16, String), String> {
-            Err("no server in this test".into())
+        fn post_json(
+            &mut self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<(u16, String), provision::HttpError> {
+            Err(provision::HttpError::Unreachable(
+                "no server in this test".into(),
+            ))
         }
     }
 

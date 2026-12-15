@@ -98,6 +98,10 @@ impl ConfigField {
     }
 }
 
+/// A node kind: its name in graph JSON, the payload types it accepts and
+/// produces, its config schema, and how to build a [`Node`] from a checked
+/// config. Registered by kind and looked up while a graph is loaded, so it
+/// is object safe.
 pub trait Plugin: Send + Sync {
     /// Node kind as written in graph JSON, e.g. `log.read`.
     fn kind(&self) -> &str;
@@ -105,6 +109,9 @@ pub trait Plugin: Send + Sync {
     fn input(&self) -> &str;
     /// Payload type produced. `same` passes the input's type through.
     fn output(&self) -> &str;
+    /// The config fields this kind accepts, with their types and
+    /// defaults; a graph's config for the node is checked against it
+    /// before [`check`](Self::check) and [`build`](Self::build) see it.
     fn config_schema(&self) -> Vec<ConfigField>;
     /// Checks beyond the schema, on the normalized config. Returns every problem.
     fn check(&self, _config: &Value) -> Vec<String> {
@@ -112,6 +119,11 @@ pub trait Plugin: Send + Sync {
     }
     /// Builds a node. `config` has passed the schema and has defaults applied.
     /// Config is only read here, never a secret value: plugins name env vars.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`] when the node cannot be built from this config (a file
+    /// that cannot be opened, a template that does not parse).
     fn build(&self, id: &str, config: &Value) -> Result<Box<dyn Node>, Error>;
 }
 
