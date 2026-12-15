@@ -154,7 +154,7 @@ store:
 ```rust
 pub async fn run<N, K, C, S, F>(
     node: &mut N,
-    clock: &mut K,
+    clock: &K,
     app: &mut Thermostat<C, S>,
     mut sensor: F,
     period_ms: u64,
@@ -201,15 +201,7 @@ is the node. This is the body of `board::serial`:
     let mut link: SerialLink<IO> = SerialLink::new(io);
     let mut app = Thermostat::new(codec, Store::new());
     let mut scratch = [0u8; RECV_BUF_LEN];
-    run(
-        &mut link,
-        &mut clock,
-        &mut app,
-        sensor,
-        period_ms,
-        &mut scratch,
-    )
-    .await
+    run(&mut link, &clock, &mut app, sensor, period_ms, &mut scratch).await
 ```
 
 `board::zenoh` does the same with `zenoh_lite::ZenohLite`, the heap-free
@@ -274,7 +266,7 @@ wiring pairs the two into one node. This is the body of `posix::zenoh`:
     let mut scratch = [0u8; SCRATCH];
     run(
         &mut node,
-        &mut TokioClock::new(),
+        &TokioClock::new(),
         &mut app,
         sensor,
         period_ms,

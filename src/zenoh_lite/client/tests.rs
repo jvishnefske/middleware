@@ -7,6 +7,7 @@
 use std::vec;
 use std::vec::Vec;
 
+use core::cell::Cell;
 use core::convert::Infallible;
 
 use super::*;
@@ -53,15 +54,15 @@ impl Write for Script {
 }
 
 /// Time that jumps to whatever deadline is awaited.
-struct Fake(u64);
+struct Fake(Cell<u64>);
 
 impl Clock for Fake {
-    fn now_ms(&mut self) -> u64 {
-        self.0
+    fn now_ms(&self) -> u64 {
+        self.0.get()
     }
 
-    async fn sleep_until_ms(&mut self, deadline_ms: u64) {
-        self.0 = self.0.max(deadline_ms);
+    async fn sleep_until_ms(&self, deadline_ms: u64) {
+        self.0.set(self.0.get().max(deadline_ms));
     }
 }
 
@@ -183,7 +184,7 @@ fn client() -> ZenohLite<Script, Fake, 512, 512> {
         pos: 0,
         out: Vec::new(),
     };
-    ZenohLite::new(stream, Fake(0), Config::new(zid))
+    ZenohLite::new(stream, Fake(Cell::new(0)), Config::new(zid))
 }
 
 #[test]

@@ -629,7 +629,7 @@ async fn session_route<I: Introspect, N: Node>(
     let Some(subject) = answer.email.clone() else {
         return refusal(403, Decision::NotAnOperator.as_str(), "no verified address");
     };
-    let now = app.clock.now();
+    let now = Duration::from_millis(app.clock.now_ms());
     let deadline = now.saturating_add(session_budget(answer.exp));
     let minted = {
         let mut tickets = match app.tickets.lock() {
@@ -731,7 +731,7 @@ async fn ws_route<I: Introspect, N: Node>(
             "the upgrade needs ?ticket=<64 lowercase hex digits>",
         );
     };
-    let now = app.clock.now();
+    let now = Duration::from_millis(app.clock.now_ms());
     let redeemed = {
         let mut tickets = match app.tickets.lock() {
             Ok(t) => t,

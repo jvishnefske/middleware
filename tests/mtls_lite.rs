@@ -70,10 +70,10 @@ impl Write for Tcp {
 
 struct TokioClock(Instant);
 impl Clock for TokioClock {
-    fn now_ms(&mut self) -> u64 {
+    fn now_ms(&self) -> u64 {
         self.0.elapsed().as_millis() as u64
     }
-    async fn sleep_until_ms(&mut self, deadline_ms: u64) {
+    async fn sleep_until_ms(&self, deadline_ms: u64) {
         tokio::time::sleep_until((self.0 + Duration::from_millis(deadline_ms)).into()).await;
     }
 }

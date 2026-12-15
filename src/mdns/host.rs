@@ -74,11 +74,11 @@ impl Default for TokioClock {
 }
 
 impl Clock for TokioClock {
-    fn now_ms(&mut self) -> u64 {
+    fn now_ms(&self) -> u64 {
         u64::try_from(self.0.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
-    async fn sleep_until_ms(&mut self, deadline_ms: u64) {
+    async fn sleep_until_ms(&self, deadline_ms: u64) {
         // A deadline past what an Instant can hold never comes.
         match self
             .0
@@ -87,5 +87,13 @@ impl Clock for TokioClock {
             Some(at) => tokio::time::sleep_until(at).await,
             None => core::future::pending().await,
         }
+    }
+
+    fn now_us(&self) -> u64 {
+        u64::try_from(self.0.elapsed().as_micros()).unwrap_or(u64::MAX)
+    }
+
+    async fn delay_us(&self, us: u32) {
+        tokio::time::sleep(core::time::Duration::from_micros(u64::from(us))).await;
     }
 }

@@ -46,11 +46,12 @@
 //!
 //! # The clock
 //!
-//! [`Clock`] gives the transport the time (reassembly timeouts, request
-//! deadlines) and its waits (backoff after a lost arbitration, request
-//! timeouts). Both methods take `&self`, so the halves of a split node can
-//! share one clock by reference. Over embassy-time: `now_ms` is
-//! `Instant::now().as_millis()` and `delay_us` is
+//! [`Clock`] (re-exported from [`crate::clock::Clock`]) gives the transport
+//! the time (reassembly timeouts, request deadlines) and its waits (backoff
+//! after a lost arbitration, request timeouts). All methods take `&self`, so
+//! the halves of a split node can share one clock by reference. Over
+//! embassy-time: `now_ms` is `Instant::now().as_millis()`, `sleep_until_ms` is
+//! `Timer::at(Instant::from_millis(deadline_ms)).await` and `delay_us` is
 //! `Timer::after_micros(us.into()).await`.
 
 /// One completed write transaction received by an [`I2cTarget`].
@@ -79,21 +80,4 @@ pub trait I2cTarget {
     fn try_listen(&mut self, buf: &mut [u8]) -> Result<Option<Transaction>, Self::Error>;
 }
 
-/// The node's time source and waits (see the module docs).
-pub trait Clock {
-    /// Milliseconds since an arbitrary fixed origin, never decreasing.
-    fn now_ms(&self) -> u64;
-
-    /// Waits `us` microseconds. Cancel safe.
-    async fn delay_us(&self, us: u32);
-}
-
-impl<C: Clock> Clock for &C {
-    fn now_ms(&self) -> u64 {
-        (**self).now_ms()
-    }
-
-    async fn delay_us(&self, us: u32) {
-        (**self).delay_us(us).await
-    }
-}
+pub use crate::clock::Clock;

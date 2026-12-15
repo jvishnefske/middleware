@@ -137,7 +137,7 @@ impl<S: Datagram, C: Clock, const N: usize> MdnsAnnouncer<S, C, N> {
     /// An announcer over `socket`, which is already bound (to port 5353
     /// and a member of the mDNS group, to hear queries), with `table`'s
     /// host name. Time starts now on `clock`. `N` must be over 1.
-    pub fn new(socket: S, mut clock: C, table: AnnounceTable, params: AnnouncerParams) -> Self {
+    pub fn new(socket: S, clock: C, table: AnnounceTable, params: AnnouncerParams) -> Self {
         const { assert!(N > 1, "an mDNS buffer needs room for a datagram") };
         let epoch = clock.now_ms();
         MdnsAnnouncer {
@@ -186,7 +186,7 @@ impl<S: Datagram, C: Clock, const N: usize> MdnsAnnouncer<S, C, N> {
     }
 
     /// Milliseconds since the announcer was made.
-    fn now_ms(&mut self) -> u64 {
+    fn now_ms(&self) -> u64 {
         self.clock.now_ms().saturating_sub(self.epoch)
     }
 

@@ -29,6 +29,15 @@ impl Manual {
 }
 
 impl Clock for Manual {
+    fn now_ms(&self) -> u64 {
+        self.0.get() / 1000
+    }
+
+    async fn sleep_until_ms(&self, deadline_ms: u64) {
+        self.0
+            .set(self.0.get().max(deadline_ms.saturating_mul(1000)));
+    }
+
     fn now_us(&self) -> u64 {
         self.0.get()
     }

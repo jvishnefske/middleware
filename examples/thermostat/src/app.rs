@@ -207,7 +207,7 @@ pub async fn announce<A: Announce>(announcer: &mut A, instance: &str) -> Result<
 /// or `None` when the deadline came first and the future was dropped.
 /// Every transport future is cancel safe, so this is how a caller bounds
 /// one on a link that has no timeout of its own.
-pub async fn until<K, F>(clock: &mut K, deadline_ms: u64, future: F) -> Option<F::Output>
+pub async fn until<K, F>(clock: &K, deadline_ms: u64, future: F) -> Option<F::Output>
 where
     K: Clock,
     F: Future,
@@ -242,7 +242,7 @@ pub enum RunError<P, R> {
 /// size it from the responder's documentation.
 pub async fn run<N, K, C, S, F>(
     node: &mut N,
-    clock: &mut K,
+    clock: &K,
     app: &mut Thermostat<C, S>,
     mut sensor: F,
     period_ms: u64,

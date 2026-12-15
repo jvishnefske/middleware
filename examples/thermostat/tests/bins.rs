@@ -112,7 +112,7 @@ fn settings_come_from_the_environment() {
 
 #[tokio::test]
 async fn tokio_clock_counts_and_sleeps() {
-    let mut clock = TokioClock::default();
+    let clock = TokioClock::default();
     let start = clock.now_ms();
     clock.sleep_until_ms(start + 20).await;
     assert!(clock.now_ms() >= start + 20);

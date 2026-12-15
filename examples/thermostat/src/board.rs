@@ -39,7 +39,7 @@ pub const ZENOH_SCRATCH: usize = 256;
 /// The thermostat on a serial link, reporting every `period_ms`.
 pub async fn serial<IO, K, C, F>(
     io: IO,
-    mut clock: K,
+    clock: K,
     codec: C,
     sensor: F,
     period_ms: u64,
@@ -53,15 +53,7 @@ where
     let mut link: SerialLink<IO> = SerialLink::new(io);
     let mut app = Thermostat::new(codec, Store::new());
     let mut scratch = [0u8; RECV_BUF_LEN];
-    run(
-        &mut link,
-        &mut clock,
-        &mut app,
-        sensor,
-        period_ms,
-        &mut scratch,
-    )
-    .await
+    run(&mut link, &clock, &mut app, sensor, period_ms, &mut scratch).await
 }
 
 /// The thermostat as a Zenoh node over `stream`, a TCP connection to a
@@ -69,7 +61,7 @@ where
 /// for its keep-alives and the loop uses the other.
 pub async fn zenoh<IO, K, C, F>(
     stream: IO,
-    mut clock: K,
+    clock: K,
     zid: Zid,
     codec: C,
     sensor: F,
@@ -91,7 +83,7 @@ where
     let mut scratch = [0u8; ZENOH_SCRATCH];
     run(
         &mut client,
-        &mut clock,
+        &clock,
         &mut app,
         sensor,
         period_ms,
