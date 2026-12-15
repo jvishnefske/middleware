@@ -9,13 +9,13 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use wasm_micro::{Error, Host, Instance, Limits, Module};
+use wasm_micro::{Error, ImportHost, Instance, Limits, Module};
 use wast::core::{NanPattern, WastArgCore, WastRetCore};
 use wast::parser::{self, ParseBuffer};
 use wast::{QuoteWat, Wast, WastArg, WastDirective, WastExecute, WastInvoke, WastRet, Wat};
 
 struct Spectest;
-impl Host for Spectest {
+impl ImportHost for Spectest {
     fn call(&mut self, _: u32, _: &mut [u8], _: &mut [u64]) -> Result<(), Error> {
         Ok(())
     }

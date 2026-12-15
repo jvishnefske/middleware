@@ -1,7 +1,7 @@
 //! Behaviour beyond the specification suite: the host interface, limits,
 //! and safety on modules a validator would have refused.
 
-use wasm_micro::{Error, Host, Instance, Limits, Module};
+use wasm_micro::{Error, ImportHost, Instance, Limits, Module};
 
 fn wasm(text: &str) -> &'static [u8] {
     wat::parse_str(text).unwrap().leak()
@@ -63,7 +63,7 @@ fn runaway_recursion_hits_the_frame_limit() {
 }
 
 struct Log(Vec<String>);
-impl Host for Log {
+impl ImportHost for Log {
     fn call(&mut self, import: u32, mem: &mut [u8], vals: &mut [u64]) -> Result<(), Error> {
         match import {
             // log(ptr, len)
@@ -360,7 +360,7 @@ fn corrupted_modules_never_panic() {
     )
     .unwrap();
     struct Ok0;
-    impl Host for Ok0 {
+    impl ImportHost for Ok0 {
         fn call(&mut self, _: u32, _: &mut [u8], _: &mut [u64]) -> Result<(), Error> {
             Ok(())
         }

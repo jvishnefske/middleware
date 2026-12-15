@@ -1,9 +1,9 @@
 //! Loads modules and calls an export with a host that answers 0 to every
 //! import: `cargo run -p wasm-micro --example probe -- init a.wasm b.wasm`.
-use wasm_micro::{Error, Host, Instance, Limits, Module};
+use wasm_micro::{Error, ImportHost, Instance, Limits, Module};
 
 struct Zero(u32);
-impl Host for Zero {
+impl ImportHost for Zero {
     fn call(&mut self, _: u32, _: &mut [u8], vals: &mut [u64]) -> Result<(), Error> {
         self.0 += 1;
         vals.fill(0);

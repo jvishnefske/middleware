@@ -11,18 +11,29 @@ use alloc::vec::Vec;
 /// An empty table slot.
 const NULL: u32 = u32::MAX;
 
-/// The imports of a module.
-pub trait Host {
+/// The imports of a module, as the interpreter calls them: by index, with
+/// raw value slots.
+///
+/// Not `wasm_hdl_ref::Host`, which is the product ABI's host functions
+/// (`log`, `publish`, GPIO) with typed arguments; an ABI host is one
+/// implementation of this seam (`wasm-host`'s micro backend). Two
+/// concepts, two names (`docs/trait-style.md` rule 5).
+pub trait ImportHost {
     /// Calls import `import` (its index among the module's function
     /// imports; see [`Module::imports`]). `vals` starts with the arguments
     /// and receives the results, from slot 0; it is as long as the longer
     /// of the two. An `i32` is in the low half of its slot, an `f32` or
     /// `f64` is its bit pattern. `mem` is the linear memory.
+    ///
+    /// # Errors
+    ///
+    /// An [`Error`] (usually [`Error::Host`] with the host's own code)
+    /// traps the module: the call that reached the import fails with it.
     fn call(&mut self, import: u32, mem: &mut [u8], vals: &mut [u64]) -> Result<(), Error>;
 }
 
 /// For modules without imports: any call fails.
-impl Host for () {
+impl ImportHost for () {
     fn call(&mut self, _: u32, _: &mut [u8], _: &mut [u64]) -> Result<(), Error> {
         Err(Error::Unsupported)
     }
@@ -243,7 +254,7 @@ fn enter<M: Mem>(
     mem: &mut M,
     (words, slots): (&mut [u32], &mut [u64]),
     v: View,
-    host: &mut dyn Host,
+    host: &mut dyn ImportHost,
     what: Enter,
 ) -> Result<(), Error> {
     let mut vm = vm(st, mem, words, slots)?;
@@ -263,7 +274,7 @@ fn enter_fixed(
     mem: &mut Fixed,
     bufs: (&mut [u32], &mut [u64]),
     v: View,
-    host: &mut dyn Host,
+    host: &mut dyn ImportHost,
     what: Enter,
 ) -> Result<(), Error> {
     enter(st, mem, bufs, v, host, what)
@@ -275,7 +286,7 @@ fn enter_vec(
     mem: &mut Vec<u8>,
     bufs: (&mut [u32], &mut [u64]),
     v: View,
-    host: &mut dyn Host,
+    host: &mut dyn ImportHost,
     what: Enter,
 ) -> Result<(), Error> {
     enter(st, mem, bufs, v, host, what)
@@ -321,7 +332,7 @@ impl<B: AsRef<[u8]>> Machine<B> {
         bytes: B,
         limits: &Limits,
         bufs: &mut Buffers<'_>,
-        host: &mut dyn Host,
+        host: &mut dyn ImportHost,
     ) -> Result<Self, Error> {
         let b = bytes.as_ref();
         let at = crate::module::footprint(b)?.index / 4;
@@ -349,13 +360,13 @@ impl<B: AsRef<[u8]>> Machine<B> {
     }
 
     /// Calls function `func`. `args` and `results` must have the
-    /// function's arity; values are raw slots as in [`Host::call`]. After
+    /// function's arity; values are raw slots as in [`ImportHost::call`]. After
     /// an error the machine can be called again, with whatever the failed
     /// call left in memory and globals.
     pub fn call(
         &mut self,
         bufs: &mut Buffers<'_>,
-        host: &mut dyn Host,
+        host: &mut dyn ImportHost,
         func: u32,
         args: &[u64],
         results: &mut [u64],
@@ -507,7 +518,11 @@ fn icmp(k: u8, a: u64, b: u64, is32: bool) -> u64 {
 impl<B: AsRef<[u8]>> Instance<B> {
     /// Allocates the instance, applies the data and element segments and
     /// runs the start function, if any, on [`Limits::fuel`].
-    pub fn new(module: Module<B>, limits: &Limits, host: &mut dyn Host) -> Result<Self, Error> {
+    pub fn new(
+        module: Module<B>,
+        limits: &Limits,
+        host: &mut dyn ImportHost,
+    ) -> Result<Self, Error> {
         let v = module.view();
         let mut st = State::new(v.x, limits)?;
         let run = st.table + 3 * st.labels + 3 * st.frames;
@@ -561,11 +576,11 @@ impl<B: AsRef<[u8]>> Instance<B> {
 
     /// Calls function `func` (from [`Module::export_func`]). `args` and
     /// `results` must have the function's arity; values are raw slots as
-    /// in [`Host::call`]. After an error the instance can be called again,
+    /// in [`ImportHost::call`]. After an error the instance can be called again,
     /// with whatever the failed call left in memory and globals.
     pub fn call(
         &mut self,
-        host: &mut dyn Host,
+        host: &mut dyn ImportHost,
         func: u32,
         args: &[u64],
         results: &mut [u64],
@@ -578,7 +593,7 @@ impl<B: AsRef<[u8]>> Instance<B> {
 }
 
 impl<M: Mem> Vm<'_, M> {
-    fn init(&mut self, v: View, host: &mut dyn Host) -> Result<(), Error> {
+    fn init(&mut self, v: View, host: &mut dyn ImportHost) -> Result<(), Error> {
         // Nothing an earlier module left in these buffers is visible.
         self.stack.fill(0);
         self.table.fill(NULL);
@@ -704,7 +719,7 @@ impl<M: Mem> Vm<'_, M> {
     fn call(
         &mut self,
         v: View,
-        host: &mut dyn Host,
+        host: &mut dyn ImportHost,
         func: u32,
         args: &[u64],
         results: &mut [u64],
@@ -790,7 +805,7 @@ impl<M: Mem> Vm<'_, M> {
     fn invoke(
         &mut self,
         v: View,
-        host: &mut dyn Host,
+        host: &mut dyn ImportHost,
         f: u32,
         r: &mut Reader,
     ) -> Result<(), Error> {
@@ -886,7 +901,7 @@ impl<M: Mem> Vm<'_, M> {
             .ok_or(Error::MemoryOutOfBounds)
     }
 
-    fn run(&mut self, v: View, host: &mut dyn Host, mut r: Reader) -> Result<(), Error> {
+    fn run(&mut self, v: View, host: &mut dyn ImportHost, mut r: Reader) -> Result<(), Error> {
         loop {
             self.st.fuel = self.st.fuel.checked_sub(1).ok_or(Error::OutOfFuel)?;
             let pc = r.pos;

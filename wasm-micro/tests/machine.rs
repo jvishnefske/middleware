@@ -2,7 +2,7 @@
 //! (The interpreter underneath is the one `Instance` uses, which the
 //! specification suite covers; these tests are about the buffers.)
 
-use wasm_micro::{Buffers, Error, Host, Limits, Machine, footprint};
+use wasm_micro::{Buffers, Error, ImportHost, Limits, Machine, footprint};
 
 const LIMITS: Limits = Limits {
     stack: 64,
@@ -35,7 +35,7 @@ const PROGRAM: &str = r#"(module
     (func (export "local") (result i32) (local i32) (local.get 0)))"#;
 
 struct Adder(u32);
-impl Host for Adder {
+impl ImportHost for Adder {
     fn call(&mut self, _: u32, mem: &mut [u8], vals: &mut [u64]) -> Result<(), Error> {
         self.0 += 1;
         mem[0] = 0xAB;

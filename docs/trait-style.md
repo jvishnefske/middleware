@@ -58,3 +58,16 @@ Waves, each its own PR, each shrinking the baseline:
 5. `wasm-*` and `payloads`: the ABI-facing traits. The wasm ABI (v10) is frozen:
    a change there needs its own design note and a version bump.
 6. Firmware crates, last, because each needs its own cross build.
+
+Status: the baseline is empty. Wave 2 renamed mwctl's blocking seam
+`BlockingDatagram` (the core's `Datagram` is the one `Datagram`; the `Clock`
+family became one `Clock` before it). Wave 3 gave wsgw's `Socket`,
+`Introspect` and node link (`NodeLink`, so `graph_core::Node` is the one
+`Node`) associated error types, and named the blocking introspection seam
+`BlockingIntrospect`. Wave 4 gave `mw fleet`'s `Runner` and `Http` typed
+error enums (they are used as `dyn`) and documented `graph_core`'s `Node` and
+`Plugin`. Wave 5 renamed the interpreter's import seam
+`wasm_micro::ImportHost`; `wasm_hdl_ref::Host` is the ABI's host, and the
+ABI (v10) did not change. The firmware crates had no violations; they build
+against the renamed traits. Rules 3, 4 and 7 are not checked by the test and
+are kept by review.

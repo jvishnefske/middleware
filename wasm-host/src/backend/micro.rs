@@ -257,7 +257,7 @@ struct Host<D> {
     handlers: Vec<Handler<D>>,
 }
 
-impl<D> wasm_micro::Host for Host<D> {
+impl<D> wasm_micro::ImportHost for Host<D> {
     fn call(&mut self, import: u32, mem: &mut [u8], vals: &mut [u64]) -> Result<(), Error> {
         let h = self.handlers.get(import as usize).ok_or(Error::Invalid)?;
         let r = h(mem, &mut self.state, vals);
