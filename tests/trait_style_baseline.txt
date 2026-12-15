@@ -1,4 +1,2 @@
 # Known violations of docs/trait-style.md. Only ever shrinks.
 # Format: <rule> <file>::<Trait>. Regenerate: MW_BLESS_TRAIT_STYLE=1 cargo test --test trait_style
-R5 wasm-hdl-ref/src/abi.rs::Host
-R5 wasm-micro/src/exec.rs::Host

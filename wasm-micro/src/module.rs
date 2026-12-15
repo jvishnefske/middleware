@@ -611,7 +611,7 @@ impl<B: AsRef<[u8]>> Module<B> {
     }
 
     /// Number of imported functions; they are functions `0..import_count`,
-    /// and that index is what [`crate::Host::call`] receives.
+    /// and that index is what [`crate::ImportHost::call`] receives.
     pub fn import_count(&self) -> u32 {
         self.x.n_imports
     }

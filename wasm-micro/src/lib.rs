@@ -50,10 +50,10 @@
 //! # Example
 //!
 //! ```
-//! use wasm_micro::{Error, Host, Instance, Limits, Module};
+//! use wasm_micro::{Error, ImportHost, Instance, Limits, Module};
 //!
 //! struct Console;
-//! impl Host for Console {
+//! impl ImportHost for Console {
 //!     fn call(&mut self, _import: u32, _mem: &mut [u8], vals: &mut [u64]) -> Result<(), Error> {
 //!         vals[0] += 1; // one i32 in, one i32 out
 //!         Ok(())
@@ -85,7 +85,7 @@ mod reader;
 
 #[cfg(feature = "alloc")]
 pub use exec::Instance;
-pub use exec::{Buffers, Host, Limits, Machine};
+pub use exec::{Buffers, ImportHost, Limits, Machine};
 #[cfg(feature = "alloc")]
 pub use module::Module;
 pub use module::{Export, ExportKind, Footprint, Import, footprint, index_bound};
