@@ -14,7 +14,7 @@
 //! that does not decode is reported as [`Event::Noise`].
 //!
 //! There is no leading `0x00` and no COBS: datagrams have boundaries.
-//! [`Datagram`] is the I/O seam; a connected [`std::net::UdpSocket`]
+//! [`BlockingDatagram`] is the I/O seam; a connected [`std::net::UdpSocket`]
 //! implements it.
 
 use crate::error::Error;
@@ -26,8 +26,14 @@ use std::io;
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
-/// A datagram path to the device.
-pub trait Datagram {
+/// A connected, blocking datagram path to the device.
+///
+/// Not [`middleware::datagram::Datagram`]: that one is the `no_std` core's
+/// async, addressed socket; this one is a blocking socket already
+/// connected to one peer, with a receive timeout, which is what a CLI
+/// round trip needs. A real difference, so a different name
+/// (`docs/trait-style.md` rule 5).
+pub trait BlockingDatagram {
     /// Sends one datagram.
     fn send(&mut self, datagram: &[u8]) -> io::Result<()>;
     /// Waits at most `timeout` for one datagram and copies it into `buf`.
@@ -35,7 +41,7 @@ pub trait Datagram {
     fn recv(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<Option<usize>>;
 }
 
-impl Datagram for UdpSocket {
+impl BlockingDatagram for UdpSocket {
     fn send(&mut self, datagram: &[u8]) -> io::Result<()> {
         UdpSocket::send(self, datagram).map(drop)
     }
@@ -98,7 +104,7 @@ pub struct UdpLink<D> {
     timeouts: Timeouts,
 }
 
-impl<D: Datagram> UdpLink<D> {
+impl<D: BlockingDatagram> UdpLink<D> {
     /// Wraps a datagram path.
     pub fn new(io: D, timeouts: Timeouts) -> Self {
         UdpLink {
@@ -156,7 +162,7 @@ impl<D: Datagram> UdpLink<D> {
     }
 }
 
-impl<D: Datagram> Endpoint for UdpLink<D> {
+impl<D: BlockingDatagram> Endpoint for UdpLink<D> {
     fn request(&mut self, key: Key<'_>, body: &[u8]) -> Result<Vec<u8>, Error> {
         let timeout = self.timeouts.for_key(key);
         let attempts = 1 + self.timeouts.retries;
