@@ -107,6 +107,7 @@ impl<'f, U: FwUpdate<&'f mut Flash>> Transport for Wire<'f, U> {
 fn device<'f, U: FwUpdate<&'f mut Flash>>(wire: Wire<'f, U>) -> Device<Link<Wire<'f, U>>> {
     let t = Timeouts {
         request: Duration::from_millis(50),
+        settle: Duration::from_millis(50),
         begin: Duration::from_millis(50),
         retries: 1,
     };

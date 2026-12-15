@@ -280,6 +280,7 @@ impl Transport for Board {
 fn device(board: Board) -> Device<Link<Board>> {
     let t = Timeouts {
         request: Duration::from_millis(50),
+        settle: Duration::from_millis(50),
         begin: Duration::from_millis(50),
         retries: 1,
     };
