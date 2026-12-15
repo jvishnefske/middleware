@@ -37,9 +37,9 @@
 //! `MW_WSGW_NODE`; `docs/wsgw.md` §3, `nix/wsgw.nix` and the integration
 //! rig's `wsgw_env` each need the matching one-line addition.
 //!
-//! # The introspection seam is deliberately not `auth::Introspect`
+//! # The introspection seam is deliberately not `auth::BlockingIntrospect`
 //!
-//! [`crate::auth::Introspect`] is a blocking-shaped `fn`, so that
+//! [`crate::auth::BlockingIntrospect`] is a blocking-shaped `fn`, so that
 //! [`crate::auth::check`] can run the whole numbered list as one pure
 //! function with one fake — and its module docs say in so many words what
 //! an `async` shell should do instead: reproduce the two lines `check`
@@ -87,7 +87,7 @@ use crate::auth::{self, Decision, Introspection, Policy, Secret};
 use crate::limits::Limits;
 use crate::metrics::Metrics;
 use crate::policy::{self, KeyAllow};
-use crate::session::{self, Clock, Ended, Incoming, Monotonic, Node, Session, Telemetry, log};
+use crate::session::{self, Clock, Ended, Incoming, Monotonic, NodeLink, Session, Telemetry, log};
 use crate::ticket::{self, Grant, Reject, Tickets};
 
 /// Where the bearer buys a ticket. The same constant the page holds as
@@ -312,18 +312,23 @@ pub fn parse_node(s: &str) -> Result<SenderId, String> {
 }
 
 /// The introspection call, `async`-shaped (module docs on why this is not
-/// [`auth::Introspect`]).
+/// [`auth::BlockingIntrospect`]).
 pub trait Introspect: Send + Sync + 'static {
+    /// Why the provider could not be asked or did not answer usefully.
+    /// Only its `Display` is used, for the log; it **must not** contain
+    /// the token.
+    type Error: core::fmt::Display + Send;
+
     /// Introspects `token` at the provider.
     ///
     /// # Errors
     ///
-    /// Why the provider could not be asked or did not answer usefully.
-    /// The implementation **must not** put the token in it.
+    /// [`Self::Error`] when the provider could not be asked or did not
+    /// answer usefully.
     fn introspect(
         &self,
         token: &str,
-    ) -> impl std::future::Future<Output = Result<Introspection, String>> + Send;
+    ) -> impl std::future::Future<Output = Result<Introspection, Self::Error>> + Send;
 }
 
 /// The whole of `docs/wsgw.md` §3's numbered list, in order: the header,
@@ -346,7 +351,7 @@ pub async fn check<I: Introspect + ?Sized>(
     // 2. An answer at all. Not a refusal of the caller: a 502, and a
     //    page for whoever runs the provider.
     match idp.introspect(token).await {
-        Err(why) => (Decision::IdpUnreachable, None, Some(why)),
+        Err(why) => (Decision::IdpUnreachable, None, Some(why.to_string())),
         // 3..8.
         Ok(answer) => {
             let decision = auth::decide(policy, &answer);
@@ -424,6 +429,8 @@ impl Keycloak {
 }
 
 impl Introspect for Keycloak {
+    type Error = String;
+
     async fn introspect(&self, token: &str) -> Result<Introspection, String> {
         // HTTP Basic with the resource server's credentials, and the
         // token in a form body: RFC 7662 §2.1, which is not JSON and is
@@ -454,7 +461,7 @@ impl Introspect for Keycloak {
 /// Starts one connection's mesh subscriptions and feeds `sink` until the
 /// session ends.
 ///
-/// A callback rather than a method on [`Node`], for two reasons: the
+/// A callback rather than a method on [`NodeLink`], for two reasons: the
 /// state machine has no business knowing what a `ZenohSubscriber` is, and
 /// `/healthz`, `/metrics` and every `POST /api/session` refusal must be
 /// servable with no mesh at all — which is how they get a test here.
@@ -567,7 +574,7 @@ fn refusal(status: u16, label: &str, message: &str) -> Response {
 }
 
 /// `POST /api/session`: the bearer check, then a one-time ticket.
-async fn session_route<I: Introspect, N: Node>(
+async fn session_route<I: Introspect, N: NodeLink>(
     State(app): State<Arc<Shared<I, N>>>,
     headers: HeaderMap,
     body: Bytes,
@@ -718,7 +725,7 @@ fn session_budget(exp: Option<u64>) -> Duration {
 }
 
 /// `GET /ws?ticket=…`: redeem, upgrade, run a [`Session`].
-async fn ws_route<I: Introspect, N: Node>(
+async fn ws_route<I: Introspect, N: NodeLink>(
     State(app): State<Arc<Shared<I, N>>>,
     Query(query): Query<WsQuery>,
     upgrade: WebSocketUpgrade,
@@ -780,7 +787,7 @@ async fn ws_route<I: Introspect, N: Node>(
 
 /// One upgraded socket: the telemetry pump, the state machine, and the
 /// close frame.
-async fn serve_session<I: Introspect, N: Node>(
+async fn serve_session<I: Introspect, N: NodeLink>(
     app: Arc<Shared<I, N>>,
     socket: WebSocket,
     grant: Grant,
@@ -832,7 +839,9 @@ struct WsSocket {
 }
 
 impl session::Socket for WsSocket {
-    async fn recv(&mut self) -> Result<Incoming, String> {
+    type Error = axum::Error;
+
+    async fn recv(&mut self) -> Result<Incoming, axum::Error> {
         loop {
             // Cancel-safe: `WebSocket::recv` is `StreamExt::next`, so a
             // dropped future has taken nothing off the stream.
@@ -843,23 +852,17 @@ impl session::Socket for WsSocket {
                 }
                 Some(Ok(Message::Binary(bytes))) => return Ok(Incoming::Binary(bytes.to_vec())),
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-                Some(Err(e)) => return Err(e.to_string()),
+                Some(Err(e)) => return Err(e),
             }
         }
     }
 
-    async fn send_text(&mut self, text: String) -> Result<(), String> {
-        self.ws
-            .send(Message::Text(text.into()))
-            .await
-            .map_err(|e| e.to_string())
+    async fn send_text(&mut self, text: String) -> Result<(), axum::Error> {
+        self.ws.send(Message::Text(text.into())).await
     }
 
-    async fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), String> {
-        self.ws
-            .send(Message::Binary(bytes.into()))
-            .await
-            .map_err(|e| e.to_string())
+    async fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), axum::Error> {
+        self.ws.send(Message::Binary(bytes.into())).await
     }
 }
 
@@ -870,7 +873,9 @@ impl session::Socket for WsSocket {
 /// is working perfectly well and would reconnect on its own. What the
 /// mesh is doing is in the body, for a readiness probe or a human to
 /// read.
-async fn health_route<I: Introspect, N: Node>(State(app): State<Arc<Shared<I, N>>>) -> Response {
+async fn health_route<I: Introspect, N: NodeLink>(
+    State(app): State<Arc<Shared<I, N>>>,
+) -> Response {
     json(
         StatusCode::OK,
         &serde_json::json!({
@@ -883,7 +888,9 @@ async fn health_route<I: Introspect, N: Node>(State(app): State<Arc<Shared<I, N>
 }
 
 /// `GET /metrics`: the Prometheus text exposition.
-async fn metrics_route<I: Introspect, N: Node>(State(app): State<Arc<Shared<I, N>>>) -> Response {
+async fn metrics_route<I: Introspect, N: NodeLink>(
+    State(app): State<Arc<Shared<I, N>>>,
+) -> Response {
     (
         StatusCode::OK,
         [(header::CONTENT_TYPE, METRICS_CONTENT_TYPE)],
@@ -896,7 +903,7 @@ async fn metrics_route<I: Introspect, N: Node>(State(app): State<Arc<Shared<I, N
 ///
 /// `POST /api/session` carries its own body limit
 /// ([`MAX_SESSION_BODY`]); the other three take no body at all.
-pub fn router<I: Introspect, N: Node>(app: Arc<Shared<I, N>>) -> Router {
+pub fn router<I: Introspect, N: NodeLink>(app: Arc<Shared<I, N>>) -> Router {
     Router::new()
         .route(
             SESSION_PATH,
@@ -920,7 +927,7 @@ pub fn router<I: Introspect, N: Node>(app: Arc<Shared<I, N>>) -> Router {
 /// # Errors
 ///
 /// Whatever `axum::serve` reported.
-pub async fn serve<I: Introspect, N: Node>(
+pub async fn serve<I: Introspect, N: NodeLink>(
     listener: tokio::net::TcpListener,
     app: Arc<Shared<I, N>>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
@@ -1026,6 +1033,8 @@ mod tests {
     }
 
     impl Introspect for FakeIdp {
+        type Error = String;
+
         async fn introspect(&self, token: &str) -> Result<Introspection, String> {
             self.calls.fetch_add(1, Ordering::Relaxed);
             assert_eq!(token, TOKEN, "the token is passed through unchanged");
@@ -1064,7 +1073,9 @@ mod tests {
     /// stops at or before the upgrade.
     struct FakeNode;
 
-    impl Node for FakeNode {
+    impl NodeLink for FakeNode {
+        type PublishError = String;
+
         async fn request(&self, key: Key<'_>, _body: &[u8]) -> Result<Vec<u8>, HandlerError> {
             if key != middleware::loader::keys::INFO {
                 return Err(HandlerError::Unavailable);

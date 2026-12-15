@@ -36,7 +36,7 @@
 //!
 //! # Why the introspection seam is blocking-shaped
 //!
-//! [`Introspect`] is a plain `fn`, so [`check`] can run the whole
+//! [`BlockingIntrospect`] is a plain `fn`, so [`check`] can run the whole
 //! numbered list — header, reachability, then the six claim checks — as
 //! one pure function with one fake, which is what keeps the *order*
 //! tested in one place. The production path is `async` (`reqwest`'s async
@@ -495,23 +495,29 @@ pub fn decide(p: &Policy, i: &Introspection) -> Decision {
 /// The introspection call, as a seam a test can fill (module docs explain
 /// why it is blocking-shaped and why the async shell does not implement
 /// it).
-pub trait Introspect {
+///
+/// Not `server::Introspect`, the `async` shape of the same seam: a
+/// different shape gets a different name (`docs/trait-style.md` rule 5).
+pub trait BlockingIntrospect {
+    /// Why the provider could not be asked or did not answer usefully —
+    /// a timeout, a TLS failure, a 500, an unparseable body. The caller
+    /// turns this into [`Decision::IdpUnreachable`]; it must not contain
+    /// the token (`reqwest`'s `Error::without_url` is how mwctl keeps
+    /// URLs with query strings out of its own messages).
+    type Error: core::fmt::Display;
+
     /// Introspects `token` at the provider.
     ///
     /// # Errors
     ///
-    /// Why the provider could not be asked or did not answer usefully —
-    /// a timeout, a TLS failure, a 500, an unparseable body. The caller
-    /// turns this into [`Decision::IdpUnreachable`] and logs it; the
-    /// implementation must not put the token in it (`reqwest`'s
-    /// `Error::without_url` is how mwctl keeps URLs with query strings
-    /// out of its own messages).
-    fn introspect(&self, token: &str) -> Result<Introspection, String>;
+    /// [`Self::Error`] when the provider could not be asked or did not
+    /// answer usefully.
+    fn introspect(&self, token: &str) -> Result<Introspection, Self::Error>;
 }
 
 /// The whole of brief §4 in order: the header, the provider, the claims.
 #[must_use]
-pub fn check<I: Introspect + ?Sized>(p: &Policy, i: &I, header: Option<&str>) -> Decision {
+pub fn check<I: BlockingIntrospect + ?Sized>(p: &Policy, i: &I, header: Option<&str>) -> Decision {
     // 1. A header with a token worth sending.
     let token = match bearer(header) {
         Ok(t) => t,
@@ -570,7 +576,9 @@ mod tests {
     /// A provider that answers `answer`, or nothing at all.
     struct Fake(Option<Introspection>);
 
-    impl Introspect for Fake {
+    impl BlockingIntrospect for Fake {
+        type Error = String;
+
         fn introspect(&self, token: &str) -> Result<Introspection, String> {
             assert_eq!(token, TOKEN, "the token is passed through unchanged");
             self.0
