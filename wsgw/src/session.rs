@@ -14,7 +14,7 @@
 //! | --- | --- | --- |
 //! | [`Socket`] | `axum::extract::ws::WebSocket` ([`crate::server`]) | a scripted fake |
 //! | [`Clock`] | [`Monotonic`] over `tokio::time` | a clock the test moves by hand |
-//! | [`Node`] | [`crate::mesh::Mesh`] | a map from key to answer |
+//! | [`NodeLink`] | [`crate::mesh::Mesh`] | a map from key to answer |
 //!
 //! The traits take `-> impl Future` rather than `#[async_trait]`: the
 //! boxing would be a per-frame allocation on the hot path and `async_trait`
@@ -131,26 +131,33 @@ pub enum Incoming {
 /// `axum::extract::ws::WebSocket::recv` is (it is a `StreamExt::next`),
 /// and the fake in this module's tests is.
 pub trait Socket: Send {
+    /// Why the socket failed. Only its `Display` is used, as a sentence
+    /// for the log, and it must not quote anything the page sent.
+    type Error: core::fmt::Display + Send;
+
     /// The next message, or why the socket failed.
     ///
     /// # Errors
     ///
-    /// A sentence for the log. It must not quote anything the page sent.
-    fn recv(&mut self) -> impl Future<Output = Result<Incoming, String>> + Send;
+    /// [`Self::Error`] when the transport failed.
+    fn recv(&mut self) -> impl Future<Output = Result<Incoming, Self::Error>> + Send;
 
     /// Sends one text message: an envelope, and nothing else ever.
     ///
     /// # Errors
     ///
-    /// A sentence for the log.
-    fn send_text(&mut self, text: String) -> impl Future<Output = Result<(), String>> + Send;
+    /// [`Self::Error`] when the transport failed.
+    fn send_text(&mut self, text: String) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
     /// Sends one binary message: one frame run.
     ///
     /// # Errors
     ///
-    /// A sentence for the log.
-    fn send_binary(&mut self, bytes: Vec<u8>) -> impl Future<Output = Result<(), String>> + Send;
+    /// [`Self::Error`] when the transport failed.
+    fn send_binary(
+        &mut self,
+        bytes: Vec<u8>,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 }
 
 pub use middleware::clock::Clock;
@@ -206,7 +213,15 @@ impl Clock for Monotonic {
 /// the state machine can be tested without a zenoh session, a router and
 /// a board — which is the only way the *order* of its decisions gets a
 /// test at all.
-pub trait Node: Send + Sync + 'static {
+///
+/// Not `graph_core::Node` (a step in a log-processing graph): this is the
+/// gateway's link to one mesh node, so it has its own name
+/// (`docs/trait-style.md` rule 5).
+pub trait NodeLink: Send + Sync + 'static {
+    /// Why a publication failed. Only its `Display` is used, as a
+    /// sentence for the log.
+    type PublishError: core::fmt::Display + Send;
+
     /// One query on `key`.
     ///
     /// # Errors
@@ -224,16 +239,18 @@ pub trait Node: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// A sentence for the log. A publication is not correlated with
-    /// anything, so there is nobody to report it to.
+    /// [`Self::PublishError`], for the log. A publication is not
+    /// correlated with anything, so there is nobody to report it to.
     fn publish(
         &self,
         key: Key<'_>,
         payload: &[u8],
-    ) -> impl Future<Output = Result<(), String>> + Send;
+    ) -> impl Future<Output = Result<(), Self::PublishError>> + Send;
 }
 
-impl Node for crate::mesh::Mesh {
+impl NodeLink for crate::mesh::Mesh {
+    type PublishError = crate::mesh::MeshError;
+
     fn request(
         &self,
         key: Key<'_>,
@@ -246,9 +263,8 @@ impl Node for crate::mesh::Mesh {
         &self,
         key: Key<'_>,
         payload: &[u8],
-    ) -> impl Future<Output = Result<(), String>> + Send {
-        let fut = crate::mesh::Mesh::publish(self, key, payload);
-        async move { fut.await.map_err(|e| e.to_string()) }
+    ) -> impl Future<Output = Result<(), crate::mesh::MeshError>> + Send {
+        crate::mesh::Mesh::publish(self, key, payload)
     }
 }
 
@@ -494,7 +510,7 @@ pub struct Session<'a, S, C, N> {
     id: u64,
 }
 
-impl<'a, S: Socket, C: Clock, N: Node> Session<'a, S, C, N> {
+impl<'a, S: Socket, C: Clock, N: NodeLink> Session<'a, S, C, N> {
     /// One session over `socket`, for the operator and node `grant`
     /// names.
     ///
@@ -634,7 +650,7 @@ impl<'a, S: Socket, C: Clock, N: Node> Session<'a, S, C, N> {
                 )));
             }
             Ok(Incoming::Closed) => return Err(Ended::Closed),
-            Err(e) => return Err(Ended::Transport(e)),
+            Err(e) => return Err(Ended::Transport(e.to_string())),
         };
         let ClientMsg::Hello { node } = parse_client(&text).map_err(Ended::Refused)?;
         // The ticket is bound to a node. A `hello` that could name
@@ -657,7 +673,7 @@ impl<'a, S: Socket, C: Clock, N: Node> Session<'a, S, C, N> {
         self.socket
             .send_text(encode_server(&ready))
             .await
-            .map_err(Ended::Transport)?;
+            .map_err(|e| Ended::Transport(e.to_string()))?;
         log(
             "telemetry-offered",
             &[
@@ -718,7 +734,7 @@ impl<'a, S: Socket, C: Clock, N: Node> Session<'a, S, C, N> {
             // connection's.
             while let Some(frame) = live.out.pop_front() {
                 if let Err(e) = self.socket.send_binary(frame).await {
-                    return Ended::Transport(e);
+                    return Ended::Transport(e.to_string());
                 }
             }
             // The deadlines are checked here as well as waited on below,
@@ -765,7 +781,7 @@ impl<'a, S: Socket, C: Clock, N: Node> Session<'a, S, C, N> {
                 tokio::select! {
                     biased;
                     done = tasks.join_next(), if !tasks.is_empty() => Event::Completed(done),
-                    received = socket.recv() => Event::Inbound(received),
+                    received = socket.recv() => Event::Inbound(received.map_err(|e| e.to_string())),
                     sample = telemetry.recv(), if room && !live.telemetry_done => {
                         Event::Sample(sample)
                     }
@@ -969,7 +985,10 @@ impl<'a, S: Socket, C: Clock, N: Node> Session<'a, S, C, N> {
         let node = Arc::clone(&self.node);
         live.tasks.spawn(async move {
             let result = match Key::new(&key) {
-                Ok(parsed) => node.publish(parsed, &payload).await,
+                Ok(parsed) => node
+                    .publish(parsed, &payload)
+                    .await
+                    .map_err(|e| e.to_string()),
                 Err(e) => Err(format!("{e:?}")),
             };
             Completed::Publish { key, result }
@@ -1227,6 +1246,8 @@ mod tests {
     }
 
     impl Socket for FakeSocket {
+        type Error = String;
+
         async fn recv(&mut self) -> Result<Incoming, String> {
             loop {
                 // A real socket read goes to the kernel and is never
@@ -1292,7 +1313,9 @@ mod tests {
         }
     }
 
-    impl Node for FakeNode {
+    impl NodeLink for FakeNode {
+        type PublishError = String;
+
         async fn request(&self, key: Key<'_>, body: &[u8]) -> Result<Vec<u8>, HandlerError> {
             self.asked
                 .lock()
