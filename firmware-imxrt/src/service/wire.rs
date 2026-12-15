@@ -109,6 +109,7 @@ impl<F: NorFlash> Transport for Wire<F> {
 fn device<F: NorFlash>(wire: Wire<F>) -> Device<Link<Wire<F>>> {
     let t = Timeouts {
         request: Duration::from_millis(50),
+        settle: Duration::from_millis(50),
         begin: Duration::from_millis(50),
         retries: 1,
     };
