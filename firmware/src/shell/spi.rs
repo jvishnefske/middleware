@@ -4,9 +4,10 @@
 //! |----------|------------|------------------------------|------------------------------|
 //! | ESP32    | SPI2 (HSPI)| `DMA_SPI2` (SPI DMA engine)  | HSPICLK, HSPID, HSPIQ, HSPICS0 |
 //! | ESP32-S3 | SPI2 (FSPI)| `DMA_CH0` (GDMA)             | FSPICLK, FSPID, FSPIQ, FSPICS0 |
+//! | ESP32-C3 | SPI2 (FSPI)| `DMA_CH0` (GDMA)             | FSPICLK, FSPID, FSPIQ, FSPICS0 |
 //!
-//! (ESP32-C3 builds without the `wasm` runtime, so this module is not
-//! compiled there.)
+//! (The default ESP32-C3 build has no `wasm` runtime, so this module is
+//! only compiled there with `wasm-micro`.)
 //!
 //! The driver is created once at boot without pins
 //! (`Spi::new(..).with_dma(..)`) and rests as [`SpiParts`] (blocking mode,

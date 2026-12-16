@@ -6,7 +6,7 @@
 //! |----------|----------------------------------|--------------------------------|
 //! | ESP32    | async FIFO driver (interrupt-driven) | async FIFO driver into the ring |
 //! | ESP32-S3 | async FIFO driver (interrupt-driven) | async FIFO driver into the ring |
-//! | ESP32-C3 | not built (no `wasm` runtime)    | not built                      |
+//! | ESP32-C3 | async FIFO driver (`wasm-micro` builds only) | async FIFO driver into the ring |
 //!
 //! esp-hal 1.2 has no UART DMA for the ESP32 (no UHCI driver). It has a
 //! UHCI driver for the ESP32-S3 (and C3), but `Uhci::new` takes the whole

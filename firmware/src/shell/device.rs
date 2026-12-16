@@ -141,9 +141,11 @@ use middleware::wasm_abi::events::EventKind;
 use middleware::{Key, SenderId};
 use wasm_host::I2cConfig;
 use wasm_host::{
-    AbiError, Device, DmaChannel, Edge, LedStripSpec, Pull, PwmSpec, RouteStat, SinkConfig, Source,
-    SourceConfig, SpiConfig, TimerSpec, UartConfig,
+    AbiError, Device, DmaChannel, Edge, LedStripSpec, Pull, PwmSpec, RouteStat, SinkConfig,
+    SpiConfig, TimerSpec, UartConfig,
 };
+#[cfg(feature = "espnow")]
+use wasm_host::{Source, SourceConfig};
 #[cfg(feature = "esp32")]
 use {super::camera, crate::periph::claims::Owner, wasm_host::CameraPins};
 
@@ -651,6 +653,7 @@ impl Device for EspDevice {
 
     fn pwm_set(&mut self, timer: u8, channel: u8, duty: u16) -> Result<(), AbiError> {
         let (next, step) = self.pwm.set(self.profile, timer, channel, duty)?;
+        let signal = pwm::signal(step.channel).ok_or(AbiError::Unsupported)?;
         let claims = match step.route {
             Some(pin) => {
                 self.check_route_pin(pin)?;
@@ -660,8 +663,7 @@ impl Device for EspDevice {
         };
         self.ledc()?.set(step.channel, step.raw);
         if let Some(pin) = step.route {
-            self.pins
-                .with(|b| b.route_out(pin, pwm::signal(step.channel)))?;
+            self.pins.with(|b| b.route_out(pin, signal))?;
         }
         self.pwm = next;
         self.claims = claims;
