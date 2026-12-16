@@ -1,0 +1,105 @@
+# Xtensa ESP32 and ESP32-S3 base firmware build (pinned espup + Rust 1.97.0.0).
+#
+# Runs on PRs automatically when firmware/ or any crate it depends on changes,
+# on any PR carrying the `ci:xtensa` label, on pushes to main touching those
+# paths, and on manual workflow_dispatch. Keeping this separate from ci.yml
+# lets `pull_request: labeled` trigger on `ci:xtensa` without re-running the
+# full CI workflow on unrelated labels.
+name: CI (ESP Xtensa)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "firmware/**"
+      - "board-pins/**"
+      - "wasm-host/**"
+      - "wasm-micro/**"
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "scripts/host-ld"
+      - ".github/workflows/ci-xtensa.yml"
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+
+concurrency:
+  # Non-ci:xtensa label events (e.g. automerge labels) get their own group and
+  # skip every job so they never cancel an in-progress Xtensa build.
+  group: ci-xtensa-${{ github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name != 'ci:xtensa' && github.run_id || 'active' }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  changes:
+    name: Detect Xtensa changes or ci:xtensa label
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'ci:xtensa'
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - name: Decide whether to run the Xtensa build
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HAS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:xtensa') }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" != "pull_request" || "$HAS_LABEL" == "true" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate --jq '.[].filename')"
+          if printf '%s\n' "$files" | grep -Eq '^(firmware/|board-pins/|wasm-host/|wasm-micro/|src/|Cargo\.toml$|Cargo\.lock$|scripts/host-ld$|\.github/workflows/ci-xtensa\.yml$)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  firmware-esp-xtensa:
+    name: ESP32 and ESP32-S3 base firmware (Xtensa)
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          # Pinned alongside release-main.yml: espup 0.19.0 fixes crosstool-NG
+          # GCC (16.1.0_20260609) and its LLVM mapping.
+          tool: espup@0.19.0,espflash@4.7.0
+      - name: Cache the ESP Xtensa toolchain
+        id: esp-toolchain-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.rustup/toolchains/esp-new
+            ~/.espup
+            ~/export-esp.sh
+          key: esp-xtensa-${{ runner.os }}-${{ runner.arch }}-espup-0.19.0-rust-1.97.0.0-esp32-esp32s3
+      - name: Install the ESP Rust toolchain
+        if: steps.esp-toolchain-cache.outputs.cache-hit != 'true'
+        # firmware/build.sh selects `+esp-new` and sources ~/export-esp.sh.
+        # Pin Xtensa Rust to 1.97.0.0 (Xtensa LLVM 21, esp-21.1.3_20260408),
+        # matching release-main.yml.
+        run: espup install --name esp-new --targets esp32,esp32s3 --toolchain-version 1.97.0.0 --export-file "$HOME/export-esp.sh"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: firmware
+          key: esp-xtensa-1.97.0.0
+      - name: Build ESP32 and ESP32-S3 images
+        run: OUT="$PWD/dist" firmware/build-images.sh esp32 esp32s3
