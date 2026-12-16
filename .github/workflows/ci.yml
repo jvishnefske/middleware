@@ -4,8 +4,9 @@
 # Each job runs only the checks that exist on the branch being tested,
 # so the same file works on every branch of a PR stack: the RP firmware
 # and web steps are skipped where `firmware-rp/` or `web/check.sh` is
-# absent. The ESP firmwares need the espup Xtensa toolchain, so only the
-# ESP32-C3 build of `firmware/` (stable RISC-V) runs here.
+# absent. The ESP32-C3 (RISC-V) build of `firmware/` runs here; the
+# Xtensa ESP32 and ESP32-S3 builds run on PRs via `ci-xtensa.yml` when
+# firmware paths change or the `ci:xtensa` label is applied.
 name: CI
 
 on:
@@ -270,8 +271,9 @@ jobs:
         run: cargo build --locked --release --target ${{ matrix.target }} --features ${{ matrix.chip }}
 
   # The ESP32-C3 (RISC-V) build of the ESP base firmware uses stable Rust,
-  # so it runs here; the Xtensa chips need espup. Both C3 variants: the
-  # default one (no WASM runtime) and the wasm-micro one.
+  # so it runs on every PR here; the Xtensa chips (ESP32, ESP32-S3) run on
+  # PRs in ci-xtensa.yml (path-triggered or via the `ci:xtensa` label). Both
+  # C3 variants: the default one (no WASM runtime) and the wasm-micro one.
   firmware-esp32c3:
     name: ESP32-C3 base firmware (${{ matrix.variant }})
     runs-on: ubuntu-latest
