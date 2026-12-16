@@ -316,30 +316,39 @@ impl ServiceHandler for SysForward {
     }
 }
 
-/// Answers `gw/sys` calls taken from `responder` with `sys`, one at a
-/// time, until the responder's service is gone. Each call's principal
-/// comes from the responder's [`PrincipalSource`](middleware::grpc::PrincipalSource)
-/// (`SidecarXfcc` behind an Istio or Envoy sidecar; with `None` every
-/// caller is anonymous and update requests are `Denied`); any key other
-/// than [`SYS_KIND`] is `NotFound`. For a process that serves `gw/sys`
-/// itself (an embedding, a test) instead of through the `mw-service`
-/// runner.
+/// Answers `gw/sys` calls taken from `responder` with `sys` until the
+/// responder's service is gone. Each call runs in its own task so a slow
+/// or timed-out call at the device cannot head-of-line block a resend or
+/// another caller. Each call's principal comes from the responder's
+/// [`PrincipalSource`](middleware::grpc::PrincipalSource) (`SidecarXfcc`
+/// behind an Istio or Envoy sidecar; with `None` every caller is anonymous
+/// and update requests are `Denied`); any key other than [`SYS_KIND`] is
+/// `NotFound`. For a process that serves `gw/sys` itself (an embedding, a
+/// test) instead of through the `mw-service` runner.
 pub async fn serve_sys(responder: middleware::grpc::GrpcResponder, sys: SysForward) {
     let mut responder = responder;
-    let mut sys = sys;
-    let mut out = vec![0u8; SYS_ANSWER_MAX];
+    let mut tasks = tokio::task::JoinSet::new();
     while let Ok(call) = responder.next_call().await {
-        let result = if call.key() == SYS_KIND {
-            let meta = call.meta(tokio::time::Instant::now());
-            sys.forward_as(&meta, call.body(), &mut out).await
-        } else {
-            Err(HandlerError::NotFound)
-        };
-        match result {
-            Ok(n) => call.reply(Ok(out.get(..n).unwrap_or_default())),
-            Err(e) => call.reply(Err(e)),
+        while tasks.try_join_next().is_some() {}
+        if call.is_abandoned() {
+            continue;
         }
+        let mut sys = sys.clone();
+        tasks.spawn(async move {
+            let mut out = vec![0u8; SYS_ANSWER_MAX];
+            let result = if call.key() == SYS_KIND {
+                let meta = call.meta(tokio::time::Instant::now());
+                sys.forward_as(&meta, call.body(), &mut out).await
+            } else {
+                Err(HandlerError::NotFound)
+            };
+            match result {
+                Ok(n) => call.reply(Ok(out.get(..n).unwrap_or_default())),
+                Err(e) => call.reply(Err(e)),
+            }
+        });
     }
+    while tasks.join_next().await.is_some() {}
 }
 
 /// A running gateway; [`Gateway::stop`] ends it.
@@ -1071,5 +1080,105 @@ mod tests {
         );
         assert_eq!(sys_wait(keys::INFO, t, u, Some(60_000)), t);
         assert_eq!(sys_wait(keys::COMMIT, t, u, Some(0)), Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn rg25_serve_sys_answers_a_second_call_while_an_earlier_one_waits() {
+        use middleware::grpc::{GrpcServer, GrpcTransport, responder};
+        use middleware::transport::{RequestOptions, Requester};
+        use std::net::Ipv4Addr;
+        use tokio::net::TcpListener;
+
+        let (tx, mut rx) = mpsc::channel(4);
+        let sys = SysForward {
+            commands: tx,
+            timeout: Duration::from_secs(5),
+            update_timeout: Duration::from_secs(5),
+        };
+        let (svc, resp) = responder(4);
+        let serve = tokio::spawn(serve_sys(resp, sys));
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+        let server = tokio::spawn(
+            tonic::transport::Server::builder().serve_with_incoming_shutdown(
+                GrpcServer::new().with_responder(svc),
+                tokio_stream::wrappers::TcpListenerStream::new(listener),
+                async {
+                    let _ = stop_rx.await;
+                },
+            ),
+        );
+
+        let mut req_body = [0u8; 32];
+        let n = crate::bridge::encode_sys_request(keys::INFO, b"", &mut req_body).expect("encode");
+        let req_bytes = req_body[..n].to_vec();
+
+        let uri = format!("http://{addr}");
+        let mut c1 = GrpcTransport::connect(uri.clone())
+            .await
+            .expect("connect c1");
+        let mut c2 = GrpcTransport::connect(uri).await.expect("connect c2");
+
+        let body1 = req_bytes.clone();
+        let first = tokio::spawn(async move {
+            let mut out = [0u8; 64];
+            c1.request_with(
+                Key::from_static(SYS_KIND),
+                &body1,
+                &mut out,
+                &RequestOptions::DEFAULT,
+            )
+            .await
+            .map(<[u8]>::to_vec)
+        });
+
+        // Hold the first call's reply channel so it stays in flight.
+        let held_reply = match tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("first command")
+        {
+            Some(Command::Sys { reply, .. }) => reply,
+            other => panic!("expected first Command::Sys, got {other:?}"),
+        };
+
+        // A second call arrives while the first is still waiting: serve_sys
+        // must deliver it immediately rather than blocking behind the first.
+        let body2 = req_bytes;
+        let second = tokio::spawn(async move {
+            let mut out = [0u8; 64];
+            c2.request_with(
+                Key::from_static(SYS_KIND),
+                &body2,
+                &mut out,
+                &RequestOptions::DEFAULT,
+            )
+            .await
+            .map(<[u8]>::to_vec)
+        });
+
+        match tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("second command must not block behind first")
+        {
+            Some(Command::Sys { reply, .. }) => {
+                let _ = reply.send(Ok(b"second".to_vec()));
+            }
+            other => panic!("expected second Command::Sys, got {other:?}"),
+        }
+        assert_eq!(
+            second.await.expect("join second").expect("second"),
+            b"second"
+        );
+
+        // Now complete the first call.
+        let _ = held_reply.send(Ok(b"first".to_vec()));
+        assert_eq!(first.await.expect("join first").expect("first"), b"first");
+
+        let _ = stop_tx.send(());
+        let _ = server.await;
+        let _ = serve.await;
     }
 }

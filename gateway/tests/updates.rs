@@ -169,12 +169,23 @@ impl FakeDevice {
     }
 }
 
+/// Holds the device's reply to the first request on `key` until the test
+/// releases it, replacing wall-clock sleeps with deterministic ordering.
+struct Hold {
+    key: Key<'static>,
+    arrived: oneshot::Sender<()>,
+    release: oneshot::Receiver<()>,
+    replied: oneshot::Sender<()>,
+}
+
 /// Runs `device` on the cable; reports every request it gets. With
-/// `slow`, answers requests on that key only after that long.
+/// `hold`, pauses after handling the first request on that key until
+/// `hold.release` fires, signalling `arrived` before waiting and `replied`
+/// after sending the response frame.
 fn spawn_device(
     io: ChannelIo,
     mut device: FakeDevice,
-    slow: Option<(Key<'static>, Duration)>,
+    mut hold: Option<Hold>,
 ) -> mpsc::UnboundedReceiver<Seen> {
     let (seen_tx, seen) = mpsc::unbounded_channel();
     tokio::spawn(async move {
@@ -182,21 +193,28 @@ fn spawn_device(
         let mut buf = vec![0u8; RECV_BUF_LEN];
         let mut out = [0u8; 256];
         loop {
-            let (id, result, delay) = match link.next_frame(&mut buf).await {
+            let (id, result, held) = match link.next_frame(&mut buf).await {
                 Ok(Frame::Request { id, key, payload }) => {
                     let _ = seen_tx.send((key.as_str().to_owned(), payload.len()));
-                    let delay = slow.filter(|(k, _)| *k == key).map(|(_, d)| d);
-                    (id, device.handle(key, payload, &mut out), delay)
+                    let held = hold.take_if(|h| h.key == key);
+                    (id, device.handle(key, payload, &mut out), held)
                 }
                 Ok(_) => continue,
                 Err(_) => break,
             };
-            if let Some(d) = delay {
-                tokio::time::sleep(d).await;
-            }
+            let replied = if let Some(h) = held {
+                let _ = h.arrived.send(());
+                let _ = h.release.await;
+                Some(h.replied)
+            } else {
+                None
+            };
             let result = result.map(|n| &out[..n]);
             if link.send(&Frame::Response { id, result }).await.is_err() {
                 break;
+            }
+            if let Some(replied) = replied {
+                let _ = replied.send(());
             }
             // A reboot the updater scheduled fires after the reply.
             if let Some(fw) = device.fw.take() {
@@ -334,27 +352,23 @@ fn state_dir(name: &str) -> std::path::PathBuf {
     d
 }
 
-async fn rig_with(slow: Option<(Key<'static>, Duration)>) -> Rig {
+async fn rig_with(hold: Option<Hold>) -> Rig {
     let name = format!(
         "{:x}",
         SESSION.fetch_add(1000, std::sync::atomic::Ordering::Relaxed)
     );
-    rig_in(slow, ControlStore::in_dir(state_dir(&name))).await
+    rig_in(hold, ControlStore::in_dir(state_dir(&name))).await
 }
 
-async fn rig_in(slow: Option<(Key<'static>, Duration)>, store: ControlStore) -> Rig {
-    rig_claimed(slow, store, seed().public_key()).await
+async fn rig_in(hold: Option<Hold>, store: ControlStore) -> Rig {
+    rig_claimed(hold, store, seed().public_key()).await
 }
 
 /// [`rig_in`] with the device claimed by `key`.
-async fn rig_claimed(
-    slow: Option<(Key<'static>, Duration)>,
-    store: ControlStore,
-    key: PublicKey,
-) -> Rig {
+async fn rig_claimed(hold: Option<Hold>, store: ControlStore, key: PublicKey) -> Rig {
     let (cluster, session) = zenoh_pair().await;
     let (device_io, gateway_io) = pair();
-    let mut seen = spawn_device(device_io, claimed_pico2(key), slow);
+    let mut seen = spawn_device(device_io, claimed_pico2(key), hold);
     let config = GatewayConfig::from_env(&|k: &str| {
         (k == "MW_GATEWAY_UPDATERS").then(|| UPDATER.to_owned())
     })
@@ -509,6 +523,79 @@ async fn rg25_an_updater_uploads_a_signed_payload_and_others_are_denied() {
     assert!(report.updates.forwarded >= 6, "{report:?}");
 }
 
+struct RawCall {
+    key: Key<'static>,
+    body: Vec<u8>,
+    id: &'static str,
+    timeout: Duration,
+    reply: oneshot::Sender<Result<Vec<u8>, CallError>>,
+}
+
+/// A raw `gw/sys` caller that reuses one `MeshSysCall` on a dedicated
+/// blocking thread so a short per-call deadline does not race cold runtime
+/// and HTTP/2 setup, and the inner tokio runtime drops off the async threads.
+struct RawClient {
+    tx: mpsc::UnboundedSender<RawCall>,
+}
+
+impl RawClient {
+    async fn connect(entry: &str) -> Self {
+        let entry = entry.to_owned();
+        let (tx, mut rx) = mpsc::unbounded_channel::<RawCall>();
+        let (ready_tx, ready_rx) = oneshot::channel();
+        tokio::task::spawn_blocking(move || {
+            let endpoints = StaticEndpoints::parse(&entry).expect("entry");
+            let mut call =
+                MeshSysCall::new(endpoints.get("gw/sys").expect("gw/sys"), Duration::ZERO)
+                    .expect("runtime");
+            let _ = ready_tx.send(());
+            while let Some(req) = rx.blocking_recv() {
+                let mut gw = vec![0u8; 1 + req.key.as_str().len() + req.body.len()];
+                let n = encode_sys_request(req.key, &req.body, &mut gw).expect("body");
+                let _ = req.reply.send(call.call(&gw[..n], req.id, req.timeout));
+            }
+        });
+        ready_rx.await.expect("client thread");
+        let client = Self { tx };
+        // Warm up the TCP/HTTP/2 channel before any short-deadline call.
+        client
+            .call(keys::INFO, Vec::new(), "warm-0")
+            .await
+            .expect("warm up sys/info");
+        client
+    }
+
+    async fn call(
+        &self,
+        key: Key<'static>,
+        body: Vec<u8>,
+        id: &'static str,
+    ) -> Result<Vec<u8>, CallError> {
+        self.call_within(key, body, id, Duration::from_secs(5))
+            .await
+    }
+
+    async fn call_within(
+        &self,
+        key: Key<'static>,
+        body: Vec<u8>,
+        id: &'static str,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, CallError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(RawCall {
+                key,
+                body,
+                id,
+                timeout,
+                reply: reply_tx,
+            })
+            .expect("client worker alive");
+        reply_rx.await.expect("client reply")
+    }
+}
+
 /// A raw `gw/sys` call as the caller behind `entry`, with an explicit
 /// request id.
 async fn raw(
@@ -517,16 +604,6 @@ async fn raw(
     body: Vec<u8>,
     id: &'static str,
 ) -> Result<Vec<u8>, CallError> {
-    raw_within(entry, key, body, id, Duration::from_secs(5)).await
-}
-
-async fn raw_within(
-    entry: &str,
-    key: Key<'static>,
-    body: Vec<u8>,
-    id: &'static str,
-    timeout: Duration,
-) -> Result<Vec<u8>, CallError> {
     let entry = entry.to_owned();
     tokio::task::spawn_blocking(move || {
         let endpoints = StaticEndpoints::parse(&entry).expect("entry");
@@ -534,7 +611,7 @@ async fn raw_within(
             .expect("runtime");
         let mut gw = vec![0u8; 1 + key.as_str().len() + body.len()];
         let n = encode_sys_request(key, &body, &mut gw).expect("body");
-        call.call(&gw[..n], id, timeout)
+        call.call(&gw[..n], id, Duration::from_secs(5))
     })
     .await
     .expect("client thread")
@@ -587,23 +664,49 @@ fn begin_body() -> Vec<u8> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn rg25_a_late_answer_after_the_callers_deadline_is_replayed_not_rerun() {
-    let mut rig = rig_with(Some((keys::BEGIN, Duration::from_millis(1500)))).await;
+    let (arrived_tx, arrived_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    let (replied_tx, replied_rx) = oneshot::channel();
+    let mut rig = rig_with(Some(Hold {
+        key: keys::BEGIN,
+        arrived: arrived_tx,
+        release: release_rx,
+        replied: replied_tx,
+    }))
+    .await;
+    let client = RawClient::connect(&rig.updater).await;
     rig.drain();
     let short = Duration::from_millis(300);
     // The caller gives up before the device answers.
     assert_eq!(
-        raw_within(&rig.updater, keys::BEGIN, begin_body(), "late-1", short).await,
+        client
+            .call_within(keys::BEGIN, begin_body(), "late-1", short)
+            .await,
         Err(CallError::Status(HandlerError::DeadlineExceeded))
     );
+    tokio::time::timeout(TIMEOUT, arrived_rx)
+        .await
+        .expect("begin reached the device")
+        .expect("arrived");
     // Its resend while the first copy is at the device: retriable.
     assert_eq!(
-        raw_within(&rig.updater, keys::BEGIN, begin_body(), "late-1", short).await,
+        client.call(keys::BEGIN, begin_body(), "late-1").await,
         Err(CallError::Status(HandlerError::Unavailable))
     );
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // Let the device answer late, then run a read-only roundtrip on the same
+    // FIFO serial link so the gateway has definitely recorded the late reply.
+    release_tx.send(()).expect("release device");
+    tokio::time::timeout(TIMEOUT, replied_rx)
+        .await
+        .expect("device sent late reply")
+        .expect("replied");
+    client
+        .call(keys::INFO, Vec::new(), "sync-1")
+        .await
+        .expect("sys/info barrier");
     // The device's late answer was kept: the resend gets it.
     assert_eq!(
-        raw(&rig.updater, keys::BEGIN, begin_body(), "late-1").await,
+        client.call(keys::BEGIN, begin_body(), "late-1").await,
         Ok(Vec::new())
     );
     let begins = rig
