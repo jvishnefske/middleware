@@ -44,11 +44,16 @@ jobs:
         have="$(sed -n 's/^version *= *"\(.*\)"/\1/p' firmware/Cargo.toml | head -n1)"
         [[ "$want" == "$have" ]] || { echo "tag $want != firmware/Cargo.toml $have" >&2; exit 1; }
     - name: Install the ESP Rust toolchain
+      # Pin espup and Xtensa Rust to 1.97.0.0 (Xtensa LLVM 21,
+      # esp-21.1.3_20260408): 1.100.0.0 (LLVM 22, promoted to latest on
+      # 2026-12-09) fails the ESP32-S3 full-LTO link in `__pre_init` with
+      # `dangerous relocation: l32r: literal placed after use` (and drops
+      # `xtensa-esp8266-none-elf`).
       run: |
-        cargo install espup --locked
-        cargo install espflash --locked
+        cargo install espup --locked --version 0.19.0
+        cargo install espflash --locked --version 4.7.0
         # build.sh selects `+esp-new` by default.
-        espup install --name esp-new --targets esp32,esp32s3 --export-file "$HOME/export-esp.sh"
+        espup install --name esp-new --targets esp32,esp32s3 --toolchain-version 1.97.0.0 --export-file "$HOME/export-esp.sh"
     - name: Host tests
       run: |
         cargo test --workspace
@@ -67,9 +72,11 @@ jobs:
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - name: Install the toolchain (espup, lx106 gcc, esptool)
+      # Pinned to 1.97.0.0 alongside the esp32 job; 1.100.0.0 removed the
+      # built-in `xtensa-esp8266-none-elf` target spec.
       run: |
-        cargo install espup --locked
-        espup install --name esp-new --targets esp32 --export-file "$HOME/export-esp.sh"
+        cargo install espup --locked --version 0.19.0
+        espup install --name esp-new --targets esp32 --toolchain-version 1.97.0.0 --export-file "$HOME/export-esp.sh"
         # arduino-cli, pinned and checked against its release checksum.
         ac=arduino-cli_1.6.0_Linux_64bit.tar.gz
         curl --proto '=https' --tlsv1.2 -fsSL -o "/tmp/$ac" "https://github.com/arduino/arduino-cli/releases/download/v1.6.0/$ac"

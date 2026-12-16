@@ -196,10 +196,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
-          tool: espup,espflash
+          # Pinned: espup 0.19.0 fixes crosstool-NG GCC (16.1.0_20260609) and
+          # its LLVM mapping; unpinned espup/toolchain updates broke ESP32-S3.
+          tool: espup@0.19.0,espflash@4.7.0
       - name: Install the ESP Rust toolchain
         # firmware/build.sh selects `+esp-new` and sources ~/export-esp.sh.
-        run: espup install --name esp-new --targets esp32,esp32s3 --export-file "$HOME/export-esp.sh"
+        # Pin Xtensa Rust to 1.97.0.0 (Xtensa LLVM 21, esp-21.1.3_20260408):
+        # 1.100.0.0 (LLVM 22, promoted to latest on 2026-12-09) fails the
+        # ESP32-S3 full-LTO link in `__pre_init` with
+        # `dangerous relocation: l32r: literal placed after use` (and drops
+        # `xtensa-esp8266-none-elf`).
+        run: espup install --name esp-new --targets esp32,esp32s3 --toolchain-version 1.97.0.0 --export-file "$HOME/export-esp.sh"
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -227,10 +234,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
-          tool: espup
+          tool: espup@0.19.0
       - name: Install the toolchain (espup, lx106 gcc, esptool)
+        # Pinned to 1.97.0.0 alongside the esp32 job; 1.100.0.0 removed the
+        # built-in `xtensa-esp8266-none-elf` target spec.
         run: |
-          espup install --name esp-new --targets esp32 --export-file "$HOME/export-esp.sh"
+          espup install --name esp-new --targets esp32 --toolchain-version 1.97.0.0 --export-file "$HOME/export-esp.sh"
           mkdir -p "$HOME/.local/bin"
           # arduino-cli, pinned and checked against its release checksum.
           ac=arduino-cli_1.6.0_Linux_64bit.tar.gz
