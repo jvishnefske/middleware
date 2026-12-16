@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Opt-in pre-commit hook (install with `just hooks`): runs `cargo fmt --check`
+# and `cargo clippy -- -D warnings` scoped to crates with staged Rust changes.
+#
+# Standalone cross-target workspaces (firmware/, firmware-*/, bootloader-*/,
+# payloads/, fuzz/) are format-checked only so commits stay fast and do not
+# require embedded toolchains (CI checks those targets).
+set -euo pipefail
+
+CARGO="${CARGO:-cargo}"
+
+root="$(git rev-parse --show-toplevel)"
+cd "$root"
+
+# Collect staged added/copied/modified/renamed Rust files and Cargo.toml files.
+staged=()
+while IFS= read -r -d '' f; do
+    case "$f" in
+    *.rs | Cargo.toml | */Cargo.toml)
+        [[ -f "$f" ]] && staged+=("$f")
+        ;;
+    esac
+done < <(git diff --cached --name-only --diff-filter=ACMR -z)
+
+if [[ ${#staged[@]} -eq 0 ]]; then
+    exit 0
+fi
+
+# Extract `[package] name = "..."` from a Cargo.toml (ignoring other tables).
+package_name() {
+    awk '
+        /^\[package\][[:space:]]*$/ { in_pkg = 1; next }
+        /^\[/ { in_pkg = 0 }
+        in_pkg && /^[[:space:]]*name[[:space:]]*=/ {
+            sub(/^[^"]*"/, "")
+            sub(/".*$/, "")
+            print
+            exit
+        }
+    ' "$1"
+}
+
+has_workspace() {
+    grep -Eq '^\[workspace\]([[:space:]]|$)' "$1"
+}
+
+# Find the nearest Cargo.toml at or above `dir` (relative to repo root).
+nearest_manifest() {
+    local dir="$1"
+    while :; do
+        if [[ "$dir" == "." || -z "$dir" ]]; then
+            [[ -f "Cargo.toml" ]] && printf '%s\n' "Cargo.toml"
+            return 0
+        fi
+        if [[ -f "$dir/Cargo.toml" ]]; then
+            printf '%s\n' "$dir/Cargo.toml"
+            return 0
+        fi
+        dir="$(dirname "$dir")"
+    done
+}
+
+# Find the owning workspace Cargo.toml for a crate manifest.
+owning_workspace() {
+    local manifest="$1"
+    if [[ "$manifest" == "Cargo.toml" ]]; then
+        printf '%s\n' "Cargo.toml"
+        return 0
+    fi
+    if has_workspace "$manifest"; then
+        printf '%s\n' "$manifest"
+        return 0
+    fi
+    local dir
+    dir="$(dirname "$manifest")"
+    while [[ "$dir" != "." && -n "$dir" ]]; do
+        dir="$(dirname "$dir")"
+        if [[ "$dir" == "." || -z "$dir" ]]; then
+            printf '%s\n' "Cargo.toml"
+            return 0
+        fi
+        if [[ -f "$dir/Cargo.toml" ]] && has_workspace "$dir/Cargo.toml"; then
+            printf '%s\n' "$dir/Cargo.toml"
+            return 0
+        fi
+    done
+    printf '%s\n' "Cargo.toml"
+}
+
+declare -A root_pkg_set=()
+declare -A standalone_ws_set=()
+
+for f in "${staged[@]}"; do
+    dir="$(dirname "$f")"
+    manifest="$(nearest_manifest "$dir")"
+    [[ -n "$manifest" ]] || continue
+    ws="$(owning_workspace "$manifest")"
+    if [[ "$ws" == "Cargo.toml" ]]; then
+        pkg="$(package_name "$manifest")"
+        if [[ -n "$pkg" ]]; then
+            root_pkg_set["$pkg"]=1
+        fi
+    else
+        standalone_ws_set["$ws"]=1
+    fi
+done
+
+mapfile -t root_pkgs < <(printf '%s\n' "${!root_pkg_set[@]}" | sed '/^$/d' | sort)
+mapfile -t standalone_ws < <(printf '%s\n' "${!standalone_ws_set[@]}" | sed '/^$/d' | sort)
+
+if [[ ${#root_pkgs[@]} -eq 0 && ${#standalone_ws[@]} -eq 0 ]]; then
+    exit 0
+fi
+
+# 1. Formatting check (fast).
+if [[ ${#root_pkgs[@]} -gt 0 ]]; then
+    pkg_args=()
+    for pkg in "${root_pkgs[@]}"; do
+        pkg_args+=(-p "$pkg")
+    done
+    "$CARGO" fmt --check "${pkg_args[@]}"
+fi
+
+for ws in "${standalone_ws[@]}"; do
+    "$CARGO" fmt --all --check --manifest-path "$ws"
+done
+
+# 2. Clippy at warnings-as-errors for staged host crates.
+if [[ ${#root_pkgs[@]} -gt 0 ]]; then
+    pkg_args=()
+    for pkg in "${root_pkgs[@]}"; do
+        pkg_args+=(-p "$pkg")
+    done
+    "$CARGO" clippy "${pkg_args[@]}" --all-targets --all-features -- -D warnings
+fi
+
+for ws in "${standalone_ws[@]}"; do
+    case "$ws" in
+    scripts/verify-stack/Cargo.toml)
+        "$CARGO" clippy --manifest-path "$ws" --all-targets -- -D warnings
+        ;;
+    *)
+        echo "pre-commit: formatted $ws (skipped cross-target clippy; CI checks target builds)" >&2
+        ;;
+    esac
+done
