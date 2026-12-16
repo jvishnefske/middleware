@@ -6,7 +6,7 @@ set positional-arguments
 # three, mwctl reads `signer` in ~/.config/mwctl/config.toml.
 export MW_SIGNER := if env("MW_SIGNER", "") != "" { env("MW_SIGNER") } else if env("MW_HIL_PKCS11", "") != "" { "pkcs11:" + env("MW_HIL_PKCS11") } else if env("MW_HIL_KEY", "") != "" { "file:" + env("MW_HIL_KEY") } else { "" }
 
-# Seven commands; `just --list` shows them. Each takes its first argument as a
+# Eight commands; `just --list` shows them. Each takes its first argument as a
 # subcommand and prints its usage for one it does not know. Three of them are
 # the steps a board goes through, and `just` alone prints those first:
 # discover, provision, push. Each ends by printing the next command for each
@@ -36,6 +36,7 @@ export MW_SIGNER := if env("MW_SIGNER", "") != "" { env("MW_SIGNER") } else if e
 #   just auth [login [--short]|status|token|logout]    the operator's sign-in
 #   just demo [all|up|provision|verify|down|updates]
 #   just key [--help]                     keys in an HSM or PKCS#11 token (mw-key)
+#   just hooks                            install opt-in git hooks (core.hooksPath)
 #
 # No server is built in. MW_AUTH_ISSUER, MW_ADMIN_URL, MW_ZENOH_ROUTER and
 # MW_ZENOH_TLS_DIR come from the environment, else from the file `just remote`
@@ -168,6 +169,10 @@ demo step="all":
       updates) exec scripts/updates-demo.sh ;;
       *) echo "usage: just demo [all|up|provision|verify|down|updates]" >&2; exit 2 ;;
     esac
+
+[doc("Install the repo's opt-in git hooks (sets core.hooksPath to .githooks)")]
+hooks:
+    git config core.hooksPath .githooks
 
 # ---- private: reached only through the six commands above.
 
