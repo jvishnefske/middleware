@@ -16,8 +16,8 @@
 //! ESP32-C3. With `wasm` the pin stays in the payload pin bank (payloads
 //! use it as a button) and is sampled through
 //! [`PINS`](super::gpio::PINS), which refuses to report it while a payload
-//! drives it or pulls it down. On ESP32-C3 (no runtime) the shell owns it
-//! as a pulled-up input.
+//! drives it or pulls it down. Without it (the default ESP32-C3 build, no
+//! runtime) the shell owns it as a pulled-up input.
 
 use core::cell::Cell;
 

@@ -368,6 +368,13 @@ impl Chip {
 }
 
 impl Profile {
+    /// This profile with [`Profile::runtime`] set to `runtime`: an image
+    /// built with a runtime the chip profile lacks (the ESP32-C3's
+    /// `wasm-micro` build) describes itself with it.
+    pub const fn with_runtime(self, runtime: bool) -> Self {
+        Profile { runtime, ..self }
+    }
+
     /// Total heap in bytes.
     pub const fn heap_total(&self) -> usize {
         self.heap_reclaimed + self.heap_main
@@ -864,7 +871,13 @@ mod tests {
 
     #[test]
     fn heap_leaves_room_for_payload() {
-        for p in ALL.into_iter().filter(|p| p.runtime) {
+        // ESP32-C3 counts too: its `wasm-micro` build runs payloads.
+        let c3_micro = ESP32C3.with_runtime(true);
+        for p in ALL
+            .into_iter()
+            .filter(|p| p.runtime)
+            .chain(core::iter::once(&c3_micro))
+        {
             let need = p.max_memory_bytes as usize
                 + p.max_image as usize
                 + INTERPRETER_RESERVE

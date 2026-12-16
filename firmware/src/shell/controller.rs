@@ -201,6 +201,7 @@ impl core::fmt::Display for StartError {
 
 impl Controller {
     /// A controller starting from `state`.
+    #[cfg_attr(feature = "wasm", allow(clippy::too_many_arguments))]
     pub fn new(
         state: State,
         ctx: Context<'static>,

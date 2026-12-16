@@ -33,18 +33,22 @@ use esp_hal::peripherals::LEDC;
 use esp_hal::time::Rate;
 use middleware::wasm_abi::AbiError;
 
-/// The LEDC low-speed output signal of channel `ch` (`0..8`).
-pub fn signal(ch: u8) -> OutputSignal {
-    match ch {
+/// The LEDC low-speed output signal of channel `ch` (`0..8`); `None` for a
+/// channel the compiled chip lacks (the ESP32-C3's LEDC has channels 0–5).
+pub fn signal(ch: u8) -> Option<OutputSignal> {
+    Some(match ch {
         0 => OutputSignal::LEDC_LS_SIG0,
         1 => OutputSignal::LEDC_LS_SIG1,
         2 => OutputSignal::LEDC_LS_SIG2,
         3 => OutputSignal::LEDC_LS_SIG3,
         4 => OutputSignal::LEDC_LS_SIG4,
         5 => OutputSignal::LEDC_LS_SIG5,
+        #[cfg(not(feature = "esp32c3"))]
         6 => OutputSignal::LEDC_LS_SIG6,
-        _ => OutputSignal::LEDC_LS_SIG7,
-    }
+        #[cfg(not(feature = "esp32c3"))]
+        7 => OutputSignal::LEDC_LS_SIG7,
+        _ => return None,
+    })
 }
 
 fn timer_number(t: u8) -> timer::Number {
@@ -56,17 +60,21 @@ fn timer_number(t: u8) -> timer::Number {
     }
 }
 
-fn channel_number(ch: u8) -> channel::Number {
-    match ch {
+/// The esp-hal channel `ch`; `None` for a channel the compiled chip lacks.
+fn channel_number(ch: u8) -> Option<channel::Number> {
+    Some(match ch {
         0 => channel::Number::Channel0,
         1 => channel::Number::Channel1,
         2 => channel::Number::Channel2,
         3 => channel::Number::Channel3,
         4 => channel::Number::Channel4,
         5 => channel::Number::Channel5,
+        #[cfg(not(feature = "esp32c3"))]
         6 => channel::Number::Channel6,
-        _ => channel::Number::Channel7,
-    }
+        #[cfg(not(feature = "esp32c3"))]
+        7 => channel::Number::Channel7,
+        _ => return None,
+    })
 }
 
 /// The LED controller, idle or driving a payload's PWM outputs.
@@ -96,7 +104,8 @@ impl LedcHw {
         })
         .map_err(|_| AbiError::Unsupported)?;
         for &(ch, raw) in &step.channels {
-            let mut c = ledc.channel::<LowSpeed>(channel_number(ch), NoPin);
+            let n = channel_number(ch).ok_or(AbiError::Unsupported)?;
+            let mut c = ledc.channel::<LowSpeed>(n, NoPin);
             c.configure(channel::config::Config {
                 timer: &t,
                 duty_pct: 0,
@@ -108,11 +117,12 @@ impl LedcHw {
         Ok(())
     }
 
-    /// Writes a channel's raw duty (the channel stays bound to its timer).
+    /// Writes a channel's raw duty (the channel stays bound to its timer);
+    /// a channel the compiled chip lacks is skipped.
     pub fn set(&mut self, ch: u8, raw: u32) {
+        let Some(n) = channel_number(ch) else { return };
         let ledc = Ledc::new(self.ledc.reborrow());
-        ledc.channel::<LowSpeed>(channel_number(ch), NoPin)
-            .set_duty_hw(raw);
+        ledc.channel::<LowSpeed>(n, NoPin).set_duty_hw(raw);
     }
 
     /// Drives every payload channel to duty 0 (payload stop).

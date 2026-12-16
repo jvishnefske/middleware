@@ -109,6 +109,10 @@ impl AdcUnit {
             1 => GPIO1, 2 => GPIO2, 3 => GPIO3, 4 => GPIO4, 5 => GPIO5,
             6 => GPIO6, 7 => GPIO7, 8 => GPIO8, 9 => GPIO9, 10 => GPIO10,
         );
+        #[cfg(feature = "esp32c3")]
+        let r = read_pin!(adc, n;
+            0 => GPIO0, 1 => GPIO1, 2 => GPIO2, 3 => GPIO3, 4 => GPIO4,
+        );
         r
     }
 }

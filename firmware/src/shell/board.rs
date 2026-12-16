@@ -13,8 +13,8 @@
 //! The presence button ([`Hw::boot`], physical presence for re-keying) is
 //! the board's [`Board::presence`] (by default the BOOT button: GPIO0 on
 //! ESP32 and ESP32-S3, GPIO9 on ESP32-C3). With `wasm` it is sampled
-//! through the pin bank; without (ESP32-C3) the shell owns it as a
-//! pulled-up input.
+//! through the pin bank; without (the default ESP32-C3 build) the shell
+//! owns it as a pulled-up input.
 //!
 //! The pin lists name every pin a payload could ever get, including the
 //! releasable ones. A pin the board's profile reserves is skipped before
@@ -23,10 +23,11 @@
 //! keeps), and [`PinBank`] drops any other pin the profile refuses, so the
 //! pure tables in `crate::chip` and `crate::board` stay authoritative.
 //!
-//! With `wasm` (ESP32, ESP32-S3), [`PayloadPeripherals`] adds the payload
+//! With `wasm` (ESP32, ESP32-S3; ESP32-C3 only with `wasm-micro`),
+//! [`PayloadPeripherals`] adds the payload
 //! hardware: IO_MUX (GPIO interrupt handler), TIMG1 (payload timer alarm),
 //! SPI2 with its DMA channel (`DMA_SPI2` on ESP32, GDMA `DMA_CH0` on
-//! ESP32-S3), UART1, I2C0 (ABI 3 I2C bus 0, built without pins; its pins
+//! ESP32-S3 and ESP32-C3), UART1, I2C0 (ABI 3 I2C bus 0, built without pins; its pins
 //! are the profile's `i2c_pins(0)`: 26/27 on the ESP32, 5/6 on the
 //! ESP32-S3), the LEDC (PWM) and ADC1 with every ADC1 pin enabled at 11 dB
 //! (ESP32 GPIO32–39, ESP32-S3 GPIO1–10). ADC1 is built before the pin bank,
@@ -71,9 +72,10 @@ pub const PROFILE: Profile = crate::chip::ESP32;
 /// The compiled chip's profile.
 #[cfg(feature = "esp32s3")]
 pub const PROFILE: Profile = crate::chip::ESP32S3;
-/// The compiled chip's profile.
+/// The compiled chip's profile. The pure ESP32-C3 profile has no runtime;
+/// a `wasm-micro` build has one.
 #[cfg(feature = "esp32c3")]
-pub const PROFILE: Profile = crate::chip::ESP32C3;
+pub const PROFILE: Profile = crate::chip::ESP32C3.with_runtime(cfg!(feature = "wasm"));
 
 /// Protocol baud rate on UART0.
 pub const BAUD: u32 = 115_200;
@@ -289,7 +291,12 @@ macro_rules! owned_input {
 
 /// Splits the peripherals.
 #[cfg(feature = "esp32c3")]
-pub fn split(p: Peripherals, board: &'static Board) -> Hw {
+#[cfg_attr(not(feature = "wasm"), allow(unused_mut))]
+pub fn split(mut p: Peripherals, board: &'static Board) -> Hw {
+    #[cfg(feature = "wasm")]
+    let adc = adc1!(p, board;
+        0 => GPIO0, 1 => GPIO1, 2 => GPIO2, 3 => GPIO3, 4 => GPIO4,
+    );
     Hw {
         timg0: p.TIMG0,
         sw_int: p.FROM_CPU_INTR0,
@@ -310,5 +317,7 @@ pub fn split(p: Peripherals, board: &'static Board) -> Hw {
             0 => GPIO0, 1 => GPIO1, 2 => GPIO2, 3 => GPIO3, 4 => GPIO4, 5 => GPIO5,
             6 => GPIO6, 7 => GPIO7, 8 => GPIO8, 9 => GPIO9, 10 => GPIO10, 11 => GPIO11,
         ),
+        #[cfg(feature = "wasm")]
+        payload: payload_peripherals!(p, DMA_CH0, adc),
     }
 }
