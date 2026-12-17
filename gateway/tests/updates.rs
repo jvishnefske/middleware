@@ -474,11 +474,11 @@ async fn rg25_an_updater_uploads_a_signed_payload_and_others_are_denied() {
     // The gateway's own read-only polls (its 30 s recheck of the bound
     // device) may land anywhere in the run; every other key must be the
     // upload's, in order.
-    let mutating: Vec<&str> = keys[i..]
+    let upload_seen: Vec<&Seen> = seen[i..]
         .iter()
-        .copied()
-        .filter(|k| !matches!(*k, "sys/info" | "sys/trust/info"))
+        .filter(|(k, _)| !matches!(k.as_str(), "sys/info" | "sys/trust/info"))
         .collect();
+    let mutating: Vec<&str> = upload_seen.iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(
         mutating,
         [
@@ -494,9 +494,9 @@ async fn rg25_an_updater_uploads_a_signed_payload_and_others_are_denied() {
         keys[..i].contains(&"sys/info"),
         "the control target comes from sys/info"
     );
-    assert_eq!(seen[i + 4].1, 68, "the signed commit reaches the device");
+    assert_eq!(upload_seen[4].1, 68, "the signed commit reaches the device");
     assert_eq!(
-        seen.last().map(|s| s.1),
+        upload_seen.last().map(|s| s.1),
         Some(0),
         "serial start, empty body"
     );
