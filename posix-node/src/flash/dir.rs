@@ -93,6 +93,16 @@ impl DirSectors {
     }
 }
 
+impl Drop for DirSectors {
+    /// Releases the lock explicitly. flock locks belong to the open file
+    /// description, so a child forked by another thread (before its exec
+    /// closes the close-on-exec descriptor) would otherwise keep the lock
+    /// held after this value is gone.
+    fn drop(&mut self) {
+        let _ = self._lock.unlock();
+    }
+}
+
 fn sync_dir(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()
 }
@@ -239,6 +249,19 @@ mod tests {
         assert!(e.to_string().contains("another mw-posix-node"), "{e}");
         drop(held);
         DirSectors::open(&state).expect("free again");
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn pn4_drop_releases_the_lock_even_while_the_descriptor_is_shared() {
+        let state = scratch("shared");
+        let held = DirSectors::open(&state).expect("open");
+        // A dup shares the open file description, as a forked child's
+        // inherited descriptor does until its exec.
+        let inherited = held._lock.try_clone().expect("dup");
+        drop(held);
+        DirSectors::open(&state).expect("free despite the shared descriptor");
+        drop(inherited);
         let _ = fs::remove_dir_all(&state);
     }
 }
