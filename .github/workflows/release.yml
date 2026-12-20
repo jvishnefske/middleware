@@ -85,7 +85,7 @@ jobs:
         tar -xzf "/tmp/$ac" -C "$HOME/.local/bin" arduino-cli
         "$HOME/.local/bin/arduino-cli" core install esp8266:esp8266@3.1.2 \
           --additional-urls https://arduino.esp8266.com/stable/package_esp8266com_index.json
-        pipx install esptool
+        pipx install esptool==5.7.0
     - name: Build image
       run: OUT="$PWD/dist" ESPTOOL=esptool firmware/build-images.sh esp8266
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

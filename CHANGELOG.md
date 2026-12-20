@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Pinned esptool in the ESP8266 release jobs
+
+- `release.yml` and `release-main.yml` now install `esptool==5.7.0` instead of the latest PyPI release, so a PyPI update cannot silently break ESP8266 image creation.
+
 ### One `Clock`
 
 - Unified the workspace's four `Clock` traits (`src/clock.rs`, `src/smbus/target.rs`, `posix-node/src/device.rs`, `wsgw/src/session.rs`) into one `middleware::clock::Clock` (also re-exported as `middleware::Clock`, `zenoh_lite::Clock`, `smbus::Clock`, `mw_posix_node::device::Clock`, and `mw_wsgw::session::Clock`).

@@ -248,7 +248,7 @@ jobs:
           tar -xzf "/tmp/$ac" -C "$HOME/.local/bin" arduino-cli
           "$HOME/.local/bin/arduino-cli" core install esp8266:esp8266@3.1.2 \
             --additional-urls https://arduino.esp8266.com/stable/package_esp8266com_index.json
-          pipx install esptool
+          pipx install esptool==5.7.0
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - name: Build image
