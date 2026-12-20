@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### `esp-hal` and Xtensa toolchain upgrade path
+
+- New `docs/esp-hal-upgrade-path.md`: documents why Xtensa `1.100.0.0` broke `esp-hal 1.2.2` (`esp-hal#6497`/`#6943` and `#6976`), the coordinated upgrade path to `esp-hal 1.3.0` + `esp-radio 1.0.0-rc.0` + Xtensa `1.100.0.0` (including the `firmware/src/shell/ledstrip.rs` RMT migration and mandatory hardware boot gate), and the three options for `xtensa-esp8266-none-elf`. No toolchain or crate pins were changed.
+
 ### Pinned esptool in the ESP8266 release jobs
 
 - `release.yml` and `release-main.yml` now install `esptool==5.7.0` instead of the latest PyPI release, so a PyPI update cannot silently break ESP8266 image creation.
