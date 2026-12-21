@@ -2,6 +2,8 @@
 # Build the ESP8266 firmware (release). Extra args are passed to cargo, so
 # `./build.sh --features wdt-test` builds the watchdog test image; with no
 # args the default (shipped) image is built.
+# ESP8266_TOOLCHAIN (default esp-8266: espup toolchain 1.97.0.0, the last with the built-in
+# xtensa-esp8266-none-elf target) overrides the rustup toolchain name.
 # LX106_GCC_DIR overrides where xtensa-lx106-elf-gcc (the linker) lives.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -12,5 +14,5 @@ if [[ ! -x "$LX106_GCC_DIR/xtensa-lx106-elf-gcc" ]]; then
   exit 1
 fi
 export PATH="$LX106_GCC_DIR:$PATH"
-cargo +esp-new build --release "$@"
+cargo "+${ESP8266_TOOLCHAIN:-esp-8266}" build --release "$@"
 xtensa-lx106-elf-size target/xtensa-esp8266-none-elf/release/firmware-esp8266

@@ -124,7 +124,11 @@ MSRV. The HAL crates and Xtensa toolchain must move together in one PR:
      `esp-rs/rust#287` proved a link-green Xtensa image can still fail at
      `Reset`, CI link success alone is not sufficient.
 
-## Decision needed: `xtensa-esp8266-none-elf` (`firmware-esp8266/`)
+## Decided (owner, 2026-12-21): option 1, decouple the ESP8266 toolchain
+
+`firmware-esp8266/` now builds with its own rustup toolchain `esp-8266` (espup 1.97.0.0, override with `ESP8266_TOOLCHAIN`), and the two `esp8266` release jobs install exactly that, so the ESP32 jobs can move to 1.100.0.0 without touching it. Not yet verified: the ESP8266 job on the new toolchain name has not run (it runs on main pushes and `esp-base-v*` tags).
+
+## Decision (was open): `xtensa-esp8266-none-elf` (`firmware-esp8266/`)
 
 Because `esp-1.100.0.0` dropped the built-in `xtensa-esp8266-none-elf` target
 spec, upgrading ESP32/ESP32-S3 to `1.100.0.0` requires choosing how to handle
