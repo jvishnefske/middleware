@@ -84,7 +84,7 @@ mw_direct() { timeout 40 "$MWCTL" --zenoh "tcp/127.0.0.1:$NODEP" --node "$ID" "$
 
 stop_pid() {
   local f=$W/run/$1.pid
-  [ -f "$f" ] || return 0
+  [[ -f "$f" ]] || return 0
   local p; p=$(cat "$f")
   kill "$p" 2>/dev/null
   for _ in $(seq 20); do kill -0 "$p" 2>/dev/null || break; sleep 0.5; done
@@ -114,10 +114,10 @@ login_as() {
   local code=""
   for _ in $(seq 20); do
     code=$(sed -n 's/.*confirm the code \([A-Z0-9-]*\).*/\1/p' "$out")
-    [ -n "$code" ] && break
+    [[ -n "$code" ]] && break
     sleep 0.5
   done
-  [ -n "$code" ] || { kill "$pid" 2>/dev/null; return 1; }
+  [[ -n "$code" ]] || { kill "$pid" 2>/dev/null; return 1; }
   # What a browser would do: open the verification page and sign in.
   curl -fsS --cacert "$TLS/ca" -X POST "$ISSUER/device" --data-urlencode "user_code=$code" \
     --data-urlencode "username=$user" --data-urlencode "password=$pass" >/dev/null || true
@@ -145,11 +145,11 @@ EOF
 # ------------------------------------------------------------------------- up
 build() {
   say "build"
-  if [ -n "${DEMO_NO_BUILD:-}" ]; then note "DEMO_NO_BUILD: using what is built"; else
+  if [[ -n "${DEMO_NO_BUILD:-}" ]]; then note "DEMO_NO_BUILD: using what is built"; else
     (cd "$ROOT" && cargo build --release -q -p mwctl --features zenoh,auth -p mw-pki) || die "cargo build failed"
   fi
-  [ -x "$MWCTL" ] && [ -x "$MW_PKI_BIN" ] || die "mwctl and mw-pki are not built"
-  if [ -n "${DEMO_VM_BIN:-}" ]; then
+  [[ -x "$MWCTL" ]] && [[ -x "$MW_PKI_BIN" ]] || die "mwctl and mw-pki are not built"
+  if [[ -n "${DEMO_VM_BIN:-}" ]]; then
     VMBIN=$DEMO_VM_BIN
   else
     need nix "to build the VM; or set DEMO_VM_BIN to a built VM's bin/ directory"
@@ -157,7 +157,7 @@ build() {
     VMBIN=$W/vm/bin
   fi
   VMRUN=$(ls "$VMBIN"/run-*-vm 2>/dev/null | head -1)
-  [ -x "$VMRUN" ] || die "no run-*-vm in $VMBIN"
+  [[ -x "$VMRUN" ]] || die "no run-*-vm in $VMBIN"
   pass "mwctl, mw-pki and the client VM are built"
 }
 
@@ -245,7 +245,7 @@ vm() {
   say "the client (the x86_64 base image as a QEMU VM; the node has no certificate yet)"
   rm -f "$W/vm.qcow2"
   local accel="KVM"
-  [ -w /dev/kvm ] || accel="TCG (no /dev/kvm: slower)"
+  [[ -w /dev/kvm ]] || accel="TCG (no /dev/kvm: slower)"
   note "acceleration: $accel; console log: $W/log/vm.log"
   NIX_DISK_IMAGE=$W/vm.qcow2 QEMU_NET_OPTS="hostfwd=tcp:127.0.0.1:$NODEP-:7447" \
     "$VMRUN" > "$W/log/vm.log" 2>&1 &
@@ -308,13 +308,13 @@ verify() {
   if echo "$claim" | grep -q "no response"; then pass "the hub's rules drop sys/trust/claim even for the operator (deny-claim): no reply"; else fail "sys/trust/claim was not dropped by the hub: $(echo "$claim" | tail -1)"; fi
   local code
   code=$(enroll_status "$W/auth/nobody")
-  [ "$code" = 401 ] && pass "the enrolment server refuses a request with no sign-in (401)" || fail "no-token enrolment answered $code, not 401"
+  [[ "$code" = 401 ]] && pass "the enrolment server refuses a request with no sign-in (401)" || fail "no-token enrolment answered $code, not 401"
   login_as intruder@demo.local intruder-pass "$W/auth/intruder" >/dev/null 2>&1
   code=$(enroll_status "$W/auth/intruder")
-  [ "$code" = 403 ] && pass "a signed-in user who may not enrol is refused (403)" || fail "the intruder's enrolment answered $code, not 403"
+  [[ "$code" = 403 ]] && pass "a signed-in user who may not enrol is refused (403)" || fail "the intruder's enrolment answered $code, not 403"
   code=$(curl -s --cacert "$TLS/ca" -o /dev/null -w '%{http_code}' -X POST "$ISSUER/device" \
     -d "user_code=NOPE-NOPE&username=operator@demo.local&password=wrong")
-  [ "$code" = 400 ] || [ "$code" = 401 ] && pass "the provider refuses a bad code or password ($code)" || fail "the provider answered $code"
+  [[ "$code" = 400 ]] || [[ "$code" = 401 ]] && pass "the provider refuses a bad code or password ($code)" || fail "the provider answered $code"
 
   say "the story in the logs"
   grep -E "enrolled|refused" "$W/log/admin.log" | sed 's/^/   /' | tail -6
@@ -322,12 +322,12 @@ verify() {
 
 summary() {
   say "result"
-  if [ "$FAILS" -eq 0 ]; then printf 'DEMO PASSED: %d checks\n' "$CHECKS"; else printf 'DEMO FAILED: %d of %d checks failed\n' "$FAILS" "$CHECKS"; fi
+  if [[ "$FAILS" -eq 0 ]]; then printf 'DEMO PASSED: %d checks\n' "$CHECKS"; else printf 'DEMO FAILED: %d of %d checks failed\n' "$FAILS" "$CHECKS"; fi
 }
 
 status() {
   for p in vm admin idp; do
-    if [ -f "$W/run/$p.pid" ] && kill -0 "$(cat "$W/run/$p.pid")" 2>/dev/null; then echo "$p: running"; else echo "$p: stopped"; fi
+    if [[ -f "$W/run/$p.pid" ]] && kill -0 "$(cat "$W/run/$p.pid")" 2>/dev/null; then echo "$p: running"; else echo "$p: stopped"; fi
   done
   docker ps --filter "name=$HUB_CONTAINER" --format 'hub: {{.Status}}' | grep . || echo "hub: stopped"
 }
@@ -340,7 +340,7 @@ case $cmd in
   down) down ;;
   status) status ;;
   all)
-    trap '[ -n "${DEMO_KEEP:-}" ] || down' EXIT
+    trap '[[ -n "${DEMO_KEEP:-}" ]] || down' EXIT
     up
     provision
     verify
@@ -348,4 +348,4 @@ case $cmd in
     ;;
   *) die "usage: $0 [all|up|provision|verify|down|status]" ;;
 esac
-[ "$FAILS" -eq 0 ]
+[[ "$FAILS" -eq 0 ]]

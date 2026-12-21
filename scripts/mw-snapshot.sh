@@ -12,6 +12,6 @@ rm -rf "$out"
 mkdir -p "$out"
 git ls-files -co --exclude-standard -z \
   | grep -zvE '(^|/)(target|__pycache__|node_modules|result[^/]*)(/|$)|^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/' \
-  | while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done \
+  | while IFS= read -r -d '' f; do [[ -e "$f" ]] && printf '%s\0' "$f"; done \
   | rsync -a --from0 --files-from=- ./ "$out"/
 echo "$out"

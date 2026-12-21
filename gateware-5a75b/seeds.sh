@@ -16,7 +16,7 @@ first=${1:-1}
 last=${2:-$first}
 jobs=${JOBS:-4}
 script=build/mw5a75b/build_mw5a75b.sh
-[ -f "$script" ] || { echo "no $script: run python soc.py first" >&2; exit 1; }
+[[ -f "$script" ]] || { echo "no $script: run python soc.py first" >&2; exit 1; }
 cmd=$(grep -m1 '^nextpnr-ecp5' "$script")
 mkdir -p build/seeds
 run() {
@@ -31,7 +31,7 @@ run() {
         | tr '\n' ';')
     if grep -q "FAIL at" "build/seeds/seed$s.log"; then
         echo "seed $s: $fmax"
-    elif [ -n "$fmax" ]; then
+    elif [[ -n "$fmax" ]]; then
         echo "seed $s: met: $fmax"
     else
         echo "seed $s: nextpnr failed (build/seeds/seed$s.log)"

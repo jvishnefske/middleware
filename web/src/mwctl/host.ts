@@ -169,13 +169,14 @@ export class Mwctl {
     };
 
     /** Runs `f` over each buffer of an iovec array; stops when `f` moves
-     * fewer bytes than the buffer holds. Returns the total. */
-    const iovs = (ptr: number, n: number, f: (at: number, len: number) => number): number => {
+     * fewer bytes than the buffer holds (returning nothing means all of it).
+     * Returns the total. */
+    const iovs = (ptr: number, n: number, f: (at: number, len: number) => number | void): number => {
       let total = 0;
       for (let i = 0; i < n; i++) {
         const at = view().getUint32(ptr + 8 * i, true);
         const len = view().getUint32(ptr + 8 * i + 4, true);
-        const moved = f(at, len);
+        const moved = f(at, len) ?? len;
         total += moved;
         if (moved < len) break;
       }
@@ -284,7 +285,7 @@ export class Mwctl {
           const chunk = bytes().slice(at, at + len);
           if (!f) {
             emit(fd as 1 | 2, chunk);
-            return len;
+            return;
           }
           const old = files.get(f.path) ?? new Uint8Array(0);
           const grown = new Uint8Array(Math.max(old.length, f.pos + len));
@@ -292,7 +293,6 @@ export class Mwctl {
           grown.set(chunk, f.pos);
           files.set(f.path, grown);
           f.pos += len;
-          return len;
         });
         view().setUint32(nwritten, total, true);
         return OK;

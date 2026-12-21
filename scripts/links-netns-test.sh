@@ -28,8 +28,8 @@
 # links either. The link scan and the restarts are checked either way.
 set -euo pipefail
 
-if [ "${MW_LINKS_IN_NS:-}" != 1 ]; then
-  [ $# -eq 3 ] || { echo "usage: $0 <mw-posix-node> <zenohd> <mwctl>" >&2; exit 2; }
+if [[ "${MW_LINKS_IN_NS:-}" != 1 ]]; then
+  [[ $# -eq 3 ]] || { echo "usage: $0 <mw-posix-node> <zenohd> <mwctl>" >&2; exit 2; }
   node=$(readlink -f "$1") zenohd=$(readlink -f "$2") mwctl=$(readlink -f "$3")
   exec unshare --user --map-root-user --net --mount --fork \
     env MW_LINKS_IN_NS=1 MW_LINKS_FALLBACK="${MW_LINKS_FALLBACK:-0}" \
@@ -38,7 +38,7 @@ fi
 
 node=$1 zenohd=$2 mwctl=$3
 fallback=${MW_LINKS_FALLBACK:-0}
-if [ "$fallback" = 1 ]; then on1=default on2=default; else on1=n0 on2="n0, n1"; fi
+if [[ "$fallback" = 1 ]]; then on1=default on2=default; else on1=n0 on2="n0, n1"; fi
 here=$(cd "$(dirname "$0")" && pwd)
 browse="$here/mdns-browse.py"
 t=$(mktemp -d)
@@ -48,7 +48,7 @@ cleanup() {
   touch "$t/stop"
   for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
   wait 2>/dev/null || true
-  if [ "${keep:-}" != 1 ]; then rm -rf "$t"; fi
+  if [[ "${keep:-}" != 1 ]]; then rm -rf "$t"; fi
 }
 trap cleanup EXIT
 fail() {
@@ -60,7 +60,7 @@ fail() {
 }
 pass() {
   case "$*" in
-    *scouted*) [ "${MW_LINKS_NO_SCOUT:-0}" = 1 ] && { echo "skip - $*"; return; } ;;
+    *scouted*) [[ "${MW_LINKS_NO_SCOUT:-0}" = 1 ]] && { echo "skip - $*"; return; } ;;
   esac
   echo "ok - $*"
 }
@@ -83,7 +83,7 @@ peer_ns() { # <variable>
   pids+=("$p")
   # Wait until the child is in its own namespace.
   for _ in $(seq 50); do
-    [ "$(readlink /proc/$p/ns/net)" != "$(readlink /proc/self/ns/net)" ] && break
+    [[ "$(readlink /proc/$p/ns/net)" != "$(readlink /proc/self/ns/net)" ]] && break
     sleep 0.1
   done
   printf -v "$1" %s "$p"
@@ -113,7 +113,7 @@ pids+=($!)
 # The service manager: start the node again whenever it ends.
 mkdir -p "$t/state"
 (
-  while [ ! -e "$t/stop" ]; do
+  while [[ ! -e "$t/stop" ]]; do
     MW_ZENOH_ROUTER=tcp/127.0.0.1:17447 \
     MW_ZENOH_LISTEN=tcp/0.0.0.0:7447 \
     MW_POSIX_NODE_STATE="$t/state" \
@@ -127,17 +127,17 @@ pids+=($!)
 
 wait_log() { # <seconds> <count> <fixed string>: the string appears <count> times
   local deadline=$((SECONDS + $1))
-  while [ $SECONDS -lt $deadline ]; do
+  while [[ $SECONDS -lt $deadline ]]; do
     local n
     n=$(grep -cF -- "$3" "$log" 2>/dev/null || true)
-    [ "${n:-0}" -ge "$2" ] && return 0
+    [[ "${n:-0}" -ge "$2" ]] && return 0
     sleep 1
   done
   return 1
 }
 
 scouted_at() { # <peer-ns-pid> <address>: mwctl scout from there lists the node at it
-  [ "${MW_LINKS_NO_SCOUT:-0}" = 1 ] && return 0
+  [[ "${MW_LINKS_NO_SCOUT:-0}" = 1 ]] && return 0
   local out
   out=$(in_ns "$1" "$mwctl" scout --seconds 3 2>&1 || true)
   echo "$out" > "$t/scout-$1-$2"
@@ -157,7 +157,7 @@ wait_log 60 1 "on port 7447 on $on1" || fail "no DNS-SD on $on1"
 pass "the node starts on n0 and announces there"
 scouted_at "$lan" 10.10.0.1 || fail "not scouted from the LAN: $(cat "$t/scout-$lan-10.10.0.1")"
 pass "scouted from the LAN at 10.10.0.1"
-[ "$(browsed "$lan")" = 10.10.0.1 ] || fail "DNS-SD from the LAN gave '$(browsed "$lan")'"
+[[ "$(browsed "$lan")" = 10.10.0.1 ]] || fail "DNS-SD from the LAN gave '$(browsed "$lan")'"
 pass "DNS-SD from the LAN gives 10.10.0.1"
 
 # --- a second LAN plugged in
@@ -171,11 +171,11 @@ scouted_at "$lab" 10.20.0.1 || fail "not scouted from the second LAN: $(cat "$t/
 pass "scouted from the second LAN at 10.20.0.1"
 scouted_at "$lan" 10.10.0.1 || fail "no longer scouted from the first LAN"
 pass "still scouted from the first LAN"
-[ "$(browsed "$lan")" = 10.10.0.1 ] || fail "DNS-SD from the first LAN gave '$(browsed "$lan")'"
-if [ "$fallback" = 1 ]; then
+[[ "$(browsed "$lan")" = 10.10.0.1 ]] || fail "DNS-SD from the first LAN gave '$(browsed "$lan")'"
+if [[ "$fallback" = 1 ]]; then
   pass "DNS-SD (default interface only) gives the first LAN its address"
 else
-  [ "$(browsed "$lab")" = 10.20.0.1 ] || fail "DNS-SD from the second LAN gave '$(browsed "$lab")'"
+  [[ "$(browsed "$lab")" = 10.20.0.1 ]] || fail "DNS-SD from the second LAN gave '$(browsed "$lab")'"
   pass "DNS-SD gives each LAN its own address"
 fi
 

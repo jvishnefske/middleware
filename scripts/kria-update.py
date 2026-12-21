@@ -233,7 +233,7 @@ def fat_file(fd: int, boot_off: int, name: str) -> bytes:
     return r.stdout
 
 
-def main() -> int:
+def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("card")
     ap.add_argument("bundle")
@@ -272,7 +272,7 @@ def main() -> int:
         print(f"  boot.scr        {len(script):>12} bytes (FAT root)")
     if not a.write:
         print("plan only: rerun with --write to update the card")
-        return 0
+        return
 
     # 1. the squashfs, into the raw slot partition
     with open(squash, "rb") as f:
@@ -307,8 +307,7 @@ def main() -> int:
     if check is None or check[1]["ab_try"] != name or check[1]["tries"] != 1:
         die("the boot state did not read back as a trial of the new slot")
     print(f"updated: slot {name} is the trial on the next boot; the committed slot is {'ab'[active]}")
-    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

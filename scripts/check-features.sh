@@ -105,10 +105,10 @@ for f in src/mdns/origin.rs src/mdns/announce/table.rs src/mdns/error.rs src/mdn
     # Every mention of the feature is `#[cfg(feature = "mdns")]` on the
     # line before `mod host;` or `pub use host::...`.
     odd="$(grep -n 'feature = "mdns"' "$f" | grep -vF '#[cfg(feature = "mdns")]' || true)"
-    [ -z "$odd" ] || fail "$f uses the std feature mdns outside a host module gate: $odd"
+    [[ -z "$odd" ]] || fail "$f uses the std feature mdns outside a host module gate: $odd"
     bad="$(grep -n -A1 -F '#[cfg(feature = "mdns")]' "$f" | grep -vF 'feature = "mdns"' \
         | grep -v -e '^--$' -e '^[0-9]*-mod host;$' -e '^[0-9]*-pub use host::' || true)"
-    [ -z "$bad" ] || fail "$f gates more than its host module on the std feature mdns: $bad"
+    [[ -z "$bad" ]] || fail "$f gates more than its host module on the std feature mdns: $bad"
 done
 for m in announce origin socket error race node responder; do
     grep -B1 -E "^(pub )?mod $m;" src/mdns.rs | head -1 | grep -qx '#\[cfg(feature = "mdns-core")\]' \
@@ -201,7 +201,7 @@ if cargo tree --edges normal --prefix none --format '{p}' -p mwctl | sort -u | g
     fail "mwctl pulls in a cloud dependency"
 fi
 extra="$(features_of_self -p mwctl | grep -vx default || true)"
-if [ -n "$extra" ]; then
+if [[ -n "$extra" ]]; then
     fail "mwctl enables middleware features: $extra"
 fi
 

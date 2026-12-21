@@ -41,7 +41,7 @@ for a in "$@"; do
     wasm32-*|--target=wasm32-*) wasm=1 ;;
   esac
 done
-if [ "$wasm" = 0 ]; then
+if [[ "$wasm" = 0 ]]; then
   exec "$rustc" "$@"
 fi
 
@@ -49,7 +49,7 @@ args=()
 key=()
 skip_next=""
 for a in "$@"; do
-  if [ -n "$skip_next" ]; then
+  if [[ -n "$skip_next" ]]; then
     case "$skip_next" in
       codegen)
         case "$a" in
