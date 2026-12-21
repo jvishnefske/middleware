@@ -37,7 +37,7 @@ echo "rehearsal in $W"
 # --- tools ------------------------------------------------------------------
 : "${MW_PKI_BIN:=}"
 : "${MWCTL_BIN:=}"
-if [ -z "$MW_PKI_BIN" ]; then
+if [[ -z "$MW_PKI_BIN" ]]; then
   cargo build --release -p mw-pki -p mwctl >/dev/null
   MW_PKI_BIN=$(pwd)/target/release/mw-pki
   MWCTL_BIN=$(pwd)/target/release/mwctl
@@ -49,21 +49,21 @@ module=""
 for m in /usr/lib/softhsm/libsofthsm2.so \
          /usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so \
          "${SOFTHSM2_LIB:-}"; do
-  [ -n "$m" ] && [ -e "$m" ] && module=$m && break
+  [[ -n "$m" ]] && [[ -e "$m" ]] && module=$m && break
 done
 # NixOS has no /usr/lib: ask nix for the module rather than failing.
-if [ -z "$module" ] && command -v nix >/dev/null; then
+if [[ -z "$module" ]] && command -v nix >/dev/null; then
   p=$(nix build --no-link --print-out-paths nixpkgs#softhsm 2>/dev/null | head -1) || true
-  [ -n "${p:-}" ] && module=$p/lib/softhsm/libsofthsm2.so
+  [[ -n "${p:-}" ]] && module=$p/lib/softhsm/libsofthsm2.so
   export PATH="$p/bin:$PATH"
 fi
 # openssl too: NixOS has neither on a default PATH.
 command -v openssl >/dev/null || {
   o=$(nix build --no-link --print-out-paths nixpkgs#openssl 2>/dev/null | grep -m1 'bin$') || true
-  [ -n "${o:-}" ] && export PATH="$o/bin:$PATH"
+  [[ -n "${o:-}" ]] && export PATH="$o/bin:$PATH"
 }
 command -v openssl >/dev/null || { echo "openssl not found" >&2; exit 2; }
-[ -n "$module" ] && [ -e "$module" ] || { echo "SoftHSM2 module not found" >&2; exit 2; }
+[[ -n "$module" ]] && [[ -e "$module" ]] || { echo "SoftHSM2 module not found" >&2; exit 2; }
 echo "module $module"
 
 export SOFTHSM2_CONF=$W/softhsm2.conf
@@ -107,7 +107,7 @@ MW_PKI_PIN="$(<"$W/pins/edge-user.pin")"
 check "the request is self-signed: the token holds the private half" \
   openssl req -in "$W/in/zenoh-ca.csr" -noout -verify
 subject=$(openssl req -in "$W/in/zenoh-ca.csr" -noout -subject -nameopt RFC2253 | sed 's/^subject=//')
-if [ "$subject" = "CN=$CA_CN,O=$ORG" ]; then
+if [[ "$subject" = "CN=$CA_CN,O=$ORG" ]]; then
   ok "the request keeps the CA's existing name"
 else
   bad "wrong subject: $subject"
@@ -135,7 +135,7 @@ openssl x509 -req -in "$W/in/zenoh-ca.csr" -CA "$W/out/root.pem" \
 ok "the root certified the issuing CA (CSR in, certificate out)"
 
 bc=$(openssl x509 -in "$W/out/zenoh-ca.pem" -noout -text | grep -A1 'Basic Constraints' | tail -1 | tr -d ' ')
-if [ "$bc" = "CA:TRUE,pathlen:0" ]; then
+if [[ "$bc" = "CA:TRUE,pathlen:0" ]]; then
   ok "issuing CA is $bc"
 else
   bad "issuing CA constraints: $bc"
@@ -146,7 +146,7 @@ leaf () { # client|server  cn  [san...]
   local kind=$1 cn=$2; shift 2
   openssl ecparam -name prime256v1 -genkey -noout -out "$W/leaf/$cn.key" 2>/dev/null
   openssl req -new -key "$W/leaf/$cn.key" -subj "/CN=$cn" -out "$W/leaf/$cn.csr" 2>/dev/null
-  if [ "$kind" = server ]; then
+  if [[ "$kind" = server ]]; then
     "$mwpki" server --key zenoh-ca "$W/out/zenoh-ca.pem" "$W/leaf/$cn.csr" \
       "$W/leaf/$cn.crt" "$@" >/dev/null
   else
@@ -224,9 +224,9 @@ cp "$W/leaf/$ROUTER.chain" "$tls_dir/cert"
 cp "$W/out/root.pem" "$tls_dir/ca"
 cp "$W/leaf/$ROUTER.key" "$tls_dir/key"
 
-if [ ! -f "$conf" ]; then
+if [[ ! -f "$conf" ]]; then
   echo "  SKIP  the router config is not on this branch ($conf)"
-elif [ -z "$zenohd" ] && ! docker info >/dev/null 2>&1; then
+elif [[ -z "$zenohd" ]] && ! docker info >/dev/null 2>&1; then
   echo "  SKIP  mutual TLS against a real zenohd: no zenohd and no docker"
   echo "        (set ZENOHD=/path/to/zenohd, or start docker)"
 else
@@ -236,7 +236,7 @@ else
   # address resolved -- while in a container the paths and the port are the
   # ones the mount and `-p` provide.
   zconf=$W/out/zenohd.json5
-  if [ -n "$zenohd" ]; then
+  if [[ -n "$zenohd" ]]; then
     listen="\"tls/127.0.0.1:$zport\", \"tls/[::1]:$zport\""
     certs=$tls_dir
   else
@@ -244,7 +244,7 @@ else
     certs=/etc/mesh/tls
   fi
   sed -e "s#\"tls/0.0.0.0:7447\"#$listen#" -e "s#/etc/mesh/tls#$certs#g" "$conf" > "$zconf"
-  if [ -n "$zenohd" ]; then
+  if [[ -n "$zenohd" ]]; then
     "$zenohd" -c "$zconf" >"$W/out/zenohd.log" 2>&1 &
     zpid=$!
     stop_router () { kill "$zpid" 2>/dev/null || true; wait "$zpid" 2>/dev/null || true; }
@@ -271,8 +271,8 @@ else
   handshake () {
     local args=(-tls1_3 -connect "127.0.0.1:$zport" -servername "$ROUTER"
                 -CAfile "$W/out/root.pem" -verify_return_error)
-    [ -n "${1:-}" ] && args+=(-cert "$1" -key "$2")
-    [ -n "${3:-}" ] && args+=(-cert_chain "$3")
+    [[ -n "${1:-}" ]] && args+=(-cert "$1" -key "$2")
+    [[ -n "${3:-}" ]] && args+=(-cert_chain "$3")
     sleep 1 | timeout 10 openssl s_client "${args[@]}" 2>&1 || true
   }
   refused () { grep -qiE "unknown ca|certificate required|alert|handshake failure" <<<"$1"; }
@@ -354,15 +354,15 @@ provider=""
 for pp in "${PKCS11_PROVIDER_SO:-}" \
           /usr/lib/x86_64-linux-gnu/ossl-modules/pkcs11.so \
           /usr/lib64/ossl-modules/pkcs11.so /usr/lib/ossl-modules/pkcs11.so; do
-  [ -n "$pp" ] && [ -e "$pp" ] && provider=$pp && break
+  [[ -n "$pp" ]] && [[ -e "$pp" ]] && provider=$pp && break
 done
-if [ -z "$provider" ] && command -v nix >/dev/null; then
+if [[ -z "$provider" ]] && command -v nix >/dev/null; then
   pr=$(nix build --no-link --print-out-paths nixpkgs#pkcs11-provider 2>/dev/null | head -1) || true
-  [ -n "${pr:-}" ] && [ -e "$pr/lib/ossl-modules/pkcs11.so" ] && provider=$pr/lib/ossl-modules/pkcs11.so
+  [[ -n "${pr:-}" ]] && [[ -e "$pr/lib/ossl-modules/pkcs11.so" ]] && provider=$pr/lib/ossl-modules/pkcs11.so
 fi
 if ! have pkcs11-tool && command -v nix >/dev/null; then
   op=$(nix build --no-link --print-out-paths nixpkgs#opensc 2>/dev/null | head -1) || true
-  [ -n "${op:-}" ] && export PATH="$op/bin:$PATH"
+  [[ -n "${op:-}" ]] && export PATH="$op/bin:$PATH"
 fi
 
 if have pkcs11-tool; then
@@ -386,7 +386,7 @@ fi
 # The request for the router's key. Through pkcs11-provider where it exists,
 # which is the production path; otherwise a software RSA key, which still
 # exercises mw-pki's side of it.
-if [ -n "$provider" ] && have pkcs11-tool; then
+if [[ -n "$provider" ]] && have pkcs11-tool; then
   cat > "$W/pkcs11.cnf" <<EOF
 openssl_conf = openssl_init
 [openssl_init]
@@ -407,7 +407,7 @@ EOF
   OPENSSL_CONF=$W/pkcs11.cnf openssl req -new \
     -key "pkcs11:token=mesh-router;object=router;type=private?pin-source=file:$W/pins/edge-user.pin" \
     -sha256 -subj "/O=$ORG/CN=$ROUTER" -out "$W/leaf/router-rsa.csr" >/dev/null 2>&1 || true
-  if [ -s "$W/leaf/router-rsa.csr" ]; then
+  if [[ -s "$W/leaf/router-rsa.csr" ]]; then
     check "the token's RSA key signed its own request (pkcs11-provider)" \
       openssl req -in "$W/leaf/router-rsa.csr" -noout -verify
   else
@@ -443,7 +443,7 @@ refute "an RSA request is refused for a client certificate" \
   tool-rsa-attempt "$W/leaf/tool-rsa.crt"
 
 echo
-if [ "$fail" -eq 0 ]; then
+if [[ "$fail" -eq 0 ]]; then
   echo "mesh-pki rehearsal: PASS"
 else
   echo "mesh-pki rehearsal: FAIL"

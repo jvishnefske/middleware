@@ -19,7 +19,7 @@ cargo test --quiet -p mw-service --test manifest
 
 shopt -s nullglob
 goldens=(service/tests/golden/*.yaml)
-[ ${#goldens[@]} -gt 0 ] || fail "no goldens under service/tests/golden"
+[[ ${#goldens[@]} -gt 0 ]] || fail "no goldens under service/tests/golden"
 
 echo "== MS34: vendored schemas are the recorded files"
 sha256sum --check --quiet deploy/schemas/SHA256SUMS || fail "deploy/schemas differs from SHA256SUMS"

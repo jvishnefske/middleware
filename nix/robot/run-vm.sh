@@ -17,7 +17,7 @@ set -euo pipefail
 state=./robot-state
 net=()
 dry=0
-while [ $# -gt 0 ]; do
+while [[ $# -gt 0 ]]; do
   case "$1" in
     --state) state=$2; shift 2 ;;
     --tap) net=(-netdev "tap,id=lab,ifname=$2,script=no,downscript=no" -device "virtio-net-pci,netdev=lab,mac=@labMac@"); shift 2 ;;
@@ -33,10 +33,10 @@ mkdir -p "$state"
 MW_ROBOT_STATE=$(cd "$state" && pwd)
 export MW_ROBOT_STATE
 for f in join-token bundle.spiffe; do
-  [ -e "$MW_ROBOT_STATE/$f" ] || echo "robot-vm: note: $MW_ROBOT_STATE/$f missing; spire-agent will not start" >&2
+  [[ -e "$MW_ROBOT_STATE/$f" ]] || echo "robot-vm: note: $MW_ROBOT_STATE/$f missing; spire-agent will not start" >&2
 done
 
-if [ "$dry" = 1 ]; then
+if [[ "$dry" = 1 ]]; then
   echo "MW_ROBOT_STATE=$MW_ROBOT_STATE @vm@ ${net[*]} $*"
   exit 0
 fi

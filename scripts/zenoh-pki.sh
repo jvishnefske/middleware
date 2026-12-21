@@ -25,27 +25,27 @@ set -euo pipefail
 die() { echo "zenoh-pki: $*" >&2; exit 1; }
 
 mw_pki() {
-  if [ -n "${MW_PKI_BIN:-}" ]; then "$MW_PKI_BIN" "$@"
+  if [[ -n "${MW_PKI_BIN:-}" ]]; then "$MW_PKI_BIN" "$@"
   elif command -v mw-pki >/dev/null; then mw-pki "$@"
   else cargo run -q -p mw-pki -- "$@"; fi
 }
 
 module() {
   for m in /usr/lib/softhsm/libsofthsm2.so /usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so; do
-    [ -f "$m" ] && { echo "$m"; return; }
+    [[ -f "$m" ]] && { echo "$m"; return; }
   done
   die "SoftHSM2 not found (apt install softhsm2)"
 }
 
 load_env() {
-  [ -f "$1/env" ] || die "no token in $1 (run: zenoh-pki.sh token $1)"
+  [[ -f "$1/env" ]] || die "no token in $1 (run: zenoh-pki.sh token $1)"
   # shellcheck disable=SC1090
   set -a; . "$1/env"; set +a
 }
 
 cmd_token() {
   local dir=$1
-  [ -e "$dir/env" ] && die "$dir already has a token"
+  [[ -e "$dir/env" ]] && die "$dir already has a token"
   mkdir -p "$dir/tokens"
   umask 077
   local pin; pin=$(openssl rand -hex 8)
@@ -93,7 +93,7 @@ bundle() {
 cmd_client() {
   local dir=$1 name=$2 cn=$3
   load_env "$dir"
-  [ -f "$dir/$name/req.csr" ] || die "no CSR for $name (run csr first)"
+  [[ -f "$dir/$name/req.csr" ]] || die "no CSR for $name (run csr first)"
   mw_pki client --key mw-zenoh-ca "$dir/ca/ca.crt" "$dir/$name/req.csr" "$cn" "$dir/$name/cert.new"
   bundle "$dir" "$name" "$dir/$name/cert.new"
   rm -f "$dir/$name/cert.new"
@@ -114,10 +114,10 @@ cmd_server() {
 }
 
 case "${1:-}" in
-  token) shift; [ "$#" -eq 1 ] || die "usage: token <dir>"; cmd_token "$1" ;;
-  ca) shift; [ "$#" -eq 1 ] || die "usage: ca <dir>"; cmd_ca "$1" ;;
-  csr) shift; [ "$#" -eq 2 ] || die "usage: csr <dir> <name>"; cmd_csr "$@" ;;
-  client) shift; [ "$#" -eq 3 ] || die "usage: client <dir> <name> <cn>"; cmd_client "$@" ;;
-  server) shift; [ "$#" -ge 3 ] || die "usage: server <dir> <name> <san>..."; cmd_server "$@" ;;
+  token) shift; [[ "$#" -eq 1 ]] || die "usage: token <dir>"; cmd_token "$1" ;;
+  ca) shift; [[ "$#" -eq 1 ]] || die "usage: ca <dir>"; cmd_ca "$1" ;;
+  csr) shift; [[ "$#" -eq 2 ]] || die "usage: csr <dir> <name>"; cmd_csr "$@" ;;
+  client) shift; [[ "$#" -eq 3 ]] || die "usage: client <dir> <name> <cn>"; cmd_client "$@" ;;
+  server) shift; [[ "$#" -ge 3 ]] || die "usage: server <dir> <name> <san>..."; cmd_server "$@" ;;
   *) sed -n '2,19p' "$0" >&2; exit 2 ;;
 esac

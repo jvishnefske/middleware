@@ -28,12 +28,12 @@ command -v socat >/dev/null || { echo "needs socat" >&2; exit 1; }
 w=$(mktemp -d -t mw-updates-demo.XXXXXX)
 say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 cleanup() {
-  [ "${KEEP:-}" = 1 ] && { echo "left running in $w"; return; }
+  [[ "${KEEP:-}" = 1 ]] && { echo "left running in $w"; return; }
   kill "${pids[@]}" 2>/dev/null || true
   "$oci" rm -f mwdemo-z mwdemo-u mwdemo-mesh >/dev/null 2>&1 || true
   "$oci" network rm mwdemo >/dev/null 2>&1 || true
   # The server's files belong to the container's user.
-  if [ "$(basename "$oci")" = podman ]; then podman unshare rm -rf "$w"; else rm -rf "$w"; fi
+  if [[ "$(basename "$oci")" = podman ]]; then podman unshare rm -rf "$w"; else rm -rf "$w"; fi
 }
 pids=()
 trap cleanup EXIT
@@ -43,7 +43,7 @@ payload2=${2:-}
 say "build"
 cargo build -q -p mw-updates -p mw-posix-node -p mwctl
 bin=target/debug
-if [ -z "$payload1" ]; then
+if [[ -z "$payload1" ]]; then
   # Two payloads: the posix-node fixture, and the same with another value.
   cargo run -q -p mw-updates --example wat2wasm -- posix-node/tests/fixtures/pi_demo.wat "$w/p1.wasm"
   sed 's/pi: started/pi: v2 run!/' posix-node/tests/fixtures/pi_demo.wat > "$w/p2.wat"
@@ -65,7 +65,7 @@ say "keys and router config"
 # containers read is opened up below.
 mkdir -m 0700 "$w/keys"
 ( umask 077
-  if [ -n "${ROOT_SEED:-}" ]; then cp "$ROOT_SEED" "$w/keys/root.seed"; else head -c 32 /dev/urandom > "$w/keys/root.seed"; fi )
+  if [[ -n "${ROOT_SEED:-}" ]]; then cp "$ROOT_SEED" "$w/keys/root.seed"; else head -c 32 /dev/urandom > "$w/keys/root.seed"; fi )
 root=$($bin/mwctl key pub "$w/keys/root.seed")
 echo "root public key: $root"
 pw() { head -c 18 /dev/urandom | base64 | tr -d '/+='; }
@@ -97,7 +97,7 @@ say "posix-node over a PTY"
 mkdir -p "$w/pty"
 socat "pty,raw,echo=0,link=$w/pty/node" "pty,raw,echo=0,link=$w/pty/updater" 2>"$w/socat.log" &
 pids+=($!)
-for _ in $(seq 50); do [ -e "$w/pty/updater" ] && break; sleep 0.1; done
+for _ in $(seq 50); do [[ -e "$w/pty/updater" ]] && break; sleep 0.1; done
 MW_POSIX_NODE_STATE=$w/node MW_POSIX_NODE_NODE_ID=00d3e0d3e0d3e001 \
 MW_POSIX_NODE_LOCAL_SERIAL=$w/pty/node MW_ZENOH_ROUTER=tcp/127.0.0.1:17450 MW_PORT=50099 \
   $bin/mw-posix-node >"$w/node.log" 2>&1 &

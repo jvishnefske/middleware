@@ -39,7 +39,7 @@ cd "$(dirname "$0")/.."
 packages=()
 want=0
 for a in "$@"; do
-  if [ "$want" = 1 ]; then packages+=("$a"); want=0; continue; fi
+  if [[ "$want" = 1 ]]; then packages+=("$a"); want=0; continue; fi
   case "$a" in
     -p|--package) want=1 ;;
     --package=*) packages+=("${a#--package=}") ;;
@@ -53,7 +53,7 @@ metadata() {
     inside && $1 == key && $2 == "=" { print $3; exit }
   ' "$1"
 }
-if [ ${#packages[@]} -eq 1 ] && [ -f "examples/${packages[0]}/Cargo.toml" ]; then
+if [[ ${#packages[@]} -eq 1 ]] && [[ -f "examples/${packages[0]}/Cargo.toml" ]]; then
   manifest="examples/${packages[0]}/Cargo.toml"
   MEMORY_BYTES="${MEMORY_BYTES:-$(metadata "$manifest" memory)}"
   STACK_BYTES="${STACK_BYTES:-$(metadata "$manifest" stack)}"

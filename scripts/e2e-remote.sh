@@ -86,7 +86,7 @@ die() {
 # ---------------------------------------------------------------------------
 
 for v in MW_AUTH_ISSUER MW_ADMIN_URL MW_ZENOH_ROUTER; do
-  [ -n "${!v:-}" ] || die "$v is not set (see the settings in this script's header)"
+  [[ -n "${!v:-}" ]] || die "$v is not set (see the settings in this script's header)"
 done
 ADMIN=${MW_ADMIN_URL%/}
 ROUTER=$MW_ZENOH_ROUTER
@@ -101,13 +101,13 @@ PAYLOAD=${E2E_PAYLOAD:-$ROOT/payloads/target/wasm32-unknown-unknown/release/$PAY
 for t in openssl python3 socat curl; do
   command -v "$t" >/dev/null || die "needs $t"
 done
-[ -x "$MWCTL" ] || die "no mwctl at $MWCTL; build it:
+[[ -x "$MWCTL" ]] || die "no mwctl at $MWCTL; build it:
   cargo build --release -p mwctl --features auth,zenoh"
-[ -x "$NODE_BIN" ] || die "no mw-posix-node at $NODE_BIN; build it:
+[[ -x "$NODE_BIN" ]] || die "no mw-posix-node at $NODE_BIN; build it:
   cargo build --release -p mw-posix-node"
-[ -x "$MESH_SUB" ] || die "no mesh_sub at $MESH_SUB; build it:
+[[ -x "$MESH_SUB" ]] || die "no mesh_sub at $MESH_SUB; build it:
   cargo build --release --example mesh_sub --features zenoh"
-[ -f "$PAYLOAD" ] || die "no telemetry payload at $PAYLOAD; build it:
+[[ -f "$PAYLOAD" ]] || die "no telemetry payload at $PAYLOAD; build it:
   (cd payloads && cargo build --release -p $PAYLOAD_KEY)"
 
 W=${E2E_WORK:-$(mktemp -d "${TMPDIR:-/tmp}/mw-e2e-remote.XXXXXX")} || die "no working directory"
@@ -120,11 +120,11 @@ chmod 700 "$W/tool"
 cleanup() {
   stop_payload
   stop_node
-  if [ -n "$SOCAT_PID" ]; then
+  if [[ -n "$SOCAT_PID" ]]; then
     kill "$SOCAT_PID" 2>/dev/null
     SOCAT_PID=""
   fi
-  if [ "${E2E_KEEP:-0}" = 1 ]; then
+  if [[ "${E2E_KEEP:-0}" = 1 ]]; then
     printf '\nworking directory kept: %s\n' "$W"
   else
     rm -rf "$W"
@@ -135,9 +135,9 @@ trap cleanup EXIT
 # The site's names, resolved to E2E_LAN_IP inside a private mount namespace.
 HOSTS=$W/hosts
 NSPROG=$W/in-namespace.sh
-if [ "${E2E_LAN_OVERRIDE:-0}" = 1 ]; then
-  [ -n "${SITE_HOST:-}" ] || die "E2E_LAN_OVERRIDE=1 needs SITE_HOST (the site's domain)"
-  [ -n "${E2E_LAN_IP:-}" ] || die "E2E_LAN_OVERRIDE=1 needs E2E_LAN_IP (the ingress on the LAN)"
+if [[ "${E2E_LAN_OVERRIDE:-0}" = 1 ]]; then
+  [[ -n "${SITE_HOST:-}" ]] || die "E2E_LAN_OVERRIDE=1 needs SITE_HOST (the site's domain)"
+  [[ -n "${E2E_LAN_IP:-}" ]] || die "E2E_LAN_OVERRIDE=1 needs E2E_LAN_IP (the ingress on the LAN)"
   command -v unshare >/dev/null || die "E2E_LAN_OVERRIDE=1 needs unshare"
   {
     printf '127.0.0.1 localhost\n::1 localhost\n'
@@ -154,7 +154,7 @@ if [ "${E2E_LAN_OVERRIDE:-0}" = 1 ]; then
 #!/bin/sh
 set -e
 mount --bind "$1" /etc/hosts
-if [ -d /run/nscd ]; then mount --bind "$2" /run/nscd; fi
+if [[ -d /run/nscd ]]; then mount --bind "$2" /run/nscd; fi
 shift 2
 exec "$@"
 NS
@@ -166,7 +166,7 @@ fi
 # The namespace program execs the command, so a background process started
 # through this is still the one $! names and kill stops.
 site() {
-  if [ "${E2E_LAN_OVERRIDE:-0}" != 1 ]; then
+  if [[ "${E2E_LAN_OVERRIDE:-0}" != 1 ]]; then
     "$@"
     return
   fi
@@ -179,17 +179,17 @@ site() {
 
 # The pinned mesh CA as the hex SHA-256 of its DER, or empty when unpinned.
 PIN=""
-if [ -n "${MW_PKI_CA:-}" ]; then
+if [[ -n "${MW_PKI_CA:-}" ]]; then
   PIN=$(openssl x509 -in "$MW_PKI_CA" -outform DER 2>/dev/null | openssl dgst -sha256 -r 2>/dev/null |
     cut -d' ' -f1) || true
-  [ -n "$PIN" ] || die "MW_PKI_CA ($MW_PKI_CA) is not one PEM certificate"
-elif [ -n "${MW_MESH_CA_SHA256:-}" ]; then
+  [[ -n "$PIN" ]] || die "MW_PKI_CA ($MW_PKI_CA) is not one PEM certificate"
+elif [[ -n "${MW_MESH_CA_SHA256:-}" ]]; then
   PIN=$(printf '%s' "$MW_MESH_CA_SHA256" | tr 'A-F' 'a-f' | tr -d ':[:space:]')
   case $PIN in
   *[^0-9a-f]* | "") die "MW_MESH_CA_SHA256 must be the 64 hex digits of the CA certificate's SHA-256 (DER)" ;;
   esac
-  [ ${#PIN} -eq 64 ] || die "MW_MESH_CA_SHA256 must be 64 hex digits"
-elif [ "${E2E_ALLOW_UNPINNED_CA:-0}" != 1 ]; then
+  [[ ${#PIN} -eq 64 ]] || die "MW_MESH_CA_SHA256 must be 64 hex digits"
+elif [[ "${E2E_ALLOW_UNPINNED_CA:-0}" != 1 ]]; then
   die "refusing to enrol without a pinned mesh CA: set MW_PKI_CA or MW_MESH_CA_SHA256
 (E2E_ALLOW_UNPINNED_CA=1 runs anyway and prints the CA's SHA-256, to pin next time)"
 fi
@@ -258,7 +258,7 @@ PY
     -o "$dir/answer.json" -w '%{http_code}' --max-time 120 "$ADMIN/api/enroll" \
     2>>"$W/curl.log")
   rm -f "$dir/curlrc"
-  if [ "$code" != 200 ]; then
+  if [[ "$code" != 200 ]]; then
     note "the admin server answered HTTP ${code:-none}: $(answer_error "$dir/answer.json")"
     return 1
   fi
@@ -284,8 +284,8 @@ PY
 check_chain() {
   local dir=$1 cn=$2 got
   got=$(openssl x509 -in "$dir/ca" -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1)
-  if [ -n "$PIN" ]; then
-    [ "$got" = "$PIN" ] || {
+  if [[ -n "$PIN" ]]; then
+    [[ "$got" = "$PIN" ]] || {
       note "the CA returned is not the pinned mesh CA (got $got)"
       return 1
     }
@@ -297,13 +297,13 @@ check_chain() {
     note "the certificate does not verify against the CA for client use"
     return 1
   }
-  [ "$(openssl x509 -in "$dir/cert" -noout -pubkey)" = "$(openssl req -in "$dir/csr" -noout -pubkey)" ] || {
+  [[ "$(openssl x509 -in "$dir/cert" -noout -pubkey)" = "$(openssl req -in "$dir/csr" -noout -pubkey)" ]] || {
     note "the certificate is not for this machine's key"
     return 1
   }
   local subject
   subject=$(openssl x509 -in "$dir/cert" -noout -subject -nameopt RFC2253)
-  [ "$subject" = "subject=CN=$cn" ] || {
+  [[ "$subject" = "subject=CN=$cn" ]] || {
     note "the certificate's subject is '$subject', not CN=$cn"
     return 1
   }
@@ -326,7 +326,7 @@ start_pty() {
     "PTY,link=$PTY_OP,raw,echo=0,b115200" >>"$W/socat.log" 2>&1 &
   SOCAT_PID=$!
   for _ in $(seq 50); do
-    [ -e "$PTY_NODE" ] && [ -e "$PTY_OP" ] && return 0
+    [[ -e "$PTY_NODE" ]] && [[ -e "$PTY_OP" ]] && return 0
     sleep 0.1
   done
   return 1
@@ -347,13 +347,13 @@ start_node() {
     # the enrolment keys go straight to the controller (posix-node sysnode).
     "MW_GATEWAY_SYS_ALLOW=sys/info,sys/log,sys/manifest,sys/cert/csr,sys/cert/install"
   )
-  [ -n "$tls" ] && env+=("MW_ZENOH_TLS_DIR=$tls")
+  [[ -n "$tls" ]] && env+=("MW_ZENOH_TLS_DIR=$tls")
   site env "${env[@]}" "$NODE_BIN" >>"$W/node.log" 2>&1 &
   NODE_PID=$!
 }
 
 stop_node() {
-  [ -n "$NODE_PID" ] || return 0
+  [[ -n "$NODE_PID" ]] || return 0
   kill "$NODE_PID" 2>/dev/null
   for _ in $(seq 60); do
     kill -0 "$NODE_PID" 2>/dev/null || break
@@ -374,7 +374,7 @@ mesh_op() {
 }
 
 stop_payload() {
-  [ -n "$NODE_PID" ] && [ -e "$PTY_OP" ] && local_op stop >/dev/null 2>&1
+  [[ -n "$NODE_PID" ]] && [[ -e "$PTY_OP" ]] && local_op stop >/dev/null 2>&1
   return 0
 }
 
@@ -424,7 +424,7 @@ CLAIMS=""
 STATUS=$(site "$MWCTL" auth status 2>&1)
 if printf '%s' "$STATUS" | grep -q '^signed in to '; then
   note "$STATUS"
-  if ! (fetch_token) || [ ! -s "$W/token" ]; then
+  if ! (fetch_token) || [[ ! -s "$W/token" ]]; then
     fail "mwctl auth token: $(tr -d '\n' <"$W/token.err")"
   elif ! CLAIMS=$(token_claims 2>&1); then
     fail "the token's claims could not be read: $CLAIMS"
@@ -444,7 +444,7 @@ fi
 TOOL_CN=${E2E_TOOL_CN:-tool-e2e-$(openssl rand -hex 4)}
 say "enroll-operator: a mesh client certificate for the operator, CN=$TOOL_CN"
 TOOL_OK=0
-if [ "$LOGGED_IN" != 1 ]; then
+if [[ "$LOGGED_IN" != 1 ]]; then
   skip "enroll-operator: no bearer token"
 elif ! make_csr "$W/tool" "$TOOL_CN"; then
   fail "could not make the operator's key and CSR (see $W/openssl.log)"
@@ -487,7 +487,7 @@ else
         fail "no CSR from the node: $(tr -d '\n' <"$W/node/csr.err")"
       else
         SUBJECT=$(openssl req -in "$W/node/csr" -noout -subject -nameopt RFC2253)
-        if [ "$SUBJECT" != "subject=CN=$NODE_CN" ]; then
+        if [[ "$SUBJECT" != "subject=CN=$NODE_CN" ]]; then
           fail "the node's CSR is for '$SUBJECT', not CN=$NODE_CN"
         elif ! openssl req -in "$W/node/csr" -noout -verify >>"$W/openssl.log" 2>&1; then
           fail "the node's CSR does not verify against the key it names"
@@ -507,7 +507,7 @@ fi
 
 say "enroll-node: the admin server signs the CSR and the node installs the chain"
 NODE_OK=0
-if [ "$LOGGED_IN" != 1 ] || [ "$CSR_OK" != 1 ]; then
+if [[ "$LOGGED_IN" != 1 ]] || [[ "$CSR_OK" != 1 ]]; then
   skip "enroll-node: no token or no CSR"
 elif ! NODE_SERIAL=$(enroll "$W/node" "$NODE_CN" "$W/node/csr"); then
   fail "the admin server refused the node's enrolment"
@@ -525,7 +525,7 @@ elif ! {
 elif ! listen_op request sys/cert/install "$(cat "$W/node/chain")" \
   >"$W/node/install.out" 2>&1; then
   fail "the node refused the install: $(tr -d '\n' <"$W/node/install.out")"
-elif [ ! -s "$STATE/tls/cert" ] || [ ! -s "$STATE/tls/ca" ] || [ ! -s "$STATE/tls/env" ]; then
+elif [[ ! -s "$STATE/tls/cert" ]] || [[ ! -s "$STATE/tls/ca" ]] || [[ ! -s "$STATE/tls/env" ]]; then
   fail "the node did not write its certificate files in $STATE/tls"
 elif ! grep -qx "MW_ZENOH_ROUTER=$ROUTER" "$STATE/tls/env"; then
   fail "the node's $STATE/tls/env does not name the router: $(tr '\n' ' ' <"$STATE/tls/env")"
@@ -541,7 +541,7 @@ fi
 
 say "connect: the node joins the mesh at $ROUTER and the operator reaches it"
 CONNECTED=0
-if [ "$NODE_OK" != 1 ] || [ "$TOOL_OK" != 1 ]; then
+if [[ "$NODE_OK" != 1 ]] || [[ "$TOOL_OK" != 1 ]]; then
   skip "connect: the node or the operator has no certificate"
 else
   # The node reads its files when it starts, so the new certificate takes
@@ -563,7 +563,7 @@ fi
 # ---------------------------------------------------------------------------
 
 say "command: the operator asks the node over the mesh"
-if [ "$CONNECTED" != 1 ]; then
+if [[ "$CONNECTED" != 1 ]]; then
   skip "command: the node is not on the mesh"
 else
   INFO=$(mesh_op info 2>/dev/null)
@@ -586,7 +586,7 @@ fi
 # ---------------------------------------------------------------------------
 
 say "telemetry: the node publishes and the operator receives it"
-if [ "$CONNECTED" != 1 ]; then
+if [[ "$CONNECTED" != 1 ]]; then
   skip "telemetry: the node is not on the mesh"
 elif ! local_op upload "$PAYLOAD" --start >"$W/upload.out" 2>&1; then
   fail "the payload did not install over the local serial port: $(tail -2 "$W/upload.out" | tr '\n' ' ')"
@@ -608,17 +608,17 @@ fi
 say "cleanup"
 stop_payload
 stop_node
-if [ -n "$SOCAT_PID" ]; then
+if [[ -n "$SOCAT_PID" ]]; then
   kill "$SOCAT_PID" 2>/dev/null
   SOCAT_PID=""
 fi
 pass "the node and the local serial port are stopped"
-[ -n "$TOOL_SERIAL" ] && note "revoke the operator's test certificate: CN=$TOOL_CN serial=$TOOL_SERIAL"
-[ -n "$NODE_SERIAL" ] && note "revoke the node's test certificate: CN=${NODE_CN:-} serial=$NODE_SERIAL"
-[ -n "$TOOL_SERIAL$NODE_SERIAL" ] && note "the keys and certificates are in $W, removed unless E2E_KEEP=1"
+[[ -n "$TOOL_SERIAL" ]] && note "revoke the operator's test certificate: CN=$TOOL_CN serial=$TOOL_SERIAL"
+[[ -n "$NODE_SERIAL" ]] && note "revoke the node's test certificate: CN=${NODE_CN:-} serial=$NODE_SERIAL"
+[[ -n "$TOOL_SERIAL$NODE_SERIAL" ]] && note "the keys and certificates are in $W, removed unless E2E_KEEP=1"
 
 say "result"
-if [ "$FAILS" -eq 0 ]; then
+if [[ "$FAILS" -eq 0 ]]; then
   echo "every phase passed"
 else
   echo "$FAILS phase(s) failed; the node's log is $W/node.log (E2E_KEEP=1 keeps it)"

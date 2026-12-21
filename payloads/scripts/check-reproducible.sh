@@ -14,7 +14,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PACKAGES=("$@")
-[ ${#PACKAGES[@]} -gt 0 ] || PACKAGES=(blink echo)
+[[ ${#PACKAGES[@]} -gt 0 ]] || PACKAGES=(blink echo)
 OUT=target/byte-pages/wasm32-unknown-unknown/release
 
 copy="$(mktemp -d "${TMPDIR:-/tmp}/mw-repro.XXXXXX")"

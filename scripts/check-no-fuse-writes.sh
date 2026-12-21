@@ -91,5 +91,5 @@ done
 python3 -I firmware-imxrt/tools/fusesafe.py >/dev/null ||
   { echo "FAIL: fusesafe.py self-test" >&2; status=1; }
 
-[ $status = 0 ] && echo "OK: no fuse or OTP writes"
+[[ $status = 0 ]] && echo "OK: no fuse or OTP writes"
 exit $status

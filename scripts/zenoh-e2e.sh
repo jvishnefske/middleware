@@ -97,7 +97,7 @@ start_node() {
   NODE_PID=$!
 }
 stop_node() {
-  if [ -n "$NODE_PID" ]; then kill "$NODE_PID" 2>/dev/null; wait "$NODE_PID" 2>/dev/null; NODE_PID=""; fi
+  if [[ -n "$NODE_PID" ]]; then kill "$NODE_PID" 2>/dev/null; wait "$NODE_PID" 2>/dev/null; NODE_PID=""; fi
 }
 op() { # operator call with its certificate
   timeout 120 "$MWCTL" --zenoh "$EP" --zenoh-tls-dir "$W/pki/tool-ci" --node "$NODE_ID" "$@"
@@ -175,7 +175,7 @@ else
 fi
 
 say "result"
-if [ "$FAILS" -eq 0 ]; then
+if [[ "$FAILS" -eq 0 ]]; then
   echo "all checks passed (state in $W)"
 else
   echo "$FAILS check(s) failed; node log: $W/node.log"

@@ -11,7 +11,7 @@ plan() { printf '  would: %s\n' "$*"; }
 echo "mw e2e (dry run: Phase 3 implements the steps)"
 echo "images built:"
 while read -r name path; do
-  [ -n "$name" ] || continue
+  [[ -n "$name" ]] || continue
   printf '  %-12s %s\n' "$name" "$path"
 done <<'IMAGES'
 @images@

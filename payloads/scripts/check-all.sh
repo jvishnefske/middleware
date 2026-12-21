@@ -64,7 +64,7 @@ for t in "${TEMPLATES[@]}"; do
   files+=("templates/$t.wat")
 done
 
-if [ -s "$HOME/.nvm/nvm.sh" ]; then
+if [[ -s "$HOME/.nvm/nvm.sh" ]]; then
   # shellcheck disable=SC1091
   source "$HOME/.nvm/nvm.sh" >/dev/null
 fi
