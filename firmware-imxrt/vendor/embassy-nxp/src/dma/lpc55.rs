@@ -14,7 +14,7 @@ use embassy_sync::waitqueue::AtomicWaker;
 use crate::Peri;
 #[cfg(feature = "rt")]
 use crate::pac::interrupt;
-use crate::pac::{SYSCON, *};
+use crate::pac::{DMA0, Interrupt, SYSCON, dma, syscon};
 
 #[cfg(feature = "rt")]
 #[interrupt]
