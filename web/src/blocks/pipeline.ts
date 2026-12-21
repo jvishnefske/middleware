@@ -94,11 +94,13 @@ export function machineIssueText(i: MachineIssue, machines: readonly Machine[]):
   return `States ${id}${where}: ${i.message}`;
 }
 
+const DEFAULT_PIN_INPUT: PinInput = { pins: EMPTY_PINS, issues: [] };
+
 export async function buildPayload(
   ws: WorkspaceJson,
   profile: ProfileId,
   abi: AbiInfo,
-  pinInput: PinInput = { pins: EMPTY_PINS, issues: [] },
+  pinInput: PinInput = DEFAULT_PIN_INPUT,
 ): Promise<BuildResult> {
   const machines = pinInput.machines ?? [];
   const flows = pinInput.flows ?? [];

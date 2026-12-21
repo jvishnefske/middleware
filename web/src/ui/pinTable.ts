@@ -225,7 +225,7 @@ export function pinTableView(ev: PinTableEvents): PinTableView {
     });
 
     const pin = control(i, "pin", h("select"), `Pin of ${name}`, issueId);
-    const gpios = info?.gpios ?? [...Array(49).keys()].map((p): GpioInfo => ({ pin: p, inputOnly: false }));
+    const gpios = info?.gpios ?? [...new Array(49).keys()].map((p): GpioInfo => ({ pin: p, inputOnly: false }));
     const opts = [option("", "choose...", r.pin === null), ...gpios.map((g) => option(String(g.pin), pinText(g), g.pin === r.pin))];
     if (r.pin !== null && !gpios.some((g) => g.pin === r.pin)) opts.push(option(String(r.pin), `GPIO ${r.pin} (not on this board)`, true));
     pin.replaceChildren(...opts);
@@ -240,7 +240,7 @@ export function pinTableView(ev: PinTableEvents): PinTableView {
     if (kind) {
       const count = Math.max(kind === "i2c" ? (info?.i2cBuses ?? 2) : (info?.spiBuses ?? 1), r.bus + 1);
       const sel = control(i, "bus", h("select"), `Bus of ${name}`, issueId);
-      sel.replaceChildren(...[...Array(count).keys()].map((b) => option(String(b), String(b), b === r.bus)));
+      sel.replaceChildren(...[...new Array(count).keys()].map((b) => option(String(b), String(b), b === r.bus)));
       sel.addEventListener("change", () => change(setRow(table, i, { bus: Number(sel.value) })));
       bus = sel;
     }

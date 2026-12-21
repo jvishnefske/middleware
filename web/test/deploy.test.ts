@@ -82,7 +82,7 @@ afterEach(() => {
  */
 function rig(trust?: FakeTrust, script: Partial<FakeDeviceScript> = {}) {
   const { host, device: devSide } = serialPair();
-  const device = new FakeDevice(proto, devSide, {
+  const device = FakeDevice.start(proto, devSide, {
     ...script,
     trust,
     // `runs` makes the fake instantiate what it is sent, which is why

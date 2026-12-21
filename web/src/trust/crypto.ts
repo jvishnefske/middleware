@@ -419,12 +419,12 @@ export class BackupError extends Error {
 
 function toBase64(b: Uint8Array): string {
   let s = "";
-  for (const x of b) s += String.fromCharCode(x);
+  for (const x of b) s += String.fromCodePoint(x);
   return btoa(s);
 }
 
 function fromBase64(s: string): Uint8Array {
-  return Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+  return Uint8Array.from(atob(s), (c) => c.codePointAt(0) ?? 0);
 }
 
 async function wrappingKey(passphrase: string, salt: Uint8Array, iterations: number): Promise<CryptoKey> {

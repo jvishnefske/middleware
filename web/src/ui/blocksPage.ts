@@ -954,7 +954,7 @@ export function blocksPage(app: App): HTMLElement {
 
   function renderLeds(rgb: Uint8Array) {
     ledsEl.replaceChildren(
-      ...[...Array(8).keys()].map((i) => {
+      ...[...new Array(8).keys()].map((i) => {
         const [r, g, b] = [rgb[i * 3] ?? 0, rgb[i * 3 + 1] ?? 0, rgb[i * 3 + 2] ?? 0];
         const lit = r + g + b > 0;
         const led = h("span", { class: "led", title: `LED ${i}: ${r} ${g} ${b}` });

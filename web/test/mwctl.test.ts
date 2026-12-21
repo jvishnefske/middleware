@@ -45,7 +45,7 @@ class FakeSerial implements SerialLike {
     this.readable = host.readable;
     this.writable = host.writable;
     if (this.board.kind === "firmware") {
-      const d = new FakeDevice(proto, device, this.board.script);
+      const d = FakeDevice.start(proto, device, this.board.script);
       this.devices.push(d);
       // Closing the port does not unplug the board: it keeps running.
       this.closeBoard = null;

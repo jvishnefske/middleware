@@ -72,7 +72,7 @@ describe("channel bindings", () => {
   it("installs a binding on an unclaimed board and reads it back", async () => {
     const { host, device: devSide } = serialPair();
     const client = new DeviceClient(host, proto, {});
-    const device = new FakeDevice(proto, devSide, {});
+    const device = FakeDevice.start(proto, devSide, {});
     client.start();
     open.push({ client, device });
     expect(await client.binding()).toBeNull();
@@ -105,7 +105,7 @@ describe("remote channels through the board (PR4)", () => {
     const PEER = "00000000000000aa";
     const { host, device: devSide } = serialPair();
     const client = new DeviceClient(host, proto, {});
-    const device = new FakeDevice(proto, devSide, { peers: [{ node: PEER, manifest: proto.simulatorManifest(PEER)! }] });
+    const device = FakeDevice.start(proto, devSide, { peers: [{ node: PEER, manifest: proto.simulatorManifest(PEER)! }] });
     client.start();
     open.push({ client, device });
     expect(await client.peers()).toEqual([PEER]);

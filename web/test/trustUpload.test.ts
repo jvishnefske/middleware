@@ -20,7 +20,7 @@ let open: { client: DeviceClient; device: FakeDevice }[] = [];
 function rig(trust?: FakeTrust) {
   const { host, device: devSide } = serialPair();
   const client = new DeviceClient(host, proto);
-  const device = new FakeDevice(proto, devSide, { trust });
+  const device = FakeDevice.start(proto, devSide, { trust });
   client.start();
   open.push({ client, device });
   return { client, device };

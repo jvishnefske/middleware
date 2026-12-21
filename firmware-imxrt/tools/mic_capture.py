@@ -23,14 +23,27 @@ within --tol Hz of it.
 """
 import argparse
 import os
-import re
 import sys
 import wave
 
 import numpy as np
 
-HEADER = re.compile(r"(\w+)=(-?\d+)")
 MIN_HZ = 50.0
+
+
+def _parse_header_kv(head: str) -> dict[str, int]:
+    """Parse `key=int` tokens from a sample header line in linear time."""
+    out: dict[str, int] = {}
+    for tok in head.split():
+        k, sep, v = tok.partition("=")
+        if not sep or not k:
+            continue
+        if all(ch.isalnum() or ch == "_" for ch in k):
+            try:
+                out[k] = int(v)
+            except ValueError:
+                pass
+    return out
 
 
 def parse(lines, key):
@@ -46,7 +59,7 @@ def parse(lines, key):
             continue
         if words[2] != "mic" or words[3] != "i16":
             sys.exit(f"{key}: not microphone PCM ({words[2]} {words[3]})")
-        h = {k: int(v) for k, v in HEADER.findall(head)}
+        h = _parse_header_kv(head)
         if h.get("ch") != 1:
             sys.exit(f"{key}: {h.get('ch')} channels, expected 1")
         if rate is None:

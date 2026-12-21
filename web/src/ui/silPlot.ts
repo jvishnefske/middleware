@@ -157,7 +157,13 @@ export function timeTicks(t0: number, t1: number, max: number): number[] {
   return ticks;
 }
 
-const trim = (text: string) => (text.includes(".") ? text.replace(/0+$/, "").replace(/\.$/, "") : text);
+const trim = (text: string) => {
+  if (!text.includes(".")) return text;
+  let end = text.length;
+  while (end > 0 && text[end - 1] === "0") end--;
+  if (end > 0 && text[end - 1] === ".") end--;
+  return text.slice(0, end);
+};
 
 /** A time for the axis and the readout: seconds when the axis spans at
  * least one, milliseconds below ("1.25 s", "250 ms"). */

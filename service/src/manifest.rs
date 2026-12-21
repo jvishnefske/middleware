@@ -148,6 +148,8 @@ pub const DEFAULT_OTLP_ENDPOINT: &str =
 /// The Zenoh router's Service name, in the rendering namespace, unless
 /// [`ManifestOptions::zenoh_router`] is set.
 pub const ZENOH_ROUTER_SERVICE: &str = "zenohd";
+/// The container's ephemeral-storage request.
+pub const EPHEMERAL_STORAGE_REQUEST: &str = "64Mi";
 /// The container's ephemeral-storage limit (its writable layer and its logs;
 /// the root filesystem is read-only, so in practice the logs).
 pub const EPHEMERAL_STORAGE_LIMIT: &str = "256Mi";
@@ -841,7 +843,7 @@ fn deployment(
                                 requests: Quantities {
                                     cpu: r.cpu_request.to_string(),
                                     memory: r.memory_request.to_string(),
-                                    ephemeral_storage: None,
+                                    ephemeral_storage: Some(EPHEMERAL_STORAGE_REQUEST.to_owned()),
                                 },
                                 limits: Quantities {
                                     cpu: r.cpu_limit.to_string(),

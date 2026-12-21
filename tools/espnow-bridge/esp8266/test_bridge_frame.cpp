@@ -8,6 +8,7 @@
 // (tools/espnow-bridge/check.sh does this).
 #include <cstdio>
 #include <cstring>
+#include <string_view>
 
 #include "bridge_frame.h"
 
@@ -24,23 +25,23 @@ static const uint8_t kBridge[6] = {0x5c, 0xcf, 0x7f, 0x72, 0xf6, 0x54};
 static const uint8_t kDev[6] = {0xe4, 0xb0, 0x63, 0x81, 0xd3, 0x24};
 
 // Parses a hex string into out; returns its byte length.
-static size_t unhex(const char* hex, uint8_t* out, size_t cap) {
-  const size_t len = std::strlen(hex) / 2;
+static size_t unhex(std::string_view hex, uint8_t* out, size_t cap) {
+  const size_t len = hex.size() / 2;
   for (size_t i = 0; i < len && i < cap; ++i) {
     unsigned v = 0;
-    std::sscanf(hex + 2 * i, "%2x", &v);
+    std::sscanf(hex.data() + 2 * i, "%2x", &v);
     out[i] = static_cast<uint8_t>(v);
   }
   return len;
 }
 
-static bool wire_is(const uint8_t* got, int n, const char* hex) {
+static bool wire_is(const uint8_t* got, int n, std::string_view hex) {
   uint8_t want[bf::kMaxWire];
   const size_t len = unhex(hex, want, sizeof want);
   if (n != static_cast<int>(len) || std::memcmp(got, want, len) != 0) {
     std::printf("  got  ");
     for (int i = 0; i < n; ++i) std::printf("%02x", got[i]);
-    std::printf("\n  want %s\n", hex);
+    std::printf("\n  want %.*s\n", static_cast<int>(hex.size()), hex.data());
     return false;
   }
   return true;
