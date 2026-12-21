@@ -20,3 +20,11 @@ Note: `time-driver-pit`'s `embassy-time?/tick-hz-*` only takes effect when embas
 own optional embassy-time dependency is enabled; imxrt-base selects
 `embassy-time/tick-hz-24_000_000` itself (without it, embassy-time assumed 1 MHz and time
 ran 24 times fast).
+
+4. SonarCloud findings fixed in code (2026-12-21), so the vendored copy is analysed like the
+   rest of the repository: `build.rs` reads only the four chip feature variables instead of
+   iterating the whole environment; the PIT TFLG read-back has a named binding; the lpc55
+   DMA, SPI and USART drivers import PAC items by name instead of `pac::*`; `Usart::new_inner`
+   takes its pins and DMA channels as pairs (6 parameters); the unused `T` of
+   `Usart::pin_config` and lifetime of `adc::calibrate` are gone; an orphan doc comment in the
+   lpc55 SPI driver is removed. Behaviour is unchanged.

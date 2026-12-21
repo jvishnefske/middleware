@@ -9,7 +9,7 @@ use crate::gpio::{AnyPin, SealedPin};
 use crate::pac::flexcomm::Flexcomm as FlexcommReg;
 use crate::pac::iocon::vals::PioFunc;
 use crate::pac::spi::Spi as SpiReg;
-use crate::pac::*;
+use crate::pac::{SYSCON, flexcomm, iocon, spi, syscon};
 use crate::{Blocking, Mode};
 
 /// SPI errors.
@@ -250,11 +250,6 @@ impl<'d, M: Mode> Spi<'d, M> {
             w.set_emptyrx(true);
         });
     }
-
-    /// Private function to apply SPI configuration (phase, polarity, frequency) settings.
-    ///
-    /// Driver should be disabled before making changes and re-enabled after the modifications
-    /// are applied.
 
     /// Write data to SPI blocking execution until done.
     pub fn blocking_write(&mut self, data: &[u8]) -> Result<(), Error> {

@@ -20,9 +20,11 @@ fn main() {
     let mut cfgs = common::CfgSet::new();
     common::set_target_cfgs(&mut cfgs);
 
-    let chip_name = match env::vars()
-        .map(|(a, _)| a)
-        .filter(|x| x.starts_with("CARGO_FEATURE_MIMXRT") || x.starts_with("CARGO_FEATURE_LPC"))
+    // Only the chip feature variables are read, never the whole environment.
+    let chip_name = match CHIP_FEATURE_VARS
+        .iter()
+        .filter(|var| env::var_os(var).is_some())
+        .map(|var| String::from(*var))
         .get_one()
     {
         Ok(x) => x,
@@ -556,6 +558,14 @@ fn rustfmt(path: impl AsRef<Path>) {
         }
     }
 }
+
+/// The Cargo feature variable of every chip this crate supports (see `[features]`).
+const CHIP_FEATURE_VARS: [&str; 4] = [
+    "CARGO_FEATURE_MIMXRT1011",
+    "CARGO_FEATURE_MIMXRT1062",
+    "CARGO_FEATURE_LPC55S16",
+    "CARGO_FEATURE_LPC55_CORE0",
+];
 
 enum GetOneError {
     None,

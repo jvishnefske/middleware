@@ -19,7 +19,7 @@ use crate::interrupt::typelevel::Binding;
 use crate::pac::flexcomm::Flexcomm as FlexcommReg;
 use crate::pac::iocon::vals::PioFunc;
 use crate::pac::usart::Usart as UsartReg;
-use crate::pac::*;
+use crate::pac::{SYSCON, flexcomm, iocon, syscon, usart};
 use crate::{Async, Blocking, Mode};
 
 /// Serial error
@@ -423,7 +423,14 @@ impl<'d> Usart<'d, Blocking> {
         let tx_func = tx.pin_func();
         let rx_func = rx.pin_func();
 
-        Self::new_inner(usart, tx.into(), tx_func, rx.into(), rx_func, false, None, None, config)
+        Self::new_inner(
+            usart,
+            (tx.into(), tx_func),
+            (rx.into(), rx_func),
+            false,
+            (None, None),
+            config,
+        )
     }
 }
 
@@ -442,28 +449,23 @@ impl<'d> Usart<'d, Async> {
 
         Self::new_inner(
             uart,
-            tx.into(),
-            tx_func,
-            rx.into(),
-            rx_func,
+            (tx.into(), tx_func),
+            (rx.into(), rx_func),
             true,
-            Some(tx_dma.into()),
-            Some(rx_dma.into()),
+            (Some(tx_dma.into()), Some(rx_dma.into())),
             config,
         )
     }
 }
 
 impl<'d, M: Mode> Usart<'d, M> {
+    /// `tx` and `rx` are each a pin with its IOCON function; `dma` is the (TX, RX) channel pair.
     fn new_inner<T: Instance>(
         _usart: Peri<'d, T>,
-        mut tx: Peri<'d, AnyPin>,
-        tx_func: PioFunc,
-        mut rx: Peri<'d, AnyPin>,
-        rx_func: PioFunc,
+        (mut tx, tx_func): (Peri<'d, AnyPin>, PioFunc),
+        (mut rx, rx_func): (Peri<'d, AnyPin>, PioFunc),
         has_irq: bool,
-        tx_dma: Option<Peri<'d, AnyChannel>>,
-        rx_dma: Option<Peri<'d, AnyChannel>>,
+        (tx_dma, rx_dma): (Option<Peri<'d, AnyChannel>>, Option<Peri<'d, AnyChannel>>),
         config: Config,
     ) -> Self {
         Self::init::<T>(Some((tx.reborrow(), tx_func)), Some((rx.reborrow(), rx_func)), config);
@@ -480,7 +482,7 @@ impl<'d, M: Mode> Usart<'d, M> {
     ) {
         Self::configure_flexcomm(T::info().fc_reg, T::instance_number());
         Self::configure_clock::<T>(&config);
-        Self::pin_config::<T>(tx, rx);
+        Self::pin_config(tx, rx);
         Self::configure_usart(T::info(), &config);
     }
 
@@ -582,7 +584,7 @@ impl<'d, M: Mode> Usart<'d, M> {
             .modify(|w| w.set_brgval((brg_value - 1) as u16));
     }
 
-    fn pin_config<T: Instance>(tx: Option<(Peri<'_, AnyPin>, PioFunc)>, rx: Option<(Peri<'_, AnyPin>, PioFunc)>) {
+    fn pin_config(tx: Option<(Peri<'_, AnyPin>, PioFunc)>, rx: Option<(Peri<'_, AnyPin>, PioFunc)>) {
         if let Some((tx_pin, func)) = tx {
             tx_pin.pio().modify(|w| {
                 w.set_func(func);

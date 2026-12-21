@@ -221,7 +221,7 @@ impl<'d, M: Mode> Adc<'d, M> {
 
     /// Helper function for calibrating
     /// Reference: https://github.com/lpc55/lpc55-hal/blob/main/examples/adc.rs#L14
-    fn calibrate<'a>(adc: &Adc0) {
+    fn calibrate(adc: &Adc0) {
         // Offset trimming
         adc.ctrl().modify(|w| w.set_calofs(vals::Calofs::Calofs1));
         while adc.stat().read().cal_rdy().to_bits() == 0 {}
@@ -280,12 +280,10 @@ impl<'d> Adc<'d, Blocking> {
         let result_reg = adc.resfifo(0).read();
         let data_raw = result_reg.d();
 
-        let data = match self.config.resolution {
+        match self.config.resolution {
             Resolution::Bits16 => data_raw,
             Resolution::Bits12 => data_raw >> 3,
-        };
-
-        data
+        }
     }
 }
 

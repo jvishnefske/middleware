@@ -157,7 +157,7 @@ impl Driver {
             // PIT before the handler returns, and the alarm is always re-evaluated
             // (harmless when the interrupt was spurious).
             timer.tflg().write(|r| r.set_tif(true));
-            let _ = timer.tflg().read();
+            let _tflg_readback = timer.tflg().read();
             let interrupted = true;
 
             if interrupted {
