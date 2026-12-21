@@ -13,7 +13,7 @@ const open: { client: DeviceClient; device: FakeDevice }[] = [];
 function rig(manifest?: Uint8Array) {
   const { host, device: devSide } = serialPair();
   const client = new DeviceClient(host, proto, {});
-  const device = new FakeDevice(proto, devSide, manifest ? { manifest } : {});
+  const device = FakeDevice.start(proto, devSide, manifest ? { manifest } : {});
   client.start();
   open.push({ client, device });
   return client;

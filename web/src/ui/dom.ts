@@ -36,7 +36,7 @@ export function formatBytes(b: Uint8Array): string {
 export function parseHex(s: string): Uint8Array {
   const clean = s.replace(/[\s,]|0x/gi, "");
   if (clean.length % 2 !== 0 || /[^0-9a-f]/i.test(clean)) throw new Error("invalid hex");
-  return Uint8Array.from(clean.match(/../g) ?? [], (x) => parseInt(x, 16));
+  return Uint8Array.from(clean.match(/../g) ?? [], (x) => Number.parseInt(x, 16));
 }
 
 export function progressBar(): { el: HTMLProgressElement; set(done: number, total: number): void } {

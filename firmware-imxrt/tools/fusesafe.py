@@ -46,7 +46,17 @@ def _int(s: str) -> int:
 # JLinkExe commands that write target memory, and how wide each is.
 _JLINK_WRITE = {"w1": 1, "w2": 2, "w4": 4, "write1": 1, "write2": 2, "write4": 4}
 # Commands that program fuses or OTP outright, on any device J-Link knows.
-_JLINK_FORBIDDEN = re.compile(r"^(exec\s+.*(otp|fuse|efuse)|.*\botp\b|.*efuse)", re.I)
+_JLINK_FORBIDDEN_TOKEN = re.compile(r"\botp\b|efuse", re.I)
+_JLINK_EXEC_PREFIX = re.compile(r"^exec\s+", re.I)
+
+
+def _is_forbidden_jlink(cmd: str) -> bool:
+    if _JLINK_FORBIDDEN_TOKEN.search(cmd):
+        return True
+    if not _JLINK_EXEC_PREFIX.match(cmd):
+        return False
+    low = cmd.lower()
+    return "otp" in low or "fuse" in low
 
 
 def check_jlink(cmds) -> None:
@@ -55,7 +65,7 @@ def check_jlink(cmds) -> None:
         c = line.strip()
         if not c:
             continue
-        if _JLINK_FORBIDDEN.match(c):
+        if _is_forbidden_jlink(c):
             raise FuseWriteRefused(f"refused J-Link command (fuse/OTP): {c}")
         parts = c.split()
         op = parts[0].lower()

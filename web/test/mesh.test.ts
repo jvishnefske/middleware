@@ -344,7 +344,7 @@ describe("browser mesh: the gate (BM3, BM4, BM6)", () => {
     const BOARD = node(0xb0);
     let requester: SerialRequester | null = null;
     const client = new DeviceClient(host, proto, { onPublish: (key, payload) => requester?.publication(key, payload) });
-    const device = new FakeDevice(proto, devSide, {});
+    const device = FakeDevice.start(proto, devSide, {});
     client.start();
     open.push(async () => {
       await client.close();

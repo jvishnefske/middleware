@@ -311,7 +311,7 @@ afterEach(async () => {
 /** A `FakeDevice` wired to the far end of the gateway's socket. */
 function withDevice(trust?: FakeTrust): { host: ByteStreams; device: FakeDevice } {
   const { host, device: devSide } = serialPair();
-  const device = new FakeDevice(proto, devSide, trust ? { trust } : {});
+  const device = FakeDevice.start(proto, devSide, trust ? { trust } : {});
   devices.push(device);
   return { host, device };
 }

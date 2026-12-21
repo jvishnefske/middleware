@@ -26,7 +26,7 @@ function rig(script: FakeDeviceScript = {}): Rig {
     onText: (t) => texts.push(t),
     onPublish: (key, payload) => pubs.push({ key, payload }),
   });
-  const device = new FakeDevice(proto, devSide, script);
+  const device = FakeDevice.start(proto, devSide, script);
   client.start();
   const r = { client, device, texts, pubs };
   rigs.push(r);
@@ -117,7 +117,7 @@ describe("device client", () => {
 
   it("releases both stream locks on close", async () => {
     const { host, device: devSide } = serialPair();
-    const device = new FakeDevice(proto, devSide);
+    const device = FakeDevice.start(proto, devSide);
     const client = new DeviceClient(host, proto);
     client.start();
     await client.info();

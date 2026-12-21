@@ -42,7 +42,7 @@ const bound = bindNode(EXAMPLE_PLANT, "pico-led", LED_NODE);
  * reach `req` once it exists. */
 function board(script: FakeDeviceScript) {
   const { host, device } = serialPair();
-  const fake = new FakeDevice(proto, device, script);
+  const fake = FakeDevice.start(proto, device, script);
   const hooks: { req: SerialRequester | null } = { req: null };
   const client = new DeviceClient(host, proto, {
     onPublish: (k, d) => hooks.req?.publication(k, d),

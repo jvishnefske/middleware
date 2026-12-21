@@ -333,7 +333,7 @@ export function variableIdent(name: string): string {
  * workspace (U+2028 / U+2029 end a line in AssemblyScript) can never close
  * the comment and inject source. */
 export function commentText(text: string): string {
-  return JSON.stringify(text).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  return JSON.stringify(text).replace(/[^\x20-\x7e]/g, (c) => `\\u${(c.codePointAt(0) ?? 0).toString(16).padStart(4, "0")}`);
 }
 
 /** Checks a key the way the host would before the payload runs. */
@@ -965,7 +965,7 @@ class Gen {
       case "badge_pet_mode": {
         const mode = this.intField(b, "MODE", 0, 5, "pet mode");
         const k = this.publishConst(BADGE_PET, b);
-        const m = this.str(String.fromCharCode(mode));
+        const m = this.str(String.fromCodePoint(mode));
         out.push(line(`mw_publish(${k}, ${k}_LEN, ${m}, 1);`));
         return;
       }

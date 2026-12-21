@@ -81,7 +81,7 @@ export function signedMessage(imageLen: number, version: number, sha256: Uint8Ar
   checkLen("sha256", sha256, SHA256_LEN);
   const m = new Uint8Array(MESSAGE_LEN);
   const tag = MESSAGE_TAG.length;
-  for (let i = 0; i < tag; i++) m[i] = MESSAGE_TAG.charCodeAt(i);
+  for (let i = 0; i < tag; i++) m[i] = MESSAGE_TAG.codePointAt(i) ?? 0;
   const dv = new DataView(m.buffer);
   dv.setUint32(tag, imageLen, true);
   dv.setUint32(tag + 4, version, true);
@@ -211,5 +211,5 @@ export function toHex(b: Uint8Array): string {
 
 export function fromHex(s: string): Uint8Array {
   if (s.length % 2 !== 0 || /[^0-9a-f]/i.test(s)) throw new TrustFormatError("invalid hex");
-  return Uint8Array.from(s.match(/../g) ?? [], (x) => parseInt(x, 16));
+  return Uint8Array.from(s.match(/../g) ?? [], (x) => Number.parseInt(x, 16));
 }

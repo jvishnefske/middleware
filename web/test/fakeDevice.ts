@@ -185,7 +185,7 @@ export class FakeDevice {
   boundRecord: Uint8Array | null = null;
   private readonly loader;
   private readonly writer: WritableStreamDefaultWriter<Uint8Array>;
-  private readonly done: Promise<void>;
+  private done: Promise<void> = Promise.resolve();
   private readonly reader: ReadableStreamDefaultReader<Uint8Array>;
   private index = 0;
   /** The running payload (with `runs`). */
@@ -200,15 +200,27 @@ export class FakeDevice {
   private held: Uint8Array[] = [];
   private closed = false;
 
-  constructor(
+  private constructor(
     private readonly proto: Protocol,
     streams: ByteStreams,
     private readonly script: FakeDeviceScript = {},
   ) {
     this.loader = proto.newDeviceLoader(script.capacity ?? 65536);
     this.writer = streams.writable.getWriter();
-    if (script.banner) void this.writer.write(new TextEncoder().encode(script.banner));
     this.reader = streams.readable.getReader();
+  }
+
+  /** Creates a fake device and starts its banner write and read loop. */
+  static start(proto: Protocol, streams: ByteStreams, script: FakeDeviceScript = {}): FakeDevice {
+    const dev = new FakeDevice(proto, streams, script);
+    dev.begin();
+    return dev;
+  }
+
+  private begin(): void {
+    if (this.script.banner) {
+      this.writer.write(new TextEncoder().encode(this.script.banner)).catch(() => {});
+    }
     this.done = this.run(this.reader);
   }
 
@@ -336,7 +348,7 @@ export class FakeDevice {
         const ids = this.script.peers.map((p) => p.node);
         const body = new Uint8Array(1 + 8 * ids.length);
         body[0] = ids.length;
-        ids.forEach((id, i) => body.set(id.match(/../g)!.map((b) => parseInt(b, 16)), 1 + 8 * i));
+        ids.forEach((id, i) => body.set(id.match(/../g)!.map((b) => Number.parseInt(b, 16)), 1 + 8 * i));
         return silent ? undefined : this.send(this.proto.encodeResponse(req.id, 0, body));
       }
       const peer = this.script.peers.find((p) => req.key === this.proto.peerKey(p.node, "manifest"));

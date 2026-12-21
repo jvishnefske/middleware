@@ -186,7 +186,17 @@ fn deployment(options: &RouterOptions, config_json5: &str) -> Value {
         (
             "resources",
             map([
-                ("requests", map([("cpu", s("50m")), ("memory", s("64Mi"))])),
+                (
+                    "requests",
+                    map([
+                        ("cpu", s("50m")),
+                        ("memory", s("64Mi")),
+                        (
+                            "ephemeral-storage",
+                            s(crate::manifest::EPHEMERAL_STORAGE_REQUEST),
+                        ),
+                    ]),
+                ),
                 (
                     "limits",
                     map([

@@ -52,7 +52,7 @@ function reason(e: unknown): string {
 function req<T>(r: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     r.onsuccess = () => resolve(r.result);
-    r.onerror = () => reject(r.error);
+    r.onerror = () => reject(r.error ?? new Error("IndexedDB request failed"));
   });
 }
 
@@ -68,7 +68,7 @@ export function indexedDbStorage(factory: IDBFactory | null | undefined = global
       };
       return await new Promise<IDBDatabase>((resolve, reject) => {
         r.onsuccess = () => resolve(r.result);
-        r.onerror = () => reject(r.error);
+        r.onerror = () => reject(r.error ?? new Error("IndexedDB request failed"));
         r.onblocked = () => reject(new Error("database upgrade blocked by another tab"));
       });
     } catch (e) {
@@ -82,7 +82,7 @@ export function indexedDbStorage(factory: IDBFactory | null | undefined = global
       const tx = db.transaction(STORE, mode);
       const done = new Promise<void>((resolve, reject) => {
         tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
+        tx.onerror = () => reject(tx.error ?? new Error("IndexedDB transaction failed"));
         tx.onabort = () => reject(tx.error ?? new Error("transaction aborted"));
       });
       const result = await req(f(tx.objectStore(STORE)));

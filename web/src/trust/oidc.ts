@@ -440,16 +440,18 @@ export class OidcSession {
    * expire mid-request: there is no refresh token to renew it with, so the
    * honest answer is that the operator must sign in again.
    */
-  async token(): Promise<string> {
+  token(): Promise<string> {
     if (this.access === null) {
-      throw new OidcError(`not signed in to ${this.cfg.issuer}: sign in first`);
+      return Promise.reject(new OidcError(`not signed in to ${this.cfg.issuer}: sign in first`));
     }
     if (!this.signedIn) {
-      throw new OidcError(
-        `the sign-in to ${this.cfg.issuer} has expired: sign in again (this page keeps no refresh token)`,
+      return Promise.reject(
+        new OidcError(
+          `the sign-in to ${this.cfg.issuer} has expired: sign in again (this page keeps no refresh token)`,
+        ),
       );
     }
-    return this.access;
+    return Promise.resolve(this.access);
   }
 
   /** Forgets the token. The provider's session is not revoked: revoking it

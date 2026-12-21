@@ -80,7 +80,7 @@ export function waveAt(wave: Wave, tMs: number): number {
       const n = Math.floor(tMs / hold);
       // The sample index is mixed into the seed, then two LCG steps: a
       // pure function of time, so any step size sees the same sequence.
-      const x = lcg(lcg(((wave.seed | 0) ^ Math.imul(n, 0x9e3779b1)) >>> 0) ^ (n >>> 16));
+      const x = lcg(lcg((Math.trunc(wave.seed) ^ Math.imul(n, 0x9e3779b1)) >>> 0) ^ (n >>> 16));
       return wave.min + (wave.max - wave.min) * (x / 0x1_0000_0000);
     }
   }
