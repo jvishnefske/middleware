@@ -236,10 +236,10 @@ jobs:
         with:
           tool: espup@0.19.0
       - name: Install the toolchain (espup, lx106 gcc, esptool)
-        # Pinned to 1.97.0.0 alongside the esp32 job; 1.100.0.0 removed the
+        # Own toolchain `esp-8266`, pinned to 1.97.0.0 independently of the esp32 job: 1.100.0.0 removed the
         # built-in `xtensa-esp8266-none-elf` target spec.
         run: |
-          espup install --name esp-new --targets esp32 --toolchain-version 1.97.0.0 --export-file "$HOME/export-esp.sh"
+          espup install --name esp-8266 --targets esp32 --toolchain-version 1.97.0.0 --export-file "$HOME/export-esp.sh"
           mkdir -p "$HOME/.local/bin"
           # arduino-cli, pinned and checked against its release checksum.
           ac=arduino-cli_1.6.0_Linux_64bit.tar.gz
