@@ -557,10 +557,17 @@ mod tests {
         assert_eq!(count.value(), 42);
     }
 
+    /// Calls `Clone::clone` through a generic bound, so the test exercises the
+    /// `Clone` impl itself rather than a copy (`clippy::clone_on_copy` flags a
+    /// direct `.clone()` on a `Copy` type).
+    fn clone_through_trait<T: Clone>(value: &T) -> T {
+        value.clone()
+    }
+
     #[test]
     fn test_quantity_clone() {
         let t1 = F32::<Seconds>::new(1.5);
-        let t2 = Clone::clone(&t1);
+        let t2 = clone_through_trait(&t1);
         assert_eq!(t1, t2);
     }
 

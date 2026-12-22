@@ -42,10 +42,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
-      # Library and binary targets only: `--all-targets` currently reports
-      # three clone_on_copy errors in middleware's unit tests, to be fixed
-      # separately and then widened to --all-targets.
-      - run: cargo clippy --workspace -- -D warnings
+      - run: cargo clippy --workspace --all-targets -- -D warnings
 
   test:
     name: Tests
@@ -57,4 +54,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
+          # checks/nostd-gen's platform test builds the generated crate for
+          # the no_std reference target (RP2040, Cortex-M0+).
+          targets: thumbv6m-none-eabi
       - run: cargo test --workspace

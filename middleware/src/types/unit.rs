@@ -234,10 +234,17 @@ mod tests {
         assert_eq!(default_unit::<Dimensionless>(), Dimensionless);
     }
 
+    /// Calls `Clone::clone` through a generic bound, so the test exercises the
+    /// `Clone` impl itself rather than a copy (`clippy::clone_on_copy` flags a
+    /// direct `.clone()` on a `Copy` type).
+    fn clone_through_trait<T: Clone>(value: &T) -> T {
+        value.clone()
+    }
+
     #[test]
     fn test_unit_clone() {
         let s1 = Seconds;
-        let s2 = Clone::clone(&s1);
+        let s2 = clone_through_trait(&s1);
         assert_eq!(s1, s2);
     }
 

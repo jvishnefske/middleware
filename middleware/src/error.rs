@@ -301,10 +301,17 @@ mod tests {
         assert_eq!(fw_err, FrameworkError::Init(InitError::InvalidConfig));
     }
 
+    /// Calls `Clone::clone` through a generic bound, so the test exercises the
+    /// `Clone` impl itself rather than a copy (`clippy::clone_on_copy` flags a
+    /// direct `.clone()` on a `Copy` type).
+    fn clone_through_trait<T: Clone>(value: &T) -> T {
+        value.clone()
+    }
+
     #[test]
     fn test_error_clone() {
         let err = PortError::Timeout;
-        let cloned = Clone::clone(&err);
+        let cloned = clone_through_trait(&err);
         assert_eq!(err, cloned);
     }
 
