@@ -58,6 +58,11 @@ pub const ENV_STORE: &str = "MW_AUTH_STORE";
 /// provider whose CA is not a public one, such as the demo's
 /// (`scripts/demo/demo.sh`). The same variable `mw-wsgw` reads.
 pub const ENV_CA: &str = "MW_AUTH_CA";
+/// Optional: an audience the access token must carry, asked for as the scope
+/// `audience:server:client_id:<id>` (Dex's way to add a trusted peer's client
+/// id to `aud`, so a service that checks for its own audience accepts the
+/// token). Unset, no audience scope is asked for.
+pub const ENV_AUDIENCE: &str = "MW_AUTH_AUDIENCE";
 /// The client when [`ENV_CLIENT_ID`] is unset.
 pub const DEFAULT_CLIENT_ID: &str = "mwctl";
 /// The scopes asked for: the services check the email.
@@ -93,6 +98,8 @@ pub struct Config {
     pub client_id: String,
     /// The token store file.
     pub store: PathBuf,
+    /// An extra audience to request (see [`ENV_AUDIENCE`]).
+    pub audience: Option<String>,
 }
 
 impl Config {
@@ -123,10 +130,19 @@ impl Config {
                 base.join("mwctl").join("auth.json")
             }
         };
+        let audience = var(ENV_AUDIENCE).filter(|s| !s.is_empty());
+        if let Some(a) = &audience
+            && a.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(format!(
+                "{ENV_AUDIENCE} must be one client id, without spaces"
+            ));
+        }
         Ok(Config {
             issuer,
             client_id,
             store,
+            audience,
         })
     }
 
@@ -698,6 +714,21 @@ pub fn discover(c: &reqwest::blocking::Client, cfg: &Config) -> Result<Endpoints
     endpoints(&doc, &cfg.issuer)
 }
 
+/// The scope string of a device login: [`SCOPE`], then [`OFFLINE_SCOPE`] when
+/// `offline`, then `audience:server:client_id:<audience>` when one is set.
+pub fn scope(offline: bool, audience: Option<&str>) -> String {
+    let mut s = SCOPE.to_owned();
+    if offline {
+        s.push(' ');
+        s.push_str(OFFLINE_SCOPE);
+    }
+    if let Some(a) = audience {
+        s.push_str(" audience:server:client_id:");
+        s.push_str(a);
+    }
+    s
+}
+
 /// The device login: `show` is given the line telling the operator where to
 /// approve. With `offline` -- what `mwctl auth login` passes unless
 /// `--short` -- asks for [`OFFLINE_SCOPE`] as well, so the refresh token
@@ -709,11 +740,7 @@ pub fn login(cfg: &Config, offline: bool, show: &mut dyn FnMut(&str)) -> Result<
     // offline scope to this client refuses the whole request with
     // invalid_scope, which is the right answer and not a quiet downgrade to a
     // short session the operator did not ask for.
-    let scope = if offline {
-        format!("{SCOPE} {OFFLINE_SCOPE}")
-    } else {
-        SCOPE.to_owned()
-    };
+    let scope = scope(offline, cfg.audience.as_deref());
     let (status, d) = post(
         &c,
         &ep.device,
@@ -956,6 +983,37 @@ mod tests {
     }
 
     #[test]
+    fn the_scope_adds_the_audience_only_when_one_is_configured() {
+        assert_eq!(scope(false, None), "openid email");
+        assert_eq!(scope(true, None), "openid email offline_access");
+        assert_eq!(
+            scope(false, Some("svc")),
+            "openid email audience:server:client_id:svc"
+        );
+        assert_eq!(
+            scope(true, Some("svc")),
+            "openid email offline_access audience:server:client_id:svc"
+        );
+        let base = [(ENV_ISSUER, "https://a.example"), ("HOME", "/h")];
+        let c = Config::from_env(env(&base)).unwrap();
+        assert_eq!(c.audience, None);
+        let mut with = base.to_vec();
+        with.push((ENV_AUDIENCE, "svc"));
+        assert_eq!(
+            Config::from_env(env(&with)).unwrap().audience.as_deref(),
+            Some("svc")
+        );
+        with[2] = (ENV_AUDIENCE, "a b");
+        assert!(
+            Config::from_env(env(&with))
+                .unwrap_err()
+                .contains(ENV_AUDIENCE)
+        );
+        with[2] = (ENV_AUDIENCE, "");
+        assert_eq!(Config::from_env(env(&with)).unwrap().audience, None);
+    }
+
+    #[test]
     fn the_issuer_comes_only_from_the_environment() {
         let e = Config::from_env(env(&[("HOME", "/h")])).unwrap_err();
         assert!(e.contains(ENV_ISSUER), "{e}");
@@ -1106,6 +1164,7 @@ mod tests {
             issuer: "https://a".into(),
             client_id: "mwctl".into(),
             store: path.clone(),
+            audience: None,
         };
         let b = Config {
             issuer: "https://b".into(),
@@ -1280,6 +1339,7 @@ mod tests {
                 issuer: self.issuer.clone(),
                 client_id: "mwctl".into(),
                 store: dir.join("auth.json"),
+                audience: None,
             }
         }
     }
@@ -1563,6 +1623,7 @@ mod tests {
             issuer: "https://a".into(),
             client_id: "mwctl".into(),
             store: dir.join("auth.json"),
+            audience: None,
         }
     }
 

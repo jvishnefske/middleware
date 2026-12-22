@@ -1272,6 +1272,8 @@ variable that is set in neither place fails with an error that names the
 variable and `just remote`, for example
 `MW_ZENOH_ROUTER is not set: export it, or store it with: just remote router <tls/host:port>`.
 
+`MW_AUTH_AUDIENCE`, when set, is a client id that `mwctl auth login` asks the provider to add to the access token's audience (the scope `audience:server:client_id:<id>`; Dex needs the target client to list mwctl under `trustedPeers`).
+
 `MW_AUTH_CA`, when set in the environment, is a PEM file of the only CA
 certificates `mwctl auth` and `just provision` trust for the issuer and the
 enrolment server (a private CA, like the demo's); unset, the platform's roots
