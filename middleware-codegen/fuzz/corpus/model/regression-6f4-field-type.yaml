@@ -1,0 +1,39 @@
+# trybuild compile-fail fixture: see tests/ui/port_message_too_large.rs
+version: "1.0"
+namespace: "t"
+messages:
+  - name: Big
+    fields:
+      - name: f0
+        type: f64
+      - name: f1
+        type: 6f4
+      - name: f2
+
+        type: f64
+      - name: f22
+        type: f64
+      - name: f23
+        type: f64
+      - name: f24
+        type: f64
+      - name: f25
+        type: f64
+      - name: f26
+        type: f64
+      - name: f27
+        type: f64
+      - name: f28
+        type: f64
+      - name: f29
+        type: f64
+      - name: f30
+        type: f64
+      - name: f31
+        type: f64
+      - name: f32
+        type: f64
+ports:
+  - name: inp
+    direction: input
+    message_type: Big

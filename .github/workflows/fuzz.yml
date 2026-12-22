@@ -1,0 +1,74 @@
+# Fuzzes middleware-codegen's model pipeline (middleware-codegen/fuzz/README.md):
+# 60 s per target on pull requests and pushes, 600 s on the daily schedule, any
+# length on demand. Each target's grown corpus is kept in the Actions cache.
+name: Fuzz
+
+on:
+  pull_request:
+  push:
+    branches: ["iso26262-asil-b"]
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds to fuzz each target
+        required: false
+        default: "600"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  fuzz:
+    name: fuzz (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [model]
+    defaults:
+      run:
+        working-directory: middleware-codegen/fuzz
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install nightly and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo install cargo-fuzz --locked
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: middleware-codegen/fuzz/work/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Fuzz
+        env:
+          TARGET: ${{ matrix.target }}
+          EVENT: ${{ github.event_name }}
+          INPUT_SECONDS: ${{ inputs.seconds }}
+        run: |
+          case "$EVENT" in
+            schedule) secs=600 ;;
+            workflow_dispatch) secs="${INPUT_SECONDS:-600}" ;;
+            *) secs=60 ;;
+          esac
+          case "$secs" in
+            '' | *[!0-9]*) echo "::error::seconds must be a whole number"; exit 1 ;;
+          esac
+          mkdir -p "work/$TARGET"
+          cargo +nightly fuzz run "$TARGET" "work/$TARGET" "corpus/$TARGET" -- \
+            -max_total_time="$secs" -timeout=10 -rss_limit_mb=2048
+      - name: Upload crashing inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: middleware-codegen/fuzz/artifacts/
+          if-no-files-found: ignore

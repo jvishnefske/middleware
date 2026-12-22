@@ -129,6 +129,8 @@ pub fn validate_model(model: &Model) -> Result<(), String> {
         }
     }
 
+    check_identifiers(model)?;
+
     // Validate requirement ID format
     for req in &model.requirements {
         if !req.id.starts_with("REQ-") {
@@ -142,6 +144,68 @@ pub fn validate_model(model: &Model) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks that every model name the generator spells as a Rust identifier is
+/// one: a valid identifier that is not a keyword. Without this a name such as
+/// `6f4` or `fn` passes the schema and then makes the macro panic or emit
+/// code that does not compile, instead of reporting a model error.
+///
+/// # Traceability
+/// - REQ-GEN-012: Validates YAML structure
+fn check_identifiers(model: &Model) -> Result<(), String> {
+    let mut names: Vec<(&str, &str)> = vec![("namespace", model.namespace.as_str())];
+    for e in &model.types.enums {
+        names.push(("enum", &e.name));
+        names.push(("enum repr", &e.repr));
+        names.extend(e.variants.iter().map(|v| ("enum variant", v.as_str())));
+    }
+    for st in &model.types.structs {
+        names.push(("struct", &st.name));
+        push_fields(&mut names, &st.fields);
+    }
+    for m in &model.messages {
+        names.push(("message", &m.name));
+        push_fields(&mut names, &m.fields);
+    }
+    for p in &model.ports {
+        names.push(("port message type", &p.message_type));
+    }
+    for c in &model.components {
+        names.push(("component", &c.name));
+    }
+    for fsm in &model.state_machines {
+        names.push(("state machine", &fsm.name));
+        names.push(("state type", &fsm.state_type));
+        names.push(("event type", &fsm.events));
+        names.extend(fsm.states.iter().map(|st| ("state", st.name.as_str())));
+    }
+    for (kind, name) in names {
+        if syn::parse_str::<syn::Ident>(name).is_err() {
+            return Err(format!(
+                "{kind} '{name}' is not a Rust identifier (or is a keyword)"
+            ));
+        }
+    }
+    for b in &model.math_blocks {
+        // The generator names a math block's constant after its upper-cased name.
+        let constant = b.name.to_uppercase();
+        if syn::parse_str::<syn::Ident>(&constant).is_err() {
+            return Err(format!(
+                "math block '{}' does not give a Rust identifier when upper-cased",
+                b.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Adds the names and types of `fields` to `names`.
+fn push_fields<'m>(names: &mut Vec<(&'static str, &'m str)>, fields: &'m [crate::model::Field]) {
+    for f in fields {
+        names.push(("field", &f.name));
+        names.push(("field type", &f.field_type));
+    }
+}
+
 /// Returns `true` if `name` is non-empty and its first character satisfies
 /// `pred`. An empty name never satisfies a naming rule.
 fn first_char_is(name: &str, pred: impl Fn(char) -> bool) -> bool {
@@ -152,6 +216,24 @@ fn first_char_is(name: &str, pred: impl Fn(char) -> bool) -> bool {
 // test code: a panic is a test failure, the intended reporting mechanism
 #[cfg_attr(test, allow(clippy::unwrap_used, clippy::indexing_slicing))]
 mod tests {
+    #[test]
+    fn rejects_a_field_type_that_is_not_an_identifier() {
+        // Found by fuzz/fuzz_targets/model.rs: the generator panicked in
+        // format_ident! on this type instead of reporting a model error.
+        let yaml = "version: \"1.0\"\nnamespace: \"t\"\nmessages:\n  - name: Big\n    fields:\n      - name: f1\n        type: 6f4\n";
+        let model = super::parse_model(yaml).unwrap();
+        let err = super::validate_model(&model).unwrap_err();
+        assert!(err.contains("field type '6f4'"), "{err}");
+    }
+
+    #[test]
+    fn rejects_a_keyword_as_a_field_name() {
+        let yaml = "version: \"1.0\"\nnamespace: \"t\"\nmessages:\n  - name: Big\n    fields:\n      - name: fn\n        type: f64\n";
+        let model = super::parse_model(yaml).unwrap();
+        let err = super::validate_model(&model).unwrap_err();
+        assert!(err.contains("field 'fn'"), "{err}");
+    }
+
     use super::*;
 
     #[test]
