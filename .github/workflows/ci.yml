@@ -50,6 +50,8 @@ jobs:
             aluda/Cargo.toml \
             aluda/crates/aluda-pil/Cargo.toml \
             aluda/fuzz/Cargo.toml \
+            aluda/design/Cargo.toml \
+            aluda/design/codegen/fuzz/Cargo.toml \
             bootloader-nrf52/Cargo.toml \
             firmware/Cargo.toml \
             firmware-esp8266/Cargo.toml \

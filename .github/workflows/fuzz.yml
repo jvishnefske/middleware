@@ -46,6 +46,8 @@ jobs:
           # aluda's TOML system model and physical-model parsers.
           - { dir: aluda, target: model }
           - { dir: aluda, target: physical }
+          # aluda-runtime's model YAML through the codegen stages.
+          - { dir: aluda/design/codegen, target: runtime_model }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -22,7 +22,7 @@ use serde_json::Value;
 pub const TOOLCHAIN: &str = "nightly-2025-09-08";
 
 /// Packages whose non-test code is measured.
-pub const PACKAGES: [&str; 2] = ["middleware", "middleware-codegen"];
+pub const PACKAGES: [&str; 2] = ["aluda-runtime", "aluda-runtime-codegen"];
 
 /// Workspace-relative directory that receives the reports.
 pub const OUTPUT_DIR: &str = "target/coverage";

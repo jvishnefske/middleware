@@ -7,6 +7,7 @@
 - `aluda/` is the model-based development environment that was `jvishnefske/aludaModelBasedDevelopment`, brought in by `git subtree` so its history stays (`git log -- aluda`). It is its own cargo workspace, excluded from the root one like the firmware workspaces, and depends on the middleware crates here by path (`..`) instead of a sibling `../middleware` checkout, so every pull request builds aluda against the middleware of the same commit.
 - Its CI is `.github/workflows/aluda.yml` (tests, coverage, lint, the C4/C6 rungs, wasm, the nix image), `aluda-image.yml` (ghcr image), its two fuzz targets in `fuzz.yml`, and its three workspaces in the Format job. Its nightly run against middleware's main is gone: there is nothing left to drift.
 - `aluda/flake.nix` builds against the repository root of the same commit (`self.sourceInfo`) instead of a `middleware` flake input.
+- `aluda/design/` is `jvishnefske/middleware-design`, also brought in by `git subtree` with its history. Its crates are renamed so that the repository has one crate named `middleware`: the framework is `aluda-runtime` (`runtime/`) and the YAML model generator `aluda-runtime-codegen` (`codegen/`); generated code now names `::aluda_runtime::`, and the macro keeps the name `middleware_model!`. It stays its own workspace with its ISO 26262-6 lints and pinned toolchain, checked by the `Runtime (aluda/design)` job, and its fuzz target (now `runtime_model`) joins `fuzz.yml`.
 
 ### `mwctl auth`: configurable audience
 

@@ -4,12 +4,12 @@
 //! section 8 of `design.md`. They fall into four groups:
 //!
 //! 1. **Reference-target build.** [`builds_for_thumbv6m_without_std_or_alloc`]
-//!    runs `cargo build -p middleware -p nostd-gen --target
+//!    runs `cargo build -p aluda-runtime -p nostd-gen --target
 //!    thumbv6m-none-eabi` as a subprocess, in its own target directory under
 //!    the workspace `target/nostd-check` so it never waits on the build lock
 //!    held by the outer `cargo test`. [`target_dependency_graph_has_no_std_or_alloc_feature`]
 //!    asks `cargo tree` which features the target build enables.
-//! 2. **Source scans.** Simple line-based scans of `middleware/src` (no heap
+//! 2. **Source scans.** Simple line-based scans of `runtime/src` (no heap
 //!    or `std` paths in non-test code) and of every member's `src/` (no
 //!    non-test `allow` of a denied lint). Their limits are listed on each
 //!    test.
@@ -36,17 +36,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use middleware::component::active::Schedule;
-use middleware::component::LifecycleState;
-use middleware::control::{
+use aluda_runtime::component::active::Schedule;
+use aluda_runtime::component::LifecycleState;
+use aluda_runtime::control::{
     ControlBlock, ControlError as BlockError, HighPassFilter, LowPassFilter, NotchFilter,
     PidController, PidControllerBuilder, RateLimiter, Saturator,
 };
-use middleware::state_machine::{
+use aluda_runtime::state_machine::{
     FsmError, State, StateMachine, TimedGuard, Transition, TransitionResult,
 };
-use middleware::telemetry::buffer::BufferError;
-use middleware::{
+use aluda_runtime::telemetry::buffer::BufferError;
+use aluda_runtime::{
     BoundedString, BoundedVec, ControlError, CycleError, DiscreteStateSpace, Event, FrameworkError,
     InitError, InvokeError, LifecycleError, PidGains, PidLimits, PortError, RecvError, SendError,
     SerializationError, SerializeError, StateMachineError, TelemetryBuffer,
@@ -133,7 +133,7 @@ fn builds_for_thumbv6m_without_std_or_alloc() {
             "build",
             "--locked",
             "-p",
-            "middleware",
+            "aluda-runtime",
             "-p",
             "nostd-gen",
             "--target",
@@ -156,7 +156,7 @@ fn builds_for_thumbv6m_without_std_or_alloc() {
 }
 
 /// Lists every package and enabled feature in the target-side dependency
-/// graph of `middleware` and `nostd-gen` (normal edges, proc-macros
+/// graph of `aluda-runtime` and `nostd-gen` (normal edges, proc-macros
 /// excluded) and asserts no package enables a `std` or `alloc` feature.
 /// This is the literal "no alloc feature required" clause; it relies on
 /// dependencies gating their `alloc` use behind such a feature, which is the
@@ -170,7 +170,7 @@ fn target_dependency_graph_has_no_std_or_alloc_feature() {
             "tree",
             "--locked",
             "-p",
-            "middleware",
+            "aluda-runtime",
             "-p",
             "nostd-gen",
             "--target",
@@ -204,7 +204,7 @@ fn target_dependency_graph_has_no_std_or_alloc_feature() {
         packages.insert(pkg_name);
     }
     // Guard against an empty or misparsed listing passing vacuously.
-    for expected in ["middleware", "nostd-gen", "nalgebra", "minicbor"] {
+    for expected in ["aluda-runtime", "nostd-gen", "nalgebra", "minicbor"] {
         assert!(
             packages.contains(expected),
             "cargo tree output lacks {expected}: {text}"
@@ -324,7 +324,7 @@ fn tokens(line: &str) -> Vec<String> {
 /// library code.
 const HEAP_IDENTS: [&str; 7] = ["Vec", "Box", "String", "Rc", "Arc", "ToString", "ToOwned"];
 
-/// Scans non-test code under `middleware/src` for `extern crate alloc` or
+/// Scans non-test code under `runtime/src` for `extern crate alloc` or
 /// `std`, `alloc::`/`std::` paths, the heap types in [`HEAP_IDENTS`] and the
 /// `vec!`/`format!` macros. Matching is by whole identifier, so
 /// `BoundedVec` and `BoundedString` are not hits.
@@ -337,11 +337,11 @@ const HEAP_IDENTS: [&str; 7] = ["Vec", "Box", "String", "Rc", "Arc", "ToString",
 /// Verifies: REQ-PLT-002, REQ-PLT-001
 #[test]
 fn library_source_uses_no_heap_or_std() {
-    let src_dir = workspace_root().join("middleware").join("src");
+    let src_dir = workspace_root().join("runtime").join("src");
     let files = rust_files(&src_dir);
     assert!(
         files.len() > 10,
-        "expected the middleware sources, found {files:?}"
+        "expected the aluda-runtime sources, found {files:?}"
     );
     let mut hits = Vec::new();
     for file in files.iter().filter(|f| !f.ends_with("test_support.rs")) {
@@ -1003,7 +1003,7 @@ fn fallible_operations_return_result() {
     let mut s: BoundedString<2> = BoundedString::new();
     assert_eq!(s.push_str("abc"), Err(SerializeError::BufferTooSmall));
     let mut buf: TelemetryBuffer<1> = TelemetryBuffer::new();
-    let msg = middleware::ControlTelemetry {
+    let msg = aluda_runtime::ControlTelemetry {
         timestamp_ms: 1,
         setpoint: 1.0,
         measurement: 0.5,

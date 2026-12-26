@@ -1,10 +1,10 @@
-# Safety Manual: middleware and middleware-codegen
+# Safety Manual: middleware and aluda-runtime-codegen
 
 This manual states the assumptions of use under which the middleware runtime crate and the `middleware_model!` code generator are developed as an ISO 26262 Safety Element out of Context (SEooC, ISO 26262-10 clause 9) at ASIL B. An integrator who uses the elements outside these assumptions must re-evaluate the safety argument for their item.
 
 ## 1. Scope
 
-The elements are the runtime library `middleware` (types, ports, components, the table-driven state machine, control blocks and telemetry) and the proc-macro `middleware-codegen`, which turns a YAML model into Rust source. Telemetry (CBOR encoding, framing and buffering) is classified QM: it is a diagnostic output and must not be used as an input to any safety mechanism. All other runtime and generated code is developed to ASIL B.
+The elements are the runtime library `middleware` (types, ports, components, the table-driven state machine, control blocks and telemetry) and the proc-macro `aluda-runtime-codegen`, which turns a YAML model into Rust source. Telemetry (CBOR encoding, framing and buffering) is classified QM: it is a diagnostic output and must not be used as an input to any safety mechanism. All other runtime and generated code is developed to ASIL B.
 
 The elements provide no hazard analysis, safety goals or technical safety concept. These belong to the integrator's item and must be derived by the integrator (ISO 26262-3 and -4). The requirements in `design.md` are the assumed software safety requirements; the integrator must confirm they are consistent with their own technical safety requirements.
 

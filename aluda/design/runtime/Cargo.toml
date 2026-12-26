@@ -1,0 +1,28 @@
+[package]
+name = "aluda-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Model-based development framework for embedded control systems"
+
+[lib]
+crate-type = ["lib"]
+
+[dependencies]
+nalgebra = { version = "0.33", default-features = false, features = ["libm"] }
+minicbor = { version = "0.24", default-features = false, features = ["derive"] }
+aluda-runtime-codegen = { path = "../codegen", optional = true }
+
+[dev-dependencies]
+aluda-runtime-codegen = { path = "../codegen" }
+proptest = "1"
+serde_yaml = "0.9"
+
+[features]
+default = []
+std = ["nalgebra/std", "minicbor/std"]
+codegen = ["aluda-runtime-codegen"]
+traceability-runtime = []
+
+[lints]
+workspace = true

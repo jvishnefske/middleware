@@ -497,7 +497,7 @@ mod tests {
 
     fn test_fn(name: &str, ids: &[&str]) -> VerifyingTest {
         VerifyingTest {
-            path: "middleware/src/lib.rs".to_owned(),
+            path: "runtime/src/lib.rs".to_owned(),
             name: name.to_owned(),
             line: 10,
             ids: ids.iter().map(|s| id(s)).collect(),
@@ -586,7 +586,7 @@ mod tests {
             vec![Problem::UnknownId {
                 id: id("REQ-ZZZ-999"),
                 at: SourceLoc {
-                    path: "middleware/src/lib.rs".to_owned(),
+                    path: "runtime/src/lib.rs".to_owned(),
                     line: 10
                 },
                 test: "t".to_owned()

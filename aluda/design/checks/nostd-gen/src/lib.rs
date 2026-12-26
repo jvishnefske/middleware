@@ -11,11 +11,11 @@
 //! cross build as a subprocess (in `target/nostd-check`, so it does not wait
 //! on the outer build lock) and fails if the target is not installed. The
 //! same file holds the other platform checks: the target dependency graph
-//! enables no `std`/`alloc` feature, `middleware/src` uses no heap or `std`
+//! enables no `std`/`alloc` feature, `runtime/src` uses no heap or `std`
 //! in non-test code, the workspace lint policy is forced on every member,
 //! and the error enums, fallible signatures and by-value state transitions
 //! have the shape section 8 of `design.md` requires. Generated behaviour is
-//! verified by the host test suites in `middleware/tests/`.
+//! verified by the host test suites in `runtime/tests/`.
 //!
 //! # Traceability
 //! - REQ-PLT-001, REQ-PLT-023: generated code builds for a `no_std` target
@@ -23,4 +23,4 @@
 //! - REQ-PLT-020, REQ-PLT-022: workspace lint policy checks
 #![no_std]
 
-middleware_codegen::middleware_model!("../../../examples/attitude_controller.yaml");
+aluda_runtime_codegen::middleware_model!("../../../examples/attitude_controller.yaml");

@@ -25,6 +25,8 @@ make wasm
 
 aluda lives at `aluda/` in the [`middleware`](https://github.com/jvishnefske/middleware) repository and depends on the middleware crates at the repository root by path, so it always builds against the middleware of the same commit (the payload ABI it targets is recorded in `docs/middleware-pin.md`). Its history before the move is in this directory's `git log`; the old `aludaModelBasedDevelopment` repository is where it came from.
 
+`design/` is a workspace of its own beside the aluda crates: `aluda-runtime`, a `no_std` framework of unit-typed components, ports, control blocks and state machines, and the `middleware_model!` generator that builds them from a YAML model (see `design/README.md`).
+
 ## Key Features
 
 - **TOML System Models**: Components, ports, connections, and state machines defined declaratively (`models/robot.toml`, `models/thermostat.toml`) with spanned diagnostics on parse. Params and ports take an optional `unit = "m/s^2"` — units are schema data (propagated onto signals for plot labeling, with a warning when connected ports disagree), and params also accept a compact `params = { kv = 0.8 }` table alongside the verbose array-of-tables form (which remains the one that carries units)

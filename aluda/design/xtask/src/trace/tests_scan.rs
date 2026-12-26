@@ -248,7 +248,7 @@ fn parse_ids(list: &str) -> Option<Vec<ReqId>> {
 mod tests {
     use super::*;
 
-    const PATH: &str = "middleware/src/fsm.rs";
+    const PATH: &str = "runtime/src/fsm.rs";
 
     fn ids(test: &VerifyingTest) -> Vec<&str> {
         test.ids.iter().map(ReqId::as_str).collect()

@@ -36,7 +36,7 @@ use cli::{Command, TraceMode, UsageError};
 use trace::{report, requirements, tests_scan, Problem, ScanResult};
 
 /// Workspace-relative directories scanned for verifying tests.
-const SCAN_ROOTS: [&str; 3] = ["middleware", "middleware-codegen", "checks"];
+const SCAN_ROOTS: [&str; 3] = ["runtime", "codegen", "checks"];
 
 /// Directory names never descended into.
 const SKIP_DIRS: [&str; 1] = ["target"];
