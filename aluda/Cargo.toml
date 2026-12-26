@@ -13,6 +13,7 @@ members = [
   "crates/aluda-hil",
   "crates/aluda-app",
   "crates/aluda-cli",
+  "crates/aluda-reqs",
 ]
 # Rung C4 (PIL) is its own workspace, and must be: it needs `wasm-host`
 # built on the `micro` interpreter, and cargo unifies features across the
@@ -38,6 +39,7 @@ aluda-codegen-wasm = { path = "crates/aluda-codegen-wasm" }
 aluda-rung = { path = "crates/aluda-rung" }
 aluda-sil = { path = "crates/aluda-sil" }
 aluda-hil = { path = "crates/aluda-hil" }
+aluda-reqs = { path = "crates/aluda-reqs" }
 
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
 toml_edit = "0.22"

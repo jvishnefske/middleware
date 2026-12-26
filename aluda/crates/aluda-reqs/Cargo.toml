@@ -1,0 +1,16 @@
+[package]
+name = "aluda-reqs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Typed element/relation model, requirement traceability and its consistency checks (the Rust port of model-based's requirements core)"
+
+[dependencies]
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

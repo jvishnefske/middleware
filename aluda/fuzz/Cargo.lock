@@ -18,6 +18,7 @@ version = "0.0.0"
 dependencies = [
  "aluda-ir",
  "aluda-model",
+ "aluda-reqs",
  "aluda-rung",
  "libfuzzer-sys",
 ]
@@ -54,6 +55,13 @@ version = "0.1.0"
 dependencies = [
  "aluda-robot-core",
  "middleware",
+]
+
+[[package]]
+name = "aluda-reqs"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

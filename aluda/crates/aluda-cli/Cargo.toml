@@ -23,6 +23,7 @@ aluda-codegen-wasm = { workspace = true }
 aluda-hil = { workspace = true, optional = true }
 aluda-model = { workspace = true }
 aluda-payload-image = { workspace = true }
+aluda-reqs = { workspace = true }
 aluda-sil = { workspace = true }
 aluda-sim = { workspace = true }
 clap = { version = "4", features = ["derive"] }

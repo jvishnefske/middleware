@@ -147,6 +147,16 @@ sections from being confused.
 - [x] AL-FLT-15 the fleet record carries each member's own reported facts, with an absent digest staying absent and saying why — a_fleet_report_carries_each_members_own_evidence
 - [x] AL-FLT-16 one deploy path serves a fleet: a member's `mwctl` argv differs from its neighbour's in exactly the node token — one_deploy_path_serves_a_fleet_differing_only_in_the_node_token
 - [x] AL-FLT-17 a fleet deploy on a real mTLS mesh reaches a selection and the evidence comes back from the member, tagged per member — fleet_c6_deploys_to_a_selection_and_evidence_comes_back
+- [x] AL-REQ-01 a duplicate element id is refused at insertion, not an overwrite — a_duplicate_element_id_is_refused_not_overwritten
+- [x] AL-REQ-02 a relation naming an element the model does not hold is refused — a_relation_endpoint_must_exist
+- [x] AL-REQ-03 a trace to a requirement nobody wrote is refused — a_trace_to_an_unknown_requirement_is_refused
+- [x] AL-REQ-04 an unsatisfied or unverified requirement is a warning, not an error — unsatisfied_and_unverified_are_warnings_not_errors
+- [x] AL-REQ-05 a parent requirement is covered by its children — a_parent_is_covered_by_its_children
+- [x] AL-REQ-06 a trace from an element or requirement nobody defined is an error — a_trace_from_an_unknown_element_is_an_error
+- [x] AL-REQ-07 findings are ordered errors first, then by code and subject, the same every run — findings_are_deterministically_ordered_errors_first
+- [x] AL-REQ-08 a requirements document round-trips to the same text — a_document_round_trips_to_the_same_text
+- [x] AL-REQ-09 a document path resolving outside the root is never opened — a_path_out_of_the_root_is_refused
+- [x] AL-REQ-10 `aluda reqs` exits 0 on warnings, 1 on errors (or warnings with --strict), 2 on an unreadable document — exit_codes_follow_the_mbse_contract
 
 ## Proven upstream (middleware)
 

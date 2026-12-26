@@ -8,6 +8,7 @@
 - Its CI is `.github/workflows/aluda.yml` (tests, coverage, lint, the C4/C6 rungs, wasm, the nix image), `aluda-image.yml` (ghcr image), its two fuzz targets in `fuzz.yml`, and its three workspaces in the Format job. Its nightly run against middleware's main is gone: there is nothing left to drift.
 - `aluda/flake.nix` builds against the repository root of the same commit (`self.sourceInfo`) instead of a `middleware` flake input.
 - `aluda/design/` is `jvishnefske/middleware-design`, also brought in by `git subtree` with its history. Its crates are renamed so that the repository has one crate named `middleware`: the framework is `aluda-runtime` (`runtime/`) and the YAML model generator `aluda-runtime-codegen` (`codegen/`); generated code now names `::aluda_runtime::`, and the macro keeps the name `middleware_model!`. It stays its own workspace with its ISO 26262-6 lints and pinned toolchain, checked by the `Runtime (aluda/design)` job, and its fuzz target (now `runtime_model`) joins `fuzz.yml`.
+- `aluda reqs` (crate `aluda-reqs`) is the Rust port of the requirements core of `jvishnefske/rust_embedded_project_helper` (`model-based`'s `mbse`): elements, relations, requirements and trace links in one JSON document, with the same refusals, the same findings in the same order and the same exit codes (0, 1, 2; `--strict`). A document path must resolve inside the current directory. Its loader is fuzzed (`reqs` in `fuzz.yml`).
 
 ### `mwctl auth`: configurable audience
 

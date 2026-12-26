@@ -36,6 +36,7 @@ aluda lives at `aluda/` in the [`middleware`](https://github.com/jvishnefske/mid
 - **Reproducible wasm Payloads**: Model lowering and codegen produce bit-reproducible wasm images for the middleware runtime
 - **SIL/HIL Spine**: Lock-step software-in-the-loop comparison against the reference kernel, signed deploy/HIL evidence on a local posix-node (rung C5), `aluda deploy --port` to a board on a USB serial cable, and `aluda deploy` to a *remote* node through a mutual-TLS mesh router with a rung-C6 verdict and evidence record
 - **Requirement Traceability**: Every requirement in `design-rust.md` names a test; a CI guard fails if the test does not exist
+- **Requirements documents (`aluda reqs`)**: a typed element/relation model with requirements and trace links in one JSON document, checked for dangling traces, unknown parents, unsatisfied and unverified requirements and untraced elements (`crates/aluda-reqs`, the Rust port of `model-based`'s `mbse`; same document format, same findings)
 
 ## Deploying to a board on a USB cable
 

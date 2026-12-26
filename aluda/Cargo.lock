@@ -206,6 +206,7 @@ dependencies = [
  "aluda-hil",
  "aluda-model",
  "aluda-payload-image",
+ "aluda-reqs",
  "aluda-sil",
  "aluda-sim",
  "clap",
@@ -273,6 +274,14 @@ dependencies = [
  "aluda-robot-core",
  "middleware",
  "p256",
+]
+
+[[package]]
+name = "aluda-reqs"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

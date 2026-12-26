@@ -1,6 +1,7 @@
 //! `aluda` — model-based development CLI.
 //!
-//! Subcommands: `check` (parse a model and report diagnostics), `sim`
+//! Subcommands: `check` (parse a model and report diagnostics), `reqs`
+//! (validate a requirements-traceability document, see `aluda-reqs`), `sim`
 //! (run one robot reference scenario), `batch` (run all reference
 //! scenarios with a determinism self-check; `--sil` runs them through
 //! the `aluda-sil` harness with the real payload.wasm in the loop),
@@ -49,6 +50,20 @@ enum Cmd {
     Check {
         /// Path to the model file (TOML).
         model: std::path::PathBuf,
+    },
+    /// Validate a requirements document (elements, relations,
+    /// requirements and trace links, as JSON) and print its findings.
+    ///
+    /// Exit status 0 when there are no errors, 1 when there are (or, with
+    /// --strict, when there are warnings), 2 when the document cannot be
+    /// read or loaded. The path must resolve inside the current directory.
+    Reqs {
+        /// Path to the document, in or below the current directory.
+        path: std::path::PathBuf,
+        /// Fail on warnings too, not just errors. A model under design
+        /// normally has warnings, so this is off by default.
+        #[arg(long)]
+        strict: bool,
     },
     /// Run one robot reference scenario and print its report.
     Sim {
@@ -305,6 +320,7 @@ fn deploy_target(a: DeployArgs, env_router: Option<String>) -> Result<DeployTarg
 fn main() -> ExitCode {
     match Cli::parse().cmd {
         Cmd::Check { model } => cmd_check(&model),
+        Cmd::Reqs { path, strict } => cmd_reqs(&path, strict),
         Cmd::Sim { scenario } => cmd_sim(&scenario),
         Cmd::Batch { sil: false } => cmd_batch(),
         Cmd::Batch { sil: true } => cmd_batch_sil(),
@@ -348,6 +364,20 @@ fn main() -> ExitCode {
             }
         }
     }
+}
+
+fn cmd_reqs(path: &std::path::Path, strict: bool) -> ExitCode {
+    let root = match std::env::current_dir() {
+        Ok(dir) => dir,
+        Err(err) => {
+            eprintln!("error: cannot read the current directory: {err}");
+            return ExitCode::from(2);
+        }
+    };
+    let report = aluda_reqs::run(path, &root, strict);
+    print!("{}", report.stdout);
+    eprint!("{}", report.stderr);
+    ExitCode::from(report.code)
 }
 
 fn cmd_check(path: &std::path::Path) -> ExitCode {

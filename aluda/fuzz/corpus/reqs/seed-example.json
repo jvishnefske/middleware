@@ -1,0 +1,24 @@
+{
+  "elements": [
+    {"id": "sensor",   "kind": "component", "name": "Temperature sensor"},
+    {"id": "ctrl",     "kind": "component", "name": "Controller"},
+    {"id": "bus",      "kind": "interface", "name": "CAN bus"},
+    {"id": "t_range",  "kind": "test",      "name": "Range check"},
+    {"id": "spare",    "kind": "component", "name": "Unjustified spare"}
+  ],
+  "relations": [
+    {"source": "sensor", "kind": "flows_to", "target": "bus"},
+    {"source": "bus",    "kind": "flows_to", "target": "ctrl"}
+  ],
+  "requirements": [
+    {"id": "R1",   "text": "The system shall regulate temperature."},
+    {"id": "R1.1", "text": "The system shall measure temperature to +/-0.5 C.", "parent": "R1"},
+    {"id": "R1.2", "text": "The system shall actuate within 100 ms.", "parent": "R1"},
+    {"id": "R2",   "text": "The system shall log faults."}
+  ],
+  "traces": [
+    {"source": "sensor",  "kind": "satisfies", "requirement": "R1.1"},
+    {"source": "t_range", "kind": "verifies",  "requirement": "R1.1"},
+    {"source": "ctrl",    "kind": "satisfies", "requirement": "R1.2"}
+  ]
+}

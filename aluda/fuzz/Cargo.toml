@@ -18,6 +18,7 @@ libfuzzer-sys = "0.4"
 aluda-model = { path = "../crates/aluda-model" }
 aluda-ir = { path = "../crates/aluda-ir" }
 aluda-rung = { path = "../crates/aluda-rung" }
+aluda-reqs = { path = "../crates/aluda-reqs" }
 
 [[bin]]
 name = "model"
@@ -29,6 +30,13 @@ bench = false
 [[bin]]
 name = "physical"
 path = "fuzz_targets/physical.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "reqs"
+path = "fuzz_targets/reqs.rs"
 test = false
 doc = false
 bench = false

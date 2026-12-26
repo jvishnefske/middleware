@@ -3,12 +3,13 @@
 
 .PHONY: all test test-pil coverage coverage-pil fmt fmt-check lint wasm image nix-check fuzz clean help
 
-# The twelve workspace members, named one by one. `cargo fmt --all` follows
+# The thirteen workspace members, named one by one. `cargo fmt --all` follows
 # the path dependencies into the middleware crates at the repository root,
 # which ci.yml formats on their own, so formatting here is scoped with -p.
 MEMBERS := -p aluda-model -p aluda-ir -p aluda-robot-core -p aluda-sim \
            -p aluda-lower -p aluda-payload-image -p aluda-codegen-wasm \
-           -p aluda-rung -p aluda-sil -p aluda-hil -p aluda-app -p aluda-cli
+           -p aluda-rung -p aluda-sil -p aluda-hil -p aluda-app -p aluda-cli \
+           -p aluda-reqs
 
 # Rung C4 is its own cargo workspace, and must be: `wasm-host` picks its
 # interpreter at build time and wasmi wins when both backends are on, so
