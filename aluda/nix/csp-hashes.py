@@ -15,20 +15,18 @@ asset names in it do, so it is computed from the built page rather than
 written down.
 
 The text hashed is everything between the tags, byte for byte, which is
-what a browser hashes. HTML comments are skipped first, so markup quoted
-inside a comment is not mistaken for an element.
+what a browser hashes. The page is tokenised with the standard library's
+HTML parser rather than matched with regular expressions: script and style
+contents are raw text that only the element's own end tag closes (whatever
+whitespace or attributes follow its name), and markup quoted inside an HTML
+comment is a comment, not an element.
 """
 
 import base64
 import hashlib
 import pathlib
-import re
 import sys
-
-COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
-SCRIPT = re.compile(r"<script\b([^>]*)>(.*?)</script\s*>", re.DOTALL | re.IGNORECASE)
-STYLE = re.compile(r"<style\b[^>]*>(.*?)</style\s*>", re.DOTALL | re.IGNORECASE)
-HAS_SRC = re.compile(r"\bsrc\s*=", re.IGNORECASE)
+from html.parser import HTMLParser
 
 
 def token(text: str) -> str:
@@ -37,15 +35,52 @@ def token(text: str) -> str:
     return "'sha256-" + base64.b64encode(digest).decode("ascii") + "'"
 
 
+class _InlineBlocks(HTMLParser):
+    """Collects the text of every inline <script> and every <style>."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.scripts: list[str] = []
+        self.styles: list[str] = []
+        self._open: str | None = None
+        self._inline = False
+        self._text: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in ("script", "style") and self._open is None:
+            self._open = tag
+            self._inline = tag == "style" or all(name != "src" for name, _ in attrs)
+            self._text = []
+
+    def handle_data(self, data: str) -> None:
+        if self._open is not None:
+            self._text.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag != self._open:
+            return
+        if self._inline:
+            (self.scripts if tag == "script" else self.styles).append(
+                "".join(self._text)
+            )
+        self._open = None
+
+
+def _blocks(html: str) -> _InlineBlocks:
+    parser = _InlineBlocks()
+    parser.feed(html)
+    parser.close()
+    return parser
+
+
 def inline_scripts(html: str) -> list[str]:
     """The text of every <script> that has no src attribute."""
-    html = COMMENT.sub("", html)
-    return [body for attrs, body in SCRIPT.findall(html) if not HAS_SRC.search(attrs)]
+    return _blocks(html).scripts
 
 
 def inline_styles(html: str) -> list[str]:
     """The text of every <style> element."""
-    return STYLE.findall(COMMENT.sub("", html))
+    return _blocks(html).styles
 
 
 def _safe_path(raw: str) -> pathlib.Path:

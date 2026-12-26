@@ -37,6 +37,14 @@ runCommand "aluda-csp-hashes-test"
     [ "$(cat out/style-src)" = "$(token "$style")" ] || {
       echo "style-src: got $(cat out/style-src)" >&2; exit 1; }
 
+    # A script's raw text ends only at its own end tag, which may carry
+    # whitespace and attributes after the name (as a browser reads it).
+    third="if (a<b && c) { x(); }"
+    printf '<html><script>%s</script\t\n bar></html>' "$third" > endtag.html
+    python3 ${../csp-hashes.py} endtag.html endtag
+    [ "$(cat endtag/script-src)" = "$(token "$third")" ] || {
+      echo "end tag: got $(cat endtag/script-src)" >&2; exit 1; }
+
     # A page with neither writes two empty lines, not an error.
     printf '<html><script src="a.js"></script></html>' > bare.html
     python3 ${../csp-hashes.py} bare.html bare
