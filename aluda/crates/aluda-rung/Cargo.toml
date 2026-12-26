@@ -1,0 +1,26 @@
+[package]
+name = "aluda-rung"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+# Image building. This crate must NOT acquire a `wasm-host` dependency,
+# directly or through one of these: cargo unifies features across a
+# resolve, wasmi wins when both backends are on, and an `aluda-pil` whose
+# `wasm-host` came out as wasmi would run rung C3 and call it C4. The one
+# crate here that touches `wasm-host` (`aluda-codegen-wasm`) does so only
+# in its dev-dependencies, which a dependency's build does not resolve —
+# `pil_runs_on_the_micro_interpreter` is what keeps that true.
+aluda-codegen-wasm = { workspace = true }
+aluda-lower = { workspace = true }
+# `Diag`/`Severity`: physical models reuse the generic model's diagnostic
+# shape rather than inventing a second one.
+aluda-model = { workspace = true }
+aluda-robot-core = { workspace = true }
+aluda-sim = { workspace = true }
+toml_edit = { workspace = true }
+
+[lints]
+workspace = true

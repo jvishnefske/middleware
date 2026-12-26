@@ -1,0 +1,20 @@
+# ESP32-C3 with the payload runtime.
+#
+# riscv32imc-unknown-none-elf, also without the CAS atomics wasmi needs
+# ("Not enabled for esp32c3: wasmi 2.0 needs CAS atomics",
+# middleware/firmware/Cargo.toml), so it is a `wasm-micro` target and a
+# rung C4 one.
+name = "esp32c3"
+interpreter = "micro"
+
+# The heap is one allocator over two regions: 66,320 bytes reclaimed from
+# the bootloader plus 176 KiB in ordinary .bss. Two 64 KiB pages of
+# linear memory; images up to 64 KiB.
+payload_heap_bytes = 246544
+max_memory_bytes = 131072
+max_image_bytes = 65536
+
+provenance = "declared"
+source = "middleware/firmware/src/chip.rs ESP32C3 (heap_reclaimed 66320 + heap_main 176 KiB, max_memory_bytes 2 * WASM_PAGE, max_image 64 KiB)"
+
+# No ns_per_fuel_unit: see models/targets/README.md.

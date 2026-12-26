@@ -1,0 +1,34 @@
+[package]
+name = "aluda-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "MIT"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace: never a member of the root one (built with nightly and
+# libFuzzer instrumentation only). Like the root, it needs ../middleware
+# checked out beside this repository.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+aluda-model = { path = "../crates/aluda-model" }
+aluda-ir = { path = "../crates/aluda-ir" }
+aluda-rung = { path = "../crates/aluda-rung" }
+
+[[bin]]
+name = "model"
+path = "fuzz_targets/model.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "physical"
+path = "fuzz_targets/physical.rs"
+test = false
+doc = false
+bench = false

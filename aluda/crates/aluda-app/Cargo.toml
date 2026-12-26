@@ -1,0 +1,85 @@
+[package]
+name = "aluda-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# M4: the real editor shell. The library target carries all app state and
+# pane UI so the egui_kittest integration tests can drive it; main.rs is a
+# thin native/wasm entry point.
+[lib]
+name = "aluda_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aluda-app"
+path = "src/main.rs"
+
+[dependencies]
+aluda-model = { workspace = true }
+aluda-ir = { workspace = true }
+aluda-sim = { workspace = true }
+# The Deploy pane's whole payload pipeline (M8): `no_std`, wasm32-clean,
+# and the same `patch` the native build driver calls. Deliberately *not*
+# aluda-codegen-wasm or aluda-hil -- those pull std::process, tokio and
+# rustls, none of which exist in a page.
+aluda-payload-image = { workspace = true }
+aluda-robot-core = { workspace = true }
+# The well-known system keys only (`middleware::loader::keys`), so the
+# page's endpoint-allowlist check names the same constants the endpoint and
+# the node do instead of six strings typed again (`crate::remote`).
+# Default features: the same always-built `no_std` surface
+# `aluda-payload-image` already links, nothing that hosts a payload, and
+# nothing that needs a socket (docs/middleware-pin.md, build-dependency
+# policy).
+middleware = { workspace = true }
+# Determinism: every transcendental goes through libm, native and wasm32
+# alike (the live metrics compute distances the same way the kernel does).
+libm = { workspace = true }
+serde = { workspace = true }
+serde_json = "1"
+eframe = { version = "0.37", features = ["persistence"] }
+egui_tiles = "0.18"
+egui_plot = "0.38"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Pure-Rust D-Bus client for org.freedesktop.portal.FileChooser (no gtk
+# system libraries needed). Already in the workspace lockfile via accesskit.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+# `Response` is the template fetch (`crate::deploy`); the canvas is what
+# the eframe runner attaches to; file input / Blob / Url / BeforeUnloadEvent
+# drive browser file open/save and the unsaved-changes close guard.
+web-sys = { version = "0.3", features = [
+  "Window",
+  "Document",
+  "Element",
+  "Event",
+  "EventTarget",
+  "BeforeUnloadEvent",
+  "Blob",
+  "BlobPropertyBag",
+  "File",
+  "FileList",
+  "FileReader",
+  "HtmlAnchorElement",
+  "HtmlCanvasElement",
+  "HtmlElement",
+  "HtmlInputElement",
+  "Node",
+  "Response",
+  "Url",
+] }
+
+# UI tests drive the app through accesskit queries; no wgpu snapshot
+# rendering, so the default (headless) kittest harness is enough.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+egui_kittest = "0.37"
+
+[lints]
+workspace = true

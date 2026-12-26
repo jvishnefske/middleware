@@ -1,0 +1,20 @@
+# mw-posix-node: the Linux node rungs C5 and C6 deploy to.
+#
+# Its physical model exists so that the rung the ladder has actually
+# closed the loop on is described the same way as the ones it has not.
+# It links wasmi (middleware/posix-node/Cargo.toml), which is why rung
+# C3's bit-identity claim is about the runtime C5 and C6 then run.
+name = "posix-node"
+interpreter = "wasmi"
+
+# One mebibyte of linear memory by default, and a 256 KiB store slot
+# holding a 252 KiB image.
+max_memory_bytes = 1048576
+max_image_bytes = 258048
+
+# No payload_heap_bytes on purpose: a Linux host's heap is not a payload
+# budget, and a declared limit that is really "plenty" would turn an
+# unchecked row into a pass. It is reported as not applicable instead.
+
+provenance = "declared"
+source = "middleware/posix-node/src/config.rs DEFAULT_MEMORY_BYTES (1 MiB) and src/layout.rs MAX_IMAGE (252 KiB); interpreter from posix-node/Cargo.toml's wasm-host dependency, default features"

@@ -1,0 +1,233 @@
+# Thermostat reference model, ported from the retired Python stack's
+# `aluda_system_model.toml` [components.Thermostat] (M6). The state
+# machine below is the reference table captured in docs/python-parity.md:
+# 3 states, 8 events, 12 rows, dispatched by `state_table::step()`.
+#
+# Disposition (a): the legacy analog guard functions (hysteresis +-0.5 degC
+# around the target, danger margin 5.0 degC, thermostat_logic.py) are
+# computed OUTSIDE the table by the `hysteresis` discriminator component
+# (aluda_sim::sm::Discriminator); its six boolean outputs feed the
+# thermostat's guard inputs.
+
+schema_version = 1
+name = "thermostat_hvac"
+
+# ---------------------------------------------------------------- components
+
+# Legacy `setMode` command path: target temperature and operating mode.
+[[components]]
+name = "setpoint"
+kind = "source"
+outputs = [
+  { name = "target", unit = "degC" },
+  { name = "mode" },   # discrete: OFF / HEAT / COOL
+]
+
+# Legacy `sensorInput` channel: the measured temperature.
+[[components]]
+name = "sensor"
+kind = "plant"
+outputs = [
+  { name = "temp", unit = "degC" },
+]
+
+# Hysteresis discriminator: the exact thermostat_logic.py predicates
+# (strict < / > for demand and danger, >= / <= for release), evaluated on
+# (temp, target, mode); emits the temperature events on rising edges.
+[[components]]
+name = "hysteresis"
+kind = "discriminator"
+params = [
+  { name = "heat_hysteresis", value = 0.5, unit = "degC" },  # below target
+  { name = "cool_hysteresis", value = 0.5, unit = "degC" },  # above target
+  { name = "danger_margin", value = 5.0, unit = "degC" },    # beyond target
+]
+inputs = [
+  { name = "temp", unit = "degC" },
+  { name = "target", unit = "degC" },
+  { name = "mode" },
+]
+outputs = [
+  { name = "heat_required" },            # mode == HEAT & temp < target - 0.5
+  { name = "cool_required" },            # mode == COOL & temp > target + 0.5
+  { name = "heat_no_longer_required" },  # temp >= target
+  { name = "cool_no_longer_required" },  # temp <= target
+  { name = "temp_dangerously_high" },    # temp > target + 5.0
+  { name = "temp_dangerously_low" },     # temp < target - 5.0
+]
+
+# The thermostat proper: the reference state machine over boolean inputs.
+[[components]]
+name = "thermostat"
+kind = "controller"
+inputs = [
+  { name = "heat_required" },
+  { name = "cool_required" },
+  { name = "heat_no_longer_required" },
+  { name = "cool_no_longer_required" },
+  { name = "temp_dangerously_high" },
+  { name = "temp_dangerously_low" },
+]
+outputs = [
+  { name = "heat_valve" },  # legacy valveOutput.heating
+  { name = "cool_valve" },  # legacy valveOutput.cooling
+]
+
+[components.state_machine]
+initial = "off"
+inputs = [
+  "heat_required",
+  "cool_required",
+  "heat_no_longer_required",
+  "cool_no_longer_required",
+  "temp_dangerously_high",
+  "temp_dangerously_low",
+]
+outputs = ["heat_valve", "cool_valve"]
+events = [
+  "mode_heat",                # legacy MODE_CHANGED_TO_HEAT
+  "mode_cool",                # legacy MODE_CHANGED_TO_COOL
+  "mode_off",                 # legacy MODE_CHANGED_TO_OFF
+  "temp_too_low_heat_mode",   # legacy TEMP_TOO_LOW_AND_HEAT_MODE
+  "temp_too_high_cool_mode",  # legacy TEMP_TOO_HIGH_AND_COOL_MODE
+  "temp_just_right",          # legacy TEMP_JUST_RIGHT
+  "temp_too_high",            # legacy TEMP_TOO_HIGH (danger)
+  "temp_too_low",             # legacy TEMP_TOO_LOW (danger)
+]
+
+# Entry actions are the legacy per-state entry_action functions.
+[[components.state_machine.states]]
+name = "off"
+entry = ["clear heat_valve", "clear cool_valve"]  # turn_off_all_valves
+
+[[components.state_machine.states]]
+name = "heating"
+entry = ["set heat_valve"]  # turn_on_heating_valve
+
+[[components.state_machine.states]]
+name = "cooling"
+entry = ["set cool_valve"]  # turn_on_cooling_valve
+
+# Rows in the reference table order (docs/python-parity.md). Disposition
+# (b): the legacy per-transition exit actions are folded in as the first
+# row action. Disposition (c): log text is constant (args dropped).
+
+# --- mode-change rows ---
+[[components.state_machine.rows]]
+state = "off"
+event = "mode_heat"
+guard = "heat_required"
+next = "heating"
+actions = ["log mode transition"]
+
+[[components.state_machine.rows]]
+state = "off"
+event = "mode_cool"
+guard = "cool_required"
+next = "cooling"
+actions = ["log mode transition"]
+
+[[components.state_machine.rows]]
+state = "heating"
+event = "mode_off"
+next = "off"
+actions = ["log mode transition"]
+
+[[components.state_machine.rows]]
+state = "cooling"
+event = "mode_off"
+next = "off"
+actions = ["log mode transition"]
+
+[[components.state_machine.rows]]
+state = "heating"
+event = "mode_cool"
+next = "cooling"
+actions = ["log mode transition"]
+
+[[components.state_machine.rows]]
+state = "cooling"
+event = "mode_heat"
+next = "heating"
+actions = ["log mode transition"]
+
+# --- sensor-triggered rows ---
+[[components.state_machine.rows]]
+state = "off"
+event = "temp_too_low_heat_mode"
+guard = "heat_required"
+next = "heating"
+actions = ["log temp triggered action"]
+
+[[components.state_machine.rows]]
+state = "off"
+event = "temp_too_high_cool_mode"
+guard = "cool_required"
+next = "cooling"
+actions = ["log temp triggered action"]
+
+[[components.state_machine.rows]]
+state = "heating"
+event = "temp_just_right"
+guard = "heat_no_longer_required"
+next = "off"
+actions = ["clear heat_valve", "log temp triggered action"]
+
+[[components.state_machine.rows]]  # safety shutoff
+state = "heating"
+event = "temp_too_high"
+guard = "temp_dangerously_high"
+next = "off"
+actions = ["clear heat_valve", "log temp triggered action"]
+
+[[components.state_machine.rows]]
+state = "cooling"
+event = "temp_just_right"
+guard = "cool_no_longer_required"
+next = "off"
+actions = ["clear cool_valve", "log temp triggered action"]
+
+[[components.state_machine.rows]]  # safety shutoff
+state = "cooling"
+event = "temp_too_low"
+guard = "temp_dangerously_low"
+next = "off"
+actions = ["clear cool_valve", "log temp triggered action"]
+
+# --------------------------------------------------------------- connections
+
+[[connections]]
+from = "sensor.temp"
+to = "hysteresis.temp"
+
+[[connections]]
+from = "setpoint.target"
+to = "hysteresis.target"
+
+[[connections]]
+from = "setpoint.mode"
+to = "hysteresis.mode"
+
+[[connections]]
+from = "hysteresis.heat_required"
+to = "thermostat.heat_required"
+
+[[connections]]
+from = "hysteresis.cool_required"
+to = "thermostat.cool_required"
+
+[[connections]]
+from = "hysteresis.heat_no_longer_required"
+to = "thermostat.heat_no_longer_required"
+
+[[connections]]
+from = "hysteresis.cool_no_longer_required"
+to = "thermostat.cool_no_longer_required"
+
+[[connections]]
+from = "hysteresis.temp_dangerously_high"
+to = "thermostat.temp_dangerously_high"
+
+[[connections]]
+from = "hysteresis.temp_dangerously_low"
+to = "thermostat.temp_dangerously_low"

@@ -1,0 +1,18 @@
+[package]
+name = "aluda-sil"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+aluda-rung = { workspace = true }
+aluda-sim = { workspace = true }
+middleware = { workspace = true }
+wasm-host = { workspace = true }
+
+[dev-dependencies]
+toml = "0.8"
+
+[lints]
+workspace = true

@@ -1,0 +1,46 @@
+[package]
+name = "aluda-hil"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+aluda-codegen-wasm = { workspace = true }
+aluda-lower = { workspace = true }
+aluda-sil = { workspace = true }
+aluda-sim = { workspace = true }
+libm = { workspace = true }
+# The cluster side of the rig: the posix-node refuses to start without a
+# reachable `MW_ZENOH_ROUTER`, so the rig opens an in-process listening
+# Zenoh session (exactly as posix-node's own end-to-end test does) and
+# points the node at it. `serial` is the frame codec the plant link speaks.
+middleware = { workspace = true, features = ["zenoh"] }
+# Drives `ZenohTransport::open` (one small runtime; Zenoh spawns its own).
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "time"] }
+# The HIL-12 evidence record.
+serde_json = "1"
+# `golden/robot.toml`, the normative machine-readable goldens.
+toml = "0.8"
+# The operator certificate's CN and its DER, for the C6 evidence record.
+# Reading it is the only way to record *what this tool presented*: mwctl
+# hands rustls three paths and never parses the file. Already in the lock
+# through the Zenoh stack, so this adds no new third-party code.
+x509-parser = "0.18"
+# `O_NOCTTY`, one constant, for opening a real serial port (`serial.rs`
+# `open_tty`). No `unsafe` comes with it, and it is already in the lock.
+libc = "0.2"
+
+[dev-dependencies]
+# The C6 mesh rig's three-layer test PKI, minted in process. There is no
+# openssl and no softhsm in the dev shell, and the same version is already
+# in the lock through `tools/mw-pki` (which uses the `x509-parser` feature
+# for its CSR checks) and through the Zenoh stack.
+rcgen = { version = "0.14", features = ["x509-parser"] }
+
+[[bin]]
+name = "aluda-hil-plant"
+path = "src/bin/aluda_hil_plant.rs"
+
+[lints]
+workspace = true

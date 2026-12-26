@@ -1,0 +1,24 @@
+build-*/
+*.swp
+*.swo
+.continue
+.idea
+
+### CMake template
+CMakeLists.txt.user
+CMakeCache.txt
+CMakeFiles
+CMakeScripts
+Testing
+**/build*/Makefile
+cmake_install.cmake
+install_manifest.txt
+compile_commands.json
+CTestTestfile.cmake
+_deps
+
+.aider*
+target/
+dist/
+# Built by the aluda-app trunk pre-build hook (the template payload image).
+crates/aluda-app/dist-assets/

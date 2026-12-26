@@ -1,0 +1,126 @@
+# Differential-drive mobile robot with a go-to-goal controller.
+# Primary acceptance model for the aluda Rust rewrite (schema v1).
+# Identifiers follow the SIG-09 contract: [a-z0-9_]{1,24} (RL-010).
+
+schema_version = 1
+name = "diffdrive_go_to_goal"
+
+# ---------------------------------------------------------------- components
+
+[[components]]
+name = "plant"
+kind = "plant"
+# States: x, y, theta. Start pose (0, 0, pi/2).
+params = [
+  { name = "r", value = 0.05, unit = "m" },          # wheel radius
+  { name = "track", value = 0.30, unit = "m" },      # track width
+  { name = "x0", value = 0.0, unit = "m" },          # initial x
+  { name = "y0", value = 0.0, unit = "m" },          # initial y
+  { name = "theta0", value = 1.5707963267948966, unit = "rad" }, # initial heading (pi/2)
+]
+inputs = [
+  { name = "w_r", unit = "rad/s" },
+  { name = "w_l", unit = "rad/s" },
+]
+outputs = [
+  { name = "x", unit = "m" },
+  { name = "y", unit = "m" },
+  { name = "theta", unit = "rad" },
+]
+
+[[components]]
+name = "controller"
+kind = "controller"
+params = [
+  { name = "kv", value = 0.8, unit = "1/s" },        # speed gain
+  { name = "kw", value = 3.0, unit = "1/s" },        # turn-rate gain
+  { name = "vmax", value = 0.5, unit = "m/s" },      # forward-speed limit
+  { name = "wmax", value = 12.0, unit = "rad/s" },   # wheel-speed limit, each direction
+  { name = "rho_gate", value = 0.05, unit = "m" },   # steering fade-out distance
+]
+inputs = [
+  { name = "x", unit = "m" },
+  { name = "y", unit = "m" },
+  { name = "theta", unit = "rad" },
+]
+outputs = [
+  { name = "w_r", unit = "rad/s" },
+  { name = "w_l", unit = "rad/s" },
+]
+
+# --------------------------------------------------------------- connections
+# Signals auto-name from their source port: x, y, theta, w_r, w_l.
+
+[[connections]]
+from = "plant.x"
+to = "controller.x"
+
+[[connections]]
+from = "plant.y"
+to = "controller.y"
+
+[[connections]]
+from = "plant.theta"
+to = "controller.theta"
+
+[[connections]]
+from = "controller.w_r"
+to = "plant.w_r"
+
+[[connections]]
+from = "controller.w_l"
+to = "plant.w_l"
+
+# ----------------------------------------------------------------- scenarios
+# The goal is a scenario INPUT (RL-011), not a parameter override; absent
+# means the default (2.0, 1.5). wmax / kw are per-run parameter overrides.
+
+[[scenarios]]
+name = "tc1_nominal"
+t_end_s = 15.0
+overrides = []
+
+[[scenarios]]
+name = "tc2_goal_behind"
+t_end_s = 15.0
+goal = [-1.5, -1.0]
+overrides = []
+
+[[scenarios]]
+name = "tc3_weak_motors"
+t_end_s = 15.0
+overrides = [
+  { path = "controller.wmax", value = 4.0 },
+]
+
+[[scenarios]]
+name = "tc4_low_turn_gain"
+t_end_s = 15.0
+overrides = [
+  { path = "controller.kw", value = 1.0 },
+]
+
+# -------------------------------------------------------------------- sweeps
+# Batch runs over a scenario (PDR 2b). A grid sweep runs one cell per entry
+# of the cartesian product of its axes (first axis slowest); a monte_carlo
+# sweep draws every axis from its [min, max) range via the seeded LCG
+# (HIL-08 precedent), so the whole batch reproduces from the recorded seed.
+
+[[sweeps]]
+name = "kv_kw_grid"
+scenario = "tc1_nominal"
+mode = "grid"
+axes = [
+  { param = "controller.kv", values = [0.6, 0.8, 1.0] },
+  { param = "controller.kw", values = [2.0, 3.0] },
+]
+
+[[sweeps]]
+name = "kv_monte_carlo"
+scenario = "tc1_nominal"
+mode = "monte_carlo"
+runs = 8
+seed = 42
+axes = [
+  { param = "controller.kv", min = 0.5, max = 1.0 },
+]

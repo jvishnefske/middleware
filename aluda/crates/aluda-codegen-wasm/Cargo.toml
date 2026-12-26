@@ -1,0 +1,25 @@
+[package]
+name = "aluda-codegen-wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+aluda-lower = { workspace = true }
+aluda-payload-image = { workspace = true }
+aluda-robot-core = { workspace = true }
+# Binding records and SHA-256 (`middleware::loader::{binding, sha256}`):
+# the same bytes serve in-process `instantiate_bound` and `mwctl bind`.
+# This is a driver-side dependency only; nothing of it is linked into the
+# generated payload (see docs/middleware-pin.md, build-dependency policy).
+middleware = { workspace = true }
+
+[dev-dependencies]
+# SIL-side host used by the integration tests to load the built images.
+wasm-host = { workspace = true }
+# The equivalence test patches the template directly.
+aluda-payload-image = { workspace = true }
+
+[lints]
+workspace = true

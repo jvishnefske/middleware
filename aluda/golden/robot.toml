@@ -1,0 +1,42 @@
+# Normative method: robot-simulation-use-case.md v0.3 §2.5 (RK4 plant dt=1ms,
+# ZOH controller Ts=10ms, libm kernels); goldens normative per §4.2, rung G.
+
+[tc1_nominal]
+final_error_m = 8.582670417912078e-5
+time_to_within_2cm_s = 8.213354522773681
+path_length_m = 2.5426837384671175
+n_lim = 69
+wheel_limit_time_s = 0.6900000000000001
+final_heading_rad = 0.5669528422131587
+min_distance_m = 8.582670417912078e-5
+digest = "0x0780a18295e9462a"
+
+[tc2_goal_behind]
+final_error_m = 4.0592587718082324e-5
+time_to_within_2cm_s = 7.281167548484284
+path_length_m = 1.932453187674941
+n_lim = 122
+wheel_limit_time_s = 1.22
+final_heading_rad = 3.9041478544739845
+min_distance_m = 4.0592587718082324e-5
+digest = "0x7259a03901c53777"
+
+[tc3_weak_motors]
+final_error_m = 0.473450315426061
+# time_to_within_2cm_s: none (never converged)
+path_length_m = 2.7300744269317176
+n_lim = 1500
+wheel_limit_time_s = 15.0
+final_heading_rad = -0.2287074798209602
+min_distance_m = 0.473450315426061
+digest = "0x042e3b304a06c6b8"
+
+[tc4_low_turn_gain]
+final_error_m = 0.001287398262557152
+time_to_within_2cm_s = 8.32227950728614
+path_length_m = 2.6384939089600183
+n_lim = 45
+wheel_limit_time_s = 0.45
+final_heading_rad = 0.07056853106200893
+min_distance_m = 0.0006852123387472695
+digest = "0x9384786f3323d925"

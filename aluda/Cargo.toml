@@ -1,0 +1,73 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/aluda-model",
+  "crates/aluda-ir",
+  "crates/aluda-robot-core",
+  "crates/aluda-payload-image",
+  "crates/aluda-sim",
+  "crates/aluda-lower",
+  "crates/aluda-codegen-wasm",
+  "crates/aluda-rung",
+  "crates/aluda-sil",
+  "crates/aluda-hil",
+  "crates/aluda-app",
+  "crates/aluda-cli",
+]
+# Rung C4 (PIL) is its own workspace, and must be: it needs `wasm-host`
+# built on the `micro` interpreter, and cargo unifies features across the
+# packages one resolve builds — wasmi wins when both are on, so an
+# `aluda-pil` resolved beside `aluda-sil` would silently run C3 twice and
+# report it as C4. See docs/fleet-rung.md §12.5.
+exclude = ["crates/aluda-pil"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+
+[workspace.dependencies]
+aluda-model = { path = "crates/aluda-model" }
+aluda-ir = { path = "crates/aluda-ir" }
+aluda-robot-core = { path = "crates/aluda-robot-core" }
+aluda-payload-image = { path = "crates/aluda-payload-image" }
+aluda-sim = { path = "crates/aluda-sim" }
+aluda-lower = { path = "crates/aluda-lower" }
+aluda-codegen-wasm = { path = "crates/aluda-codegen-wasm" }
+aluda-rung = { path = "crates/aluda-rung" }
+aluda-sil = { path = "crates/aluda-sil" }
+aluda-hil = { path = "crates/aluda-hil" }
+
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+toml_edit = "0.22"
+libm = "0.2"
+indexmap = { version = "2", default-features = false }
+
+# ../middleware integration (see docs/middleware-pin.md for the ABI contract).
+middleware = { path = "../middleware" }
+wire-core = { path = "../middleware/tools/wire-core" }
+state-table = { path = "../middleware/state-table" }
+wasm-host = { path = "../middleware/wasm-host" }
+payload-sim = { path = "../middleware/tools/payload-sim" }
+
+# Core crates: no unsafe anywhere; no unwrap/expect/panic outside tests.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+# wasmi interprets every payload instruction; unoptimized it is ~100x
+# slower, which makes the SIL/codegen tests (which load and step real
+# payloads) unusable in dev profile. Optimize just the interpreter.
+[profile.dev.package.wasmi]
+opt-level = 3
+[profile.dev.package.wasmi_core]
+opt-level = 3
+[profile.dev.package.wasmi_collections]
+opt-level = 3
+[profile.dev.package.wasmi_ir]
+opt-level = 3

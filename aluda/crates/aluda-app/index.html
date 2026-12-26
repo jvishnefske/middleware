@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>aluda</title>
+    <!-- No icon, said out loud: otherwise every browser asks for
+         /favicon.ico and logs the 404. -->
+    <link rel="icon" href="data:," />
+    <link data-trunk rel="rust" data-bin="aluda-app" />
+    <!-- The JS boundary the Deploy pane imports (see aluda-deploy.js). It
+         contains no protocol: it lazily loads middleware's deploy bundle,
+         `mw-deploy.js`, from beside the page. Whoever hosts the page puts
+         it there: by hand (README.md), or the container image does
+         (nix/image.nix). -->
+    <link data-trunk rel="copy-file" href="aluda-deploy.js" />
+    <!-- The one compiled payload artifact. Every deployable image is this
+         template with its 56-byte parameter block rewritten in the page
+         (docs/payload-image.md), so the page needs no compiler. Produced
+         by the pre-build hook below. -->
+    <link data-trunk rel="copy-file" href="dist-assets/payload-template.wasm" />
+    <!-- What the deployment serving the page names for the Deploy pane's
+         endpoint and sign-in provider (src/site.rs). Shipped empty: the
+         container image writes its own from its environment at start, and
+         a plain file host can simply edit this one. -->
+    <link data-trunk rel="copy-file" href="config.json" />
+    <style>
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #101010;
+      }
+      #aluda_canvas {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="aluda_canvas"></canvas>
+  </body>
+</html>

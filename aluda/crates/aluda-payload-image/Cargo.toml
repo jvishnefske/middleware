@@ -1,0 +1,25 @@
+[package]
+name = "aluda-payload-image"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+aluda-robot-core = { workspace = true }
+# Binding records and SHA-256 only (`middleware::loader::{binding, sha256}`,
+# both always-built `no_std` modules). This crate is the payload-side half of
+# codegen, so it stays inside docs/middleware-pin.md's build-dependency
+# policy: nothing that hosts or simulates a payload is linked here.
+middleware = { workspace = true }
+
+# Test-only: the P-256 commit-signature contract is asserted against
+# middleware's own verifier (`middleware/trust`), with a P-256 signer
+# standing in for the browser's WebCrypto key. Dev-only, so nothing here
+# reaches a payload or the browser build.
+[dev-dependencies]
+middleware = { workspace = true, features = ["trust"] }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+
+[lints]
+workspace = true

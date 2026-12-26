@@ -1,0 +1,17 @@
+# Raspberry Pi Pico 2 (RP2350) with the payload runtime.
+#
+# Here for contrast, and the contrast is the point: the RP2350 *does*
+# have CAS atomics, so its firmware links wasmi. A rung C4 run cannot
+# speak for this target — the `interpreter` row of its verdict fails on a
+# `micro` measurement — and a rung C3 run can. That asymmetry is what
+# makes `interpreter` a judged row rather than a label.
+name = "rp2350"
+interpreter = "wasmi"
+
+sram_bytes = 532480
+payload_heap_bytes = 393216
+max_memory_bytes = 131072
+max_image_bytes = 65536
+
+provenance = "declared"
+source = "middleware/firmware-rp/src/chip.rs RP2350 (sram 520 KiB, heap 384 KiB, max_memory_bytes 2 * WASM_PAGE, max_image 64 KiB)"

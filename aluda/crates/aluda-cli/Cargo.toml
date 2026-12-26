@@ -1,0 +1,31 @@
+[package]
+name = "aluda-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "aluda"
+path = "src/main.rs"
+
+[features]
+# `aluda deploy`: the C6 remote deploy. On by default so the documented
+# subcommand works out of the box and the repository's gates cover it;
+# `--no-default-features` drops `aluda-hil` and with it the Zenoh stack
+# (tokio, rustls, quinn), leaving the small deterministic tool that
+# docs/middleware-pin.md's build-dependency policy describes.
+default = ["deploy"]
+deploy = ["dep:aluda-hil"]
+
+[dependencies]
+aluda-codegen-wasm = { workspace = true }
+aluda-hil = { workspace = true, optional = true }
+aluda-model = { workspace = true }
+aluda-payload-image = { workspace = true }
+aluda-sil = { workspace = true }
+aluda-sim = { workspace = true }
+clap = { version = "4", features = ["derive"] }
+
+[lints.rust]
+unsafe_code = "forbid"

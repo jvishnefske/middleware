@@ -1,0 +1,51 @@
+[package]
+name = "aluda-pil"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+
+# Its own workspace, and it must be. `wasm-host` picks its interpreter
+# with #[cfg] and wasmi wins when both features are on (deliberately:
+# enabling `micro` somewhere must never change a build that had wasmi).
+# Cargo unifies features across one resolve, so an `aluda-pil` that were a
+# member of the root workspace would, under `cargo test --workspace`,
+# receive a `wasm-host` built with wasmi and run rung C3 a second time
+# while reporting it as C4 — green, and worthless. A separate resolve
+# makes the backend a property of the build; `pil_runs_on_the_micro_
+# interpreter` asserts it anyway, unconditionally and with no skip.
+# See docs/fleet-rung.md §12.5.
+[workspace]
+members = ["."]
+
+[dependencies]
+# The interpreter-free half of an in-process rung: the lock-step engine,
+# the per-tick bit comparison, the RL-019 fuel rule, image resolution and
+# the physical-model layer. Shared with rung C3, so the two rungs cannot
+# drift into comparing two harnesses.
+aluda-rung = { path = "../aluda-rung" }
+aluda-sim = { path = "../aluda-sim" }
+middleware = { path = "../../../middleware" }
+# The whole point of this crate: `micro` with float arithmetic, and no
+# `wasmi` anywhere in the resolve. `default-features = false` is
+# load-bearing — the default is wasmi.
+wasm-host = { path = "../../../middleware/wasm-host", default-features = false, features = [
+  "micro",
+  "micro-float",
+] }
+
+[dev-dependencies]
+toml = "0.8"
+
+# The same policy as the root workspace: no unsafe, and no panicking
+# constructs outside tests.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[lints]
+workspace = true

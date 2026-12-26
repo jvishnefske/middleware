@@ -1,0 +1,24 @@
+# Raspberry Pi Pico (RP2040) with the payload runtime.
+#
+# The headline rung C4 target: thumbv6m-none-eabi has no CAS atomics,
+# which wasmi 2.0 needs, so this chip gets a payload runtime only through
+# `wasm-micro` (middleware/firmware-rp/Cargo.toml, feature `wasm-micro`:
+# "wasmi does not build for it"). Rung C3's bit-identity result is a
+# statement about wasmi and therefore says nothing about this target;
+# rung C4 is the measurement that does.
+name = "rp2040"
+interpreter = "micro"
+
+# Of its 264 KiB of SRAM, 160 KiB are the payload runtime's heap arena;
+# one 64 KiB page of linear memory; images up to 32 KiB, because the
+# runtime keeps a copy of the image while the payload runs.
+sram_bytes = 270336
+payload_heap_bytes = 163840
+max_memory_bytes = 65536
+max_image_bytes = 32768
+
+provenance = "declared"
+source = "middleware/firmware-rp/src/chip.rs RP2040_RUNTIME (heap 160 KiB, max_memory_bytes WASM_PAGE, max_image 32 KiB, sram 264 KiB), beside layout::RP2040's 256 KiB payload store"
+
+# No ns_per_fuel_unit: nobody has run this payload on a Pico, so the
+# worst call's duration is an unknown, not a number derived from 133 MHz.
