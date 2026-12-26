@@ -44,12 +44,12 @@ toml_edit = "0.22"
 libm = "0.2"
 indexmap = { version = "2", default-features = false }
 
-# ../middleware integration (see docs/middleware-pin.md for the ABI contract).
-middleware = { path = "../middleware" }
-wire-core = { path = "../middleware/tools/wire-core" }
-state-table = { path = "../middleware/state-table" }
-wasm-host = { path = "../middleware/wasm-host" }
-payload-sim = { path = "../middleware/tools/payload-sim" }
+# middleware integration: the enclosing repository root (see docs/middleware-pin.md for the ABI contract).
+middleware = { path = ".." }
+wire-core = { path = "../tools/wire-core" }
+state-table = { path = "../state-table" }
+wasm-host = { path = "../wasm-host" }
+payload-sim = { path = "../tools/payload-sim" }
 
 # Core crates: no unsafe anywhere; no unwrap/expect/panic outside tests.
 [workspace.lints.rust]

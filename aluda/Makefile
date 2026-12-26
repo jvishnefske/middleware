@@ -4,8 +4,8 @@
 .PHONY: all test test-pil coverage coverage-pil fmt fmt-check lint wasm image nix-check fuzz clean help
 
 # The twelve workspace members, named one by one. `cargo fmt --all` follows
-# the ../middleware path dependencies and would rewrite that sibling
-# checkout, so formatting is always scoped with -p.
+# the path dependencies into the middleware crates at the repository root,
+# which ci.yml formats on their own, so formatting here is scoped with -p.
 MEMBERS := -p aluda-model -p aluda-ir -p aluda-robot-core -p aluda-sim \
            -p aluda-lower -p aluda-payload-image -p aluda-codegen-wasm \
            -p aluda-rung -p aluda-sil -p aluda-hil -p aluda-app -p aluda-cli
@@ -57,16 +57,19 @@ test-pil:
 	cd $(PIL) && ALUDA_SIL_WASM=$(CURDIR)/$(PIL_IMAGES) \
 		nix develop $(CURDIR) -c cargo test
 
-# Line coverage, gated on the same floor as CI. ../middleware is a path
-# dependency with its own coverage gate in its own CI, so its tree is not
-# part of this number.
+# Line coverage, gated on the same floor as CI. The middleware crates at the
+# repository root are path dependencies with their own coverage gate
+# (ci.yml), so COV_IGNORE leaves every top-level directory but aluda/ out
+# of this number.
 # CARGO_PROFILE_DEV_DEBUG=line-tables-only, as CI sets: coverage maps
 # counters to lines, so full DWARF is dead weight. Measured: 12 GB of
 # instrumented artifacts become 4.8 GB, with the same 82.4% line figure.
+COV_IGNORE := ^$(abspath $(CURDIR)/..)/($(shell git -C .. ls-tree -d --name-only HEAD | grep -vx aluda | paste -sd'|' -))/
+
 coverage: coverage-pil
 	CARGO_PROFILE_DEV_DEBUG=line-tables-only nix develop -c cargo llvm-cov --workspace --no-report
 	nix develop -c cargo llvm-cov report --summary-only \
-		--ignore-filename-regex '/middleware/' --fail-under-lines $(COVERAGE_FLOOR)
+		--ignore-filename-regex '$(COV_IGNORE)' --fail-under-lines $(COVERAGE_FLOOR)
 
 # Rung C4's own coverage gate, in its own workspace.
 .PHONY: coverage-pil
@@ -76,7 +79,7 @@ coverage-pil:
 		CARGO_PROFILE_DEV_DEBUG=line-tables-only \
 		nix develop $(CURDIR) -c cargo llvm-cov --no-report
 	cd $(PIL) && nix develop $(CURDIR) -c cargo llvm-cov report --summary-only \
-		--ignore-filename-regex '/middleware/' --fail-under-lines $(PIL_COVERAGE_FLOOR)
+		--ignore-filename-regex '$(COV_IGNORE)' --fail-under-lines $(PIL_COVERAGE_FLOOR)
 
 # Format the members in place, and rung C4's workspace.
 fmt:

@@ -1,21 +1,5 @@
 {
   "nodes": {
-    "middleware": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1797048831,
-        "narHash": "sha256-xGZNqgFjtr8pLy5CvQ43rU1yyl5Glb62WeTHXgFk/1M=",
-        "owner": "jvishnefske",
-        "repo": "middleware",
-        "rev": "9662e6569d97a07d40938687c954f6282b795c51",
-        "type": "github"
-      },
-      "original": {
-        "owner": "jvishnefske",
-        "repo": "middleware",
-        "type": "github"
-      }
-    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1795911899,
@@ -34,7 +18,6 @@
     },
     "root": {
       "inputs": {
-        "middleware": "middleware",
         "nixpkgs": "nixpkgs",
         "rust-overlay": "rust-overlay"
       }

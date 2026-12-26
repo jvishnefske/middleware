@@ -8,7 +8,7 @@ release = false
 # block to produce a deployable image for any parameter set, and the
 # native build driver patches the same template with the same function
 # (docs/payload-image.md). Built here rather than checked in, so it can
-# never be stale against the toolchain or against ../middleware.
+# never be stale against the toolchain or against the middleware tree.
 #
 # `aluda template` prints the SHA-256 and the block offset; the pane shows
 # both, so what is about to be signed is attributable.

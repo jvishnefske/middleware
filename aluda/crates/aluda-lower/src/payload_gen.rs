@@ -110,7 +110,7 @@ pub fn template_set() -> ParamSet {
 /// version to pin.
 #[derive(Debug, Clone, Copy)]
 pub struct GenerateCfg<'a> {
-    /// The `../middleware` checkout (`mw-payload` lives at
+    /// The middleware repository root (`mw-payload` lives at
     /// `payloads/sdk` under it).
     pub middleware_root: &'a Path,
     /// The aluda checkout (`aluda-robot-core` lives at
@@ -161,7 +161,7 @@ aluda-robot-core = {{ path = "{core}" }}
 # driver asserts the versions agree.
 libm = "={libm}"
 
-# Mirrors ../middleware/payloads/Cargo.toml (the proven-reproducible
+# Mirrors ../payloads/Cargo.toml (the proven-reproducible
 # release recipe for 64 KiB payload images).
 [profile.release]
 opt-level = "z"

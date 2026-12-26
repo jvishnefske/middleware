@@ -26,7 +26,7 @@
 //!
 //! * `payload.wasm` — the `wasm32-unknown-unknown` cdylib, built with the
 //!   release recipe proven reproducible upstream
-//!   (`../middleware/payloads`): `opt-level = "z"`, `lto`,
+//!   (`../payloads`): `opt-level = "z"`, `lto`,
 //!   `panic = "abort"`, `strip`, one codegen unit, a fixed 64 KiB linear
 //!   memory with a 16 KiB shadow stack, `--remap-path-prefix` for every
 //!   involved root, and the vendored multi-root
@@ -88,8 +88,8 @@ pub struct BuiltSet {
 pub enum BuildError {
     /// An I/O error, with the path involved.
     Io(PathBuf, std::io::Error),
-    /// The repository layout is not the expected aluda + sibling
-    /// `../middleware` checkout.
+    /// The repository layout is not the expected middleware repository
+    /// with aluda at `aluda/`.
     Layout(String),
     /// `template/Cargo.lock` resolves a different `libm` than the aluda
     /// workspace `Cargo.lock` (rule K violation; regenerate the template).
@@ -144,12 +144,13 @@ fn aluda_root() -> Result<PathBuf, BuildError> {
         .ok_or_else(|| BuildError::Layout("cannot locate the aluda root".into()))
 }
 
-/// The sibling `../middleware` checkout (see `docs/middleware-pin.md`).
+/// The middleware repository root: aluda is its `aluda/` directory (see
+/// `docs/middleware-pin.md`).
 fn middleware_root(aluda: &Path) -> Result<PathBuf, BuildError> {
-    let parent = aluda
+    let mw = aluda
         .parent()
-        .ok_or_else(|| BuildError::Layout("aluda root has no parent".into()))?;
-    let mw = parent.join("middleware");
+        .ok_or_else(|| BuildError::Layout("aluda root has no parent".into()))?
+        .to_path_buf();
     if mw.join("payloads").join("sdk").is_dir() {
         Ok(mw)
     } else {

@@ -328,10 +328,9 @@ mod tests {
 
     use super::*;
 
-    /// The sibling middleware checkout: a path dependency of this
-    /// workspace, so it is always beside this one.
+    /// The middleware repository root: this workspace sits in it, at aluda/.
     fn middleware_dir() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../middleware")
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
     }
 
     #[test]

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### aluda moves in
+
+- `aluda/` is the model-based development environment that was `jvishnefske/aludaModelBasedDevelopment`, brought in by `git subtree` so its history stays (`git log -- aluda`). It is its own cargo workspace, excluded from the root one like the firmware workspaces, and depends on the middleware crates here by path (`..`) instead of a sibling `../middleware` checkout, so every pull request builds aluda against the middleware of the same commit.
+- Its CI is `.github/workflows/aluda.yml` (tests, coverage, lint, the C4/C6 rungs, wasm, the nix image), `aluda-image.yml` (ghcr image), its two fuzz targets in `fuzz.yml`, and its three workspaces in the Format job. Its nightly run against middleware's main is gone: there is nothing left to drift.
+- `aluda/flake.nix` builds against the repository root of the same commit (`self.sourceInfo`) instead of a `middleware` flake input.
+
 ### `mwctl auth`: configurable audience
 
 - New optional `MW_AUTH_AUDIENCE`: a client id that `mwctl auth login` adds to the scope as `audience:server:client_id:<id>`, so a Dex access token carries that audience (e.g. for the admin server's enrolment). Unset, the scope is unchanged.

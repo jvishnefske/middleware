@@ -108,7 +108,7 @@ impl ZenohListener {
 /// Where the middleware checkout and its two binaries live.
 #[derive(Debug, Clone)]
 pub struct MiddlewareTools {
-    /// The middleware repository root (`../middleware` by default).
+    /// The middleware repository root (the repository this workspace sits in, by default).
     pub repo: PathBuf,
     /// `mw-posix-node` binary.
     pub node: PathBuf,
@@ -117,7 +117,7 @@ pub struct MiddlewareTools {
 }
 
 impl MiddlewareTools {
-    /// Resolves the middleware checkout next to this workspace
+    /// Resolves the middleware repository that holds this workspace
     /// (`ALUDA_HIL_MIDDLEWARE` overrides) and its debug binaries
     /// (`ALUDA_HIL_NODE_BIN` / `ALUDA_HIL_MWCTL_BIN` override).
     ///
@@ -127,7 +127,7 @@ impl MiddlewareTools {
     pub fn resolve() -> Result<Self, HilError> {
         let repo = match std::env::var_os("ALUDA_HIL_MIDDLEWARE") {
             Some(d) if !d.is_empty() => PathBuf::from(d),
-            _ => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../middleware"),
+            _ => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."),
         };
         let repo = repo.canonicalize().unwrap_or(repo);
         if !repo.is_dir() {

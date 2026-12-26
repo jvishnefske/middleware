@@ -1,12 +1,13 @@
-# Publish the web-app image to ghcr.io/jvishnefske/aluda-app:<short rev> and
-# sign it keyless with cosign (identity = this workflow on refs/heads/main).
-name: publish-image
+# Publish aluda's web-app image to ghcr.io/jvishnefske/aluda-app:<short rev>
+# and sign it keyless with cosign (identity = this workflow on
+# refs/heads/main). The image is built by aluda/flake.nix.
+name: aluda-image
 on:
   push:
     branches: [main]
   workflow_dispatch:
 concurrency:
-  group: publish-image
+  group: aluda-image
   cancel-in-progress: false
 permissions:
   contents: read
@@ -20,6 +21,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: DeterminateSystems/nix-installer-action@c8249a3f7a40404c74628cf4686960563414c544 # main
       - name: build, push, sign
+        working-directory: aluda
         env:
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}

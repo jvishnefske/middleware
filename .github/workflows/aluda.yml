@@ -1,35 +1,29 @@
-# Rust CI for the aluda rewrite (crates/*).
+# CI for aluda (aluda/crates/*), the model-based development environment
+# that lowers TOML system models to payloads for this repository's runtime.
 #
-# Merge gates: Tests, Coverage, Format, Lint, Mesh rung (C6), PIL rung
-# (C4). "Wasm + app"
-# keeps the deployable artifact building, and "Web image (nix)" keeps the
-# container image that serves it building and its entry point tested. Every job needs the middleware checkout
-# below, because the workspace references ../middleware via path
-# dependencies -- even `cargo fmt`, which has to resolve the manifest.
+# Merge gates: Tests, Coverage, Lint, Mesh rung (C6), PIL rung (C4).
+# "Wasm + app" keeps the deployable artifact building, and "Web image (nix)"
+# keeps the container image that serves it building and its entry point
+# tested. Formatting of aluda's workspaces is in ci.yml's Format job, with
+# every other workspace in the tree.
 #
-# The middleware checkout tracks its `main` branch -- there is no commit
-# pin here on purpose. The real compatibility contract is
-# docs/middleware-pin.md (payload ABI 10 and friends); if middleware main
-# drifts past that contract, these jobs are supposed to break. They only run
-# when this repository changes, so a middleware change that breaks aluda stays
-# unseen until the next push here; the nightly `schedule` below surfaces it
-# within a day, while the middleware change is still the latest one.
+# aluda's workspace depends on the middleware crates at the repository root
+# by path, so every pull request here builds aluda against the middleware
+# of the same commit: a middleware change that breaks aluda fails on its own
+# pull request. docs/middleware-pin.md still records the payload ABI aluda
+# is written against.
 
-name: rust
+name: aluda
 
 on:
   push:
     branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
-  # Middleware main moves without a push here: run against it every night, and
-  # on demand.
-  schedule:
-    - cron: "17 7 * * *"
   workflow_dispatch:
 
 concurrency:
-  group: rust-${{ github.ref }}
+  group: aluda-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -48,15 +42,7 @@ jobs:
     # otherwise sit for the runner's six-hour default.
     timeout-minutes: 45
     steps:
-      # This repo and middleware as siblings: the workspace references
-      # ../middleware via path dependencies.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: aluda
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: jvishnefske/middleware
-          path: middleware
 
       # Pinned to the commit `@master` resolved to, so a change to the
       # action cannot silently break the gate. The toolchain itself
@@ -70,7 +56,7 @@ jobs:
         with:
           workspaces: |
             aluda
-            middleware
+            .
 
       # The aluda-hil rig drives mw-posix-node over a socat PTY pair.
       - name: Install socat
@@ -80,12 +66,11 @@ jobs:
       # the several-minute cold build a visible step rather than time
       # spent inside a test, and gets it cached as its own workspace.
       # `--features mwctl/zenoh` even for the C5 rung: `mwctl` is one
-      # shared binary at middleware/target/debug/mwctl, so a default build
+      # shared binary at target/debug/mwctl, so a default build
       # and a zenoh build would relink over each other. The feature only
       # adds the `--zenoh` code path and changes nothing about `--port`,
       # and the C5 argv is pinned token for token by `c5_argv_is_unchanged`.
       - name: Build middleware rig tools
-        working-directory: middleware
         run: cargo build --locked -p mw-posix-node -p mwctl --features mwctl/zenoh
 
       # `cargo test --workspace` includes the C6 mesh tests, which bring up
@@ -126,9 +111,9 @@ jobs:
   # "posix-node: a signed deploy straight off the mesh". Before it, signed
   # `sys/loader/*` and `sys/payload/start|stop` were Denied over the mesh
   # (docs/fleet-rung.md §7) and the end-to-end tests failed rather than
-  # skipped — deliberately, because they assert that contract. The
-  # workspace tracks middleware main with no commit pin, so if that change
-  # is ever reverted these tests are the ones that say so.
+  # skipped — deliberately, because they assert that contract. aluda
+  # builds against the middleware of the same commit, so if that change is
+  # ever reverted these tests fail on the pull request that reverts it.
   mesh:
     name: Mesh rung (C6)
     runs-on: ubuntu-latest
@@ -138,12 +123,6 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: aluda
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: jvishnefske/middleware
-          path: middleware
 
       # wasm32 because the C6 tests build the payload images: the deploy is
       # of a real generated `payload.wasm`, not a fixture. Without the
@@ -158,7 +137,7 @@ jobs:
         with:
           workspaces: |
             aluda
-            middleware
+            .
           key: mesh
 
       # The out-of-band `trust claim` goes over a socat PTY: claiming is
@@ -175,7 +154,6 @@ jobs:
       # `--zenoh` at all. The rig probes the capability anyway
       # (AL-FLT-10), so a missed feature flag here is reported as such.
       - name: Build middleware rig tools (zenoh-capable mwctl)
-        working-directory: middleware
         run: cargo build --locked -p mw-posix-node -p mwctl --features mwctl/zenoh
 
       - name: C6 mesh tests
@@ -195,12 +173,6 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: aluda
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: jvishnefske/middleware
-          path: middleware
 
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
@@ -212,7 +184,7 @@ jobs:
         with:
           workspaces: |
             aluda
-            middleware
+            .
           # Instrumented objects: a cache of their own, apart from the
           # tests'.
           key: coverage
@@ -228,7 +200,6 @@ jobs:
       # plain: instrumenting mw-posix-node would slow it enough to
       # threaten the §7.5 C5 latency tolerances the HIL verdict asserts.
       - name: Build middleware rig tools
-        working-directory: middleware
         run: cargo build --locked -p mw-posix-node -p mwctl --features mwctl/zenoh
 
       # `cargo test --workspace` includes the C6 mesh tests, which bring up
@@ -241,10 +212,9 @@ jobs:
       # One instrumented run, then two reports from its data: the
       # per-file table in the job summary, and the gate.
       #
-      # ../middleware is a path dependency, not code this repo tests or
-      # ships; it has its own coverage gate in its own CI. Without the
-      # filter its tree would dominate the number and this floor would
-      # move with middleware main rather than with aluda.
+      # The middleware crates at the repository root are path
+      # dependencies with their own coverage gate (ci.yml). COV_IGNORE
+      # leaves them out, so this floor moves with aluda alone.
       # `line-tables-only` because coverage maps counters to *lines*, so
       # full DWARF is dead weight here -- and dead weight that filled the
       # runner's disk. Measured on this workspace: the instrumented tree
@@ -252,6 +222,13 @@ jobs:
       # each; the egui ones link everything), and line coverage comes out
       # at 82.45% either way. Without it the job dies mid-build with
       # `No space left on device` before it can report anything.
+      # Everything at the repository root but aluda/ is middleware's, and
+      # is gated by ci.yml's coverage job.
+      - name: Coverage scope (aluda/ only)
+        run: |
+          dirs=$(git ls-tree -d --name-only HEAD | grep -vx aluda | paste -sd'|' -)
+          echo "COV_IGNORE=^${GITHUB_WORKSPACE}/(${dirs})/" >> "$GITHUB_ENV"
+
       - name: Run tests with coverage
         working-directory: aluda
         env:
@@ -264,7 +241,7 @@ jobs:
           {
             echo '## Line coverage (aluda crates)'
             echo '```'
-            cargo llvm-cov report --summary-only --ignore-filename-regex '/middleware/'
+            cargo llvm-cov report --summary-only --ignore-filename-regex "$COV_IGNORE"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -277,66 +254,22 @@ jobs:
       # falls by several points.
       - name: Line coverage floor
         working-directory: aluda
-        run: cargo llvm-cov report --ignore-filename-regex '/middleware/' --fail-under-lines 85
+        run: cargo llvm-cov report --ignore-filename-regex "$COV_IGNORE" --fail-under-lines 85
 
       - name: Cobertura report
         working-directory: aluda
-        run: cargo llvm-cov report --cobertura --output-path cobertura.xml --ignore-filename-regex '/middleware/'
+        run: cargo llvm-cov report --cobertura --output-path cobertura.xml --ignore-filename-regex "$COV_IGNORE"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-cobertura
           path: aluda/cobertura.xml
 
-  format:
-    name: Format
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: aluda
-      # Not built here, but `cargo fmt` still resolves the manifest's
-      # ../middleware path dependencies.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: jvishnefske/middleware
-          path: middleware
-
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
-        with:
-          toolchain: "1.95.0"
-          components: rustfmt
-
-      # Each member by name rather than `--all`: `cargo fmt --all` follows
-      # the path dependencies into ../middleware and would check (and, run
-      # without --check, rewrite) a separate repository's tree.
-      - name: cargo fmt --check
-        working-directory: aluda
-        run: |
-          cargo fmt --check \
-            -p aluda-model -p aluda-ir -p aluda-robot-core -p aluda-sim \
-            -p aluda-lower -p aluda-payload-image -p aluda-codegen-wasm \
-            -p aluda-rung -p aluda-sil -p aluda-hil -p aluda-app -p aluda-cli
-
-      # Rung C4 is its own cargo workspace (docs/fleet-rung.md §12.5), so
-      # it needs its own invocation. It compiles one file of aluda-sil's
-      # (`src/session.rs`, shared by both rung crates), which the job
-      # above has already checked.
-      - name: cargo fmt --check (rung C4 workspace)
-        working-directory: aluda/crates/aluda-pil
-        run: cargo fmt --check
-
   lint:
     name: Lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: aluda
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: jvishnefske/middleware
-          path: middleware
 
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
@@ -379,12 +312,6 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: aluda
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: jvishnefske/middleware
-          path: middleware
 
       # wasm32 because the reference payload images are built here: the
       # rung runs a real generated payload.wasm, not a fixture.
@@ -448,6 +375,10 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: cargo-llvm-cov@0.9.3
+      - name: Coverage scope (aluda/ only)
+        run: |
+          dirs=$(git ls-tree -d --name-only HEAD | grep -vx aluda | paste -sd'|' -)
+          echo "COV_IGNORE=^${GITHUB_WORKSPACE}/(${dirs})/" >> "$GITHUB_ENV"
       - name: Rung C4 line coverage floor
         working-directory: aluda/crates/aluda-pil
         env:
@@ -458,23 +389,17 @@ jobs:
           {
             echo '## Line coverage (rung C4 workspace)'
             echo '```'
-            cargo llvm-cov report --summary-only --ignore-filename-regex '/middleware/'
+            cargo llvm-cov report --summary-only --ignore-filename-regex "$COV_IGNORE"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           cargo llvm-cov report --summary-only \
-            --ignore-filename-regex '/middleware/' --fail-under-lines 72
+            --ignore-filename-regex "$COV_IGNORE" --fail-under-lines 72
 
   wasm:
     name: Wasm + app
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: aluda
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: jvishnefske/middleware
-          path: middleware
 
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
@@ -527,10 +452,9 @@ jobs:
   # CSP hashes against an independent computation, and lint what is not
   # Rust (nixfmt, ruff, shellcheck).
   #
-  # No sibling checkout here: the flake names middleware as an input and
-  # flake.lock records the revision (docs/middleware-pin.md, "The Nix
-  # build"). The toolchain, trunk, wasm-bindgen and the linters all come
-  # from flake.lock as well, so nothing in this job floats.
+  # aluda/flake.nix takes the middleware source from the repository root
+  # (`self.sourceInfo`), so the image is built from the same commit. The toolchain, trunk, wasm-bindgen and the linters come from
+  # aluda/flake.lock, so nothing in this job floats.
   image:
     name: Web image (nix)
     runs-on: ubuntu-latest
@@ -541,6 +465,7 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
 
       - name: Flake checks (entry point, CSP hashes, lint)
+        working-directory: aluda
         run: |
           nix build --no-link --print-build-logs \
             .#checks.x86_64-linux.serve \
@@ -548,4 +473,5 @@ jobs:
             .#checks.x86_64-linux.lint
 
       - name: Image builds
+        working-directory: aluda
         run: nix build --no-link --print-build-logs .#image-aluda-app

@@ -192,7 +192,7 @@ aluda deploy takes one of two forms:
 
   a board on a USB serial cable (reach, pin the key, upload, run, judge):
       aluda deploy --port <TTY> [--key <KEYFILE> | --pkcs11 <LABEL>]
-    <TTY>      the board's serial port; in ../middleware, `just discover usb` names it
+    <TTY>      the board's serial port; at the repository root, `just discover usb` names it
 
   a remote node through the mesh router (rung C6):
       aluda deploy --node <ID> --creds <DIR> [--key <KEYFILE> | --pkcs11 <LABEL>] \

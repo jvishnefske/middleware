@@ -3,21 +3,11 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    # Prebuilt upstream Rust toolchains; same pin style as ../middleware so
+    # Prebuilt upstream Rust toolchains; same pin style as the root flake so
     # the 1.95.0 toolchain already in the local store is reused.
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
-    };
-    # The sibling the workspace's path dependencies name (`../middleware`),
-    # as source: the packages below lay it out beside this tree. CI and a
-    # local checkout track middleware's main (docs/middleware-pin.md pins
-    # the contract, not a commit); a Nix build needs one exact tree, and
-    # flake.lock is where it is recorded. `nix flake update middleware`
-    # moves it.
-    middleware = {
-      url = "github:jvishnefske/middleware";
-      flake = false;
     };
   };
 
@@ -26,9 +16,13 @@
       self,
       nixpkgs,
       rust-overlay,
-      middleware,
     }:
     let
+      # The middleware tree the workspace's path dependencies name: the
+      # root of the repository this flake sits in (`self` is its aluda/
+      # subdirectory), so the packages below build against the same commit.
+      middleware = self.sourceInfo.outPath;
+
       systems = [
         "x86_64-linux"
         "aarch64-linux"
@@ -48,7 +42,7 @@
           )
         );
 
-      # Pinned to match ../middleware (nix/rust.nix); wasm32 for payloads,
+      # Pinned to match the root flake (1.95.0); wasm32 for payloads,
       # the sim kernel and the egui app (trunk build).
       rustToolchain =
         pkgs:
@@ -124,7 +118,7 @@
             # images are tagged).
             tag = self.shortRev or "dev";
             revision = self.rev or "dirty";
-            source = "https://github.com/jvishnefske/aludaModelBasedDevelopment";
+            source = "https://github.com/jvishnefske/middleware";
           };
         in
         {

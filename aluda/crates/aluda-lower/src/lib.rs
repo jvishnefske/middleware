@@ -12,7 +12,7 @@
 //!   middleware `main` (PR jvishnefske/middleware#44, merge `b37359e`),
 //!   so the route is unblocked upstream; wiring the expression lowering
 //!   is future work, and until then [`lower`] returns an error saying so.
-//!   Note the local `../middleware` checkout must include that merge for
+//!   Note the middleware tree must include that merge for
 //!   the ops to be visible here.
 //! * [`payload_gen`] — the shared-core payload generator — is the **plan
 //!   of record for the robot** under the RL-009 fallback clause: it
@@ -24,7 +24,7 @@
 pub mod payload_gen;
 
 // The compilation backend; kept as a dependency so that this crate fails
-// to build loudly if ../middleware/tools/wire-core drifts out from under us.
+// to build loudly if ../tools/wire-core drifts out from under us.
 use wire_core as _;
 
 /// Lower an aluda IR module to a middleware wasm payload byte stream.

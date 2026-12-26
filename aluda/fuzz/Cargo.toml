@@ -9,8 +9,8 @@ license = "MIT"
 cargo-fuzz = true
 
 # Its own workspace: never a member of the root one (built with nightly and
-# libFuzzer instrumentation only). Like the root, it needs ../middleware
-# checked out beside this repository.
+# libFuzzer instrumentation only). Like the root, it builds against the
+# middleware tree that holds it.
 [workspace]
 
 [dependencies]

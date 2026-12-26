@@ -220,7 +220,7 @@ fn reach(ctl: &Ctl, port: &Path) -> Result<NodeInfo, HilError> {
     if let Some(abi) = abi_mismatch(&text) {
         return Err(HilError::Deploy(format!(
             "the board on {} is on another ABI ({abi}): this checkout's payloads would not \
-             load. Install the current firmware first — in ../middleware: `just provision` \
+             load. Install the current firmware first — at the repository root: `just provision` \
              (a Linux board: write the current image to its card)",
             port.display()
         )));

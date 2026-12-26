@@ -23,7 +23,7 @@ nix develop -c cargo run -p aluda-cli -- --help
 make wasm
 ```
 
-The workspace depends on a sibling checkout of [`middleware`](https://github.com/jvishnefske/middleware) at `../middleware` (path dependencies; compatibility contract in `docs/middleware-pin.md`).
+aluda lives at `aluda/` in the [`middleware`](https://github.com/jvishnefske/middleware) repository and depends on the middleware crates at the repository root by path, so it always builds against the middleware of the same commit (the payload ABI it targets is recorded in `docs/middleware-pin.md`). Its history before the move is in this directory's `git log`; the old `aludaModelBasedDevelopment` repository is where it came from.
 
 ## Key Features
 
@@ -43,8 +43,8 @@ Three steps, and the third is one command:
 # 1. the board runs middleware and its serial cable is plugged in
 #    (a Linux board: write the release image to its card and power it on)
 
-# 2. find its port — in the sibling checkout
-cd ../middleware && just discover usb
+# 2. find its port — at the repository root
+cd .. && just discover usb
 #      1  usb   /dev/ttyUSB1   linux-aarch64  26.11.21 ABI v10 payload empty
 
 # 3. deploy, run the scenario, get the verdict
@@ -178,12 +178,12 @@ page imports middleware's signed browser upload
 (`web/src/device/upload.ts` `trustedUpload`), which drives Web Serial
 and the loader's begin/chunk/commit sequence; `crates/aluda-app/aluda-deploy.js`
 is the whole of aluda's side of that boundary and contains no protocol.
-To have it available, build the bundle from the sibling checkout and put
+To have it available, build the bundle from the repository's `web/` and put
 it beside the page:
 
 ```bash
-cd ../middleware/web && npm ci && npm run build:deploy
-cp dist-deploy/mw-deploy.js ../../aludaModelBasedDevelopment/crates/aluda-app/dist/
+cd ../web && npm ci && npm run build:deploy
+cp dist-deploy/mw-deploy.js ../aluda/crates/aluda-app/dist/
 ```
 
 Without the bundle the page still runs: the Deploy pane generates and
@@ -331,8 +331,8 @@ sequencing the shared `target/` dir forces.
 Note that `cargo fmt` is now a merge gate (the `Format` job), so the tree is
 kept rustfmt-clean; the workflow files still carry the older "never run cargo
 fmt" rule and need updating. Always scope it to the ten members with `-p`
-(`make fmt`): `cargo fmt --all` follows the `../middleware` path dependencies
-and rewrites that sibling checkout.
+(`make fmt`): `cargo fmt --all` follows the path dependencies into the
+middleware crates at the repository root, which ci.yml formats on their own.
 
 | Workflow | Use |
 | --- | --- |
@@ -342,7 +342,7 @@ and rewrites that sibling checkout.
 ## Requirements
 
 - Nix (flakes enabled) — provides the pinned Rust 1.95.0 toolchain, wasm32 target, and trunk
-- A sibling checkout of `middleware` at `../middleware`
+- The rest of this repository: aluda builds against the middleware crates at its root
 
 ## License
 

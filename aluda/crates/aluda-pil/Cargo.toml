@@ -25,11 +25,11 @@ members = ["."]
 # drift into comparing two harnesses.
 aluda-rung = { path = "../aluda-rung" }
 aluda-sim = { path = "../aluda-sim" }
-middleware = { path = "../../../middleware" }
+middleware = { path = "../../.." }
 # The whole point of this crate: `micro` with float arithmetic, and no
 # `wasmi` anywhere in the resolve. `default-features = false` is
 # load-bearing — the default is wasmi.
-wasm-host = { path = "../../../middleware/wasm-host", default-features = false, features = [
+wasm-host = { path = "../../../wasm-host", default-features = false, features = [
   "micro",
   "micro-float",
 ] }

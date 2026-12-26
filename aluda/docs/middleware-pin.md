@@ -1,16 +1,16 @@
 # Middleware ABI pin
 
-aluda payloads run inside [`jvishnefske/middleware`](https://github.com/jvishnefske/middleware)
-(checked out as a sibling directory, `../middleware`). **We pin the
-contract, not a commit**: the workspace builds against whatever
-`../middleware` checkout is present (CI tracks its `main`), and this file
+aluda payloads run inside [`jvishnefske/middleware`](https://github.com/jvishnefske/middleware),
+and aluda now lives in that repository at `aluda/`. **We pin the
+contract, not a commit**: the workspace builds against the middleware
+crates of the same commit (the repository root, `..`), and this file
 records the ABI surface aluda is written against. If the constants below
-change upstream, that is a contract break and must be handled per the
-upgrade policy — a stale commit hash alone is not.
+change, that is a contract break and must be handled per the upgrade
+policy, in the same pull request that changes them.
 
 ## Pinned contract (ABI 10)
 
-From `../middleware/src/wasm_abi.rs`:
+From `../src/wasm_abi.rs` (the repository root's `src/wasm_abi.rs`):
 
 | Constant | Value | Where |
 | --- | --- | --- |
@@ -90,26 +90,18 @@ above) requires:
 This hash is informational — a record of what was on disk when this
 contract was written down — not a pin.
 
-A local `../middleware` checkout may sit on a feature branch rather than
-`main` (it did when this was written: `fleet/phase1`). The ABI contract
-above is stable across that, but *newly landed* upstream features can be
-absent locally while CI, which checks out the default branch, has them —
-`wire-core`'s `Op::Atan2`/`Op::Tanh` (merged as `b37359e`) is the current
-example, and it is what gates the generic expression-lowering route in
-`aluda-lower`. `.claude/workflows/aluda-gate.js` checks for exactly this
-drift; when a path-dep feature seems missing, check the sibling
-checkout's branch before suspecting the code.
+Before the move into this repository, aluda was a separate repository
+built against a sibling `../middleware` checkout, which could sit on a
+different branch than CI's. That drift is gone: aluda and the middleware
+crates it uses are now always the same commit.
 
 ## The Nix build
 
 `flake.nix` builds the web app and its container image
-(`packages.*.aluda-app-dist`, `image-aluda-app`) in a sandbox, where there
-is no sibling checkout to track. There the middleware tree is a flake
-input and `flake.lock` records one revision of it; `nix flake update
-middleware` moves it. That is a build input being reproducible, not a
-second compatibility contract: the contract is still the table above, and
-cargo, CI and every test still build against `../middleware` as checked
-out. The same revision supplies the page's `mw-deploy.js`
+(`packages.*.aluda-app-dist`, `image-aluda-app`) in a sandbox. There the
+middleware tree is `self.sourceInfo`, the root of the same commit's
+source, so the sandboxed build and cargo, CI and every test build
+against the same middleware. The same revision supplies the page's `mw-deploy.js`
 (`nix/mw-deploy.nix`), so the bundle and the constants the page was
 compiled against come from one tree.
 
@@ -123,7 +115,7 @@ The shared-core payload generator (`aluda_lower::payload_gen` +
 `aluda-codegen-wasm`) builds against these middleware surfaces:
 
 - **mw-payload SDK ABI**: generated crates depend on the payload SDK at
-  `../middleware/payloads/sdk` and export the ABI-10 entry points; the
+  `../payloads/sdk` and export the ABI-10 entry points; the
   runtime's name-and-signature import check is what makes the append-only
   guarantee usable.
 - **`mw.channels` v1**: each image declares three channels — `pose` (in,
@@ -136,7 +128,7 @@ The shared-core payload generator (`aluda_lower::payload_gen` +
   `wasm_host::Payload::instantiate_bound` in SIL tests and `mwctl bind`
   on hardware.
 - **Reproducibility wrapper**: builds reuse the upstream
-  `../middleware/payloads` release recipe (opt-level `z`, lto, abort,
+  `../payloads` release recipe (opt-level `z`, lto, abort,
   strip, fixed memory layout, `--remap-path-prefix`) with the vendored
   multi-root `scripts/rustc-stable-metadata.sh` as `RUSTC_WRAPPER`, so
   the emitted `payload.wasm` is byte-identical across checkout paths;
@@ -365,7 +357,7 @@ the https-or-localhost rule a bearer may be posted over
 (`web/src/trust/oidc.ts` `urlOk`, itself mirroring `auth.rs`'s
 `check_url`), the refusal wordings that distinguish an expired sign-in
 from a dropped link, and §7's measured figures. Three tests assert those
-against the sibling checkout rather than trusting them
+against the middleware tree rather than trusting them
 (`the_sign_in_wordings_are_middlewares`,
 `the_measured_endpoint_figures_are_the_pinned_ones`,
 `the_deploy_keys_are_middlewares_own_constants`), so an upstream

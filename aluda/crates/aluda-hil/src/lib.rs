@@ -288,7 +288,7 @@ impl fmt::Display for HilError {
             HilError::BoardSilent { port, detail } => write!(
                 f,
                 "no board answered on {}: {detail}\n\
-                 next: in ../middleware run `just discover usb` — it lists every board on USB \
+                 next: at the repository root run `just discover usb` — it lists every board on USB \
                  with its port and what it needs. A board that was just powered on may still be \
                  booting (run this again in a few seconds); a port another program has open \
                  (a terminal, a second mwctl) answers nobody; a port you may not open needs \
@@ -307,7 +307,7 @@ impl fmt::Display for HilError {
                  next: sign with the key it was claimed with (`--key <that file>`, `--pkcs11 \
                  <LABEL>`, or MW_SIGNER; `mwctl key pub <file>` and `mwctl signer` print a \
                  public key to compare). To pin a new key the old record has to go, which \
-                 needs presence, not a signature: in ../middleware `just provision erase \
+                 needs presence, not a signature: at the repository root `just provision erase \
                  <index>` where the board supports it, or on a Linux board stop mw-posix-node \
                  and delete the trust record in its state directory.",
                 port.display()
@@ -328,7 +328,7 @@ impl fmt::Display for HilError {
                 f,
                 "no signer flag was given, and {} is too old to name a default signer: it has \
                  no `signer` command, so MW_SIGNER and its config file mean nothing to it. \
-                 Pass --key <KEYFILE> or --pkcs11 <LABEL>, or update mwctl (in ../middleware: \
+                 Pass --key <KEYFILE> or --pkcs11 <LABEL>, or update mwctl (at the repository root: \
                  `cargo build -p mwctl`).",
                 mwctl.display()
             ),

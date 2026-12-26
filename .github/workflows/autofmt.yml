@@ -33,6 +33,9 @@ jobs:
       formatters: cargo-fmt
       cargo-manifests: >-
         Cargo.toml
+        aluda/Cargo.toml
+        aluda/crates/aluda-pil/Cargo.toml
+        aluda/fuzz/Cargo.toml
         bootloader-nrf52/Cargo.toml
         firmware/Cargo.toml
         firmware-esp8266/Cargo.toml

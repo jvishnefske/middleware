@@ -2,7 +2,7 @@
 //!
 //! The run takes about 15 s of wall clock (1500 ticks at Ts = 10 ms) plus
 //! rig bring-up. On a first run the test also builds the middleware
-//! binaries (`cargo build -p mw-posix-node -p mwctl` in `../middleware` —
+//! binaries (`cargo build -p mw-posix-node -p mwctl` at the repository root —
 //! several minutes cold) and the three payload images
 //! (`aluda-codegen-wasm`, unless `ALUDA_SIL_WASM` points at a build).
 //!

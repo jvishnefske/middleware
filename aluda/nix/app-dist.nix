@@ -4,8 +4,10 @@
 #
 # Three things make this more than `trunk build`:
 #
-# - The workspace names `../middleware` by path, so the two source trees are
-#   laid out as siblings, the way README.md and CI check them out.
+# - The workspace names the middleware crates at the repository root by
+#   path (`..`), so the middleware tree is laid out first and this
+#   workspace's filtered source is put in it at `aluda/`, as in the
+#   repository.
 # - trunk's pre-build hook builds the template payload image, which runs a
 #   second, nested `cargo build --locked` of a generated crate with its own
 #   lock file (crates/aluda-codegen-wasm/template/Cargo.lock). Both lock
@@ -72,12 +74,14 @@ stdenv.mkDerivation {
   buildPhase = ''
     runHook preBuild
 
-    cp -r ${src} aluda
     cp -r ${middlewareSrc} middleware
-    chmod -R u+w aluda middleware
+    chmod -R u+w middleware
+    rm -rf middleware/aluda
+    cp -r ${src} middleware/aluda
+    chmod -R u+w middleware/aluda
     # RUSTC_WRAPPER for the nested payload build; /usr/bin/env is not in
     # the sandbox.
-    patchShebangs aluda/scripts
+    patchShebangs middleware/aluda/scripts
 
     # One vendor directory for both lock files (they agree wherever they
     # overlap: `libm` is checked by the build driver itself).
@@ -99,7 +103,7 @@ stdenv.mkDerivation {
     directory = "$PWD/vendor"
     EOF
 
-    (cd aluda/crates/aluda-app && trunk build --release)
+    (cd middleware/aluda/crates/aluda-app && trunk build --release)
 
     runHook postBuild
   '';
@@ -109,7 +113,7 @@ stdenv.mkDerivation {
   doCheck = true;
   checkPhase = ''
     runHook preCheck
-    dist=aluda/crates/aluda-app/dist
+    dist=middleware/aluda/crates/aluda-app/dist
     for f in index.html aluda-deploy.js payload-template.wasm config.json; do
       test -s "$dist/$f" || { echo "dist is missing $f" >&2; exit 1; }
     done
@@ -119,7 +123,7 @@ stdenv.mkDerivation {
 
   installPhase = ''
     runHook preInstall
-    cp -r aluda/crates/aluda-app/dist $out
+    cp -r middleware/aluda/crates/aluda-app/dist $out
     python3 ${./csp-hashes.py} $out/index.html $cspHashes
     runHook postInstall
   '';
