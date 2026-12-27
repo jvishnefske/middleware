@@ -67,6 +67,18 @@ SEEN_LOCK = threading.Lock()
 CFG: dict = {}
 
 
+def node_name(cn: str) -> str | None:
+    """The node name `cn` names, or None when it is not one.
+
+    A node name is `kd240-` and 16 lowercase hex digits. The answer is
+    rebuilt from the number those digits spell rather than passed through,
+    so what reaches mw-pki's command line is made here, by this format,
+    and cannot carry anything the client put in the request."""
+    if not CN.fullmatch(cn):
+        return None
+    return f"kd240-{int(cn[6:], 16):016x}"
+
+
 def log(msg: str) -> None:
     print(f"admin: {msg}", file=sys.stderr, flush=True)
 
@@ -229,9 +241,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, {"error": "expected {cn, csr}"})
         if rid is not None and not (isinstance(rid, str) and REQUEST_ID.fullmatch(rid)):
             return self.reply(400, {"error": "request_id must be 8-64 of [A-Za-z0-9-]"})
-        if not CN.fullmatch(cn):
+        node = node_name(cn)
+        if node is None:
             log(f"refused: {email} asked for CN {cn[:40]!r}")
             return self.reply(400, {"error": "the CN must be kd240-<16 lowercase hex digits>"})
+        # From here on the CN is the one rebuilt from its number, never the
+        # request's own text: it goes on mw-pki's command line.
+        cn = node
         if "BEGIN CERTIFICATE REQUEST" not in csr:
             return self.reply(400, {"error": "csr is not a PEM certificate request"})
         with SEEN_LOCK:

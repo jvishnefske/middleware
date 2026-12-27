@@ -30,8 +30,10 @@
 #     populate the cache the pull-request runs read.
 #   - A `changes` job that analyses only the languages a pull request
 #     touches, so a pull request with no Python skips the Python job.
-#   - `concurrency`, so a second push to a branch cancels the first rather
-#     than queueing behind it, and `timeout-minutes` on every job.
+#   - `concurrency`, so a second push to a pull request cancels the first
+#     rather than queueing behind it, and `timeout-minutes` on every job.
+#     Runs on main, the schedule and manual runs are never cancelled: see
+#     the note on `concurrency` below.
 #
 # Rust is the exception, and it runs on main, on the schedule and on a
 # manual run -- not on pull requests. Two measured attempts at gating a
@@ -71,9 +73,18 @@ on:
     - cron: "27 4 * * 1"
   workflow_dispatch:
 
+# Only a pull request's superseded runs are cancelled. A pull request's
+# runs share one group per ref, so a second push to it cancels the first.
+# Every other run -- a push to main, the schedule, a manual run -- gets a
+# group of its own (its run id), so nothing cancels it, running or queued:
+# with one shared group and `cancel-in-progress: false`, Actions would still
+# cancel a queued run as soon as a newer one queued behind it. Of the 70
+# runs on main from 6 to 26 December, 41 had their Rust analysis cancelled
+# by the next push to main and the other 29 ran into Rust's time limit:
+# not one Rust analysis was uploaded.
 concurrency:
-  group: codeql-${{ github.ref }}
-  cancel-in-progress: true
+  group: codeql-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Least privilege: read the code and nothing else. The one job that uploads
 # results asks for `security-events: write` itself.
@@ -159,12 +170,14 @@ jobs:
     runs-on: ubuntu-latest
     # actions, c-cpp, python and javascript-typescript each finish in under
     # a minute, so 45 minutes is already absurdly generous for them and a
-    # job that reaches it is wedged, not slow. Rust needs its own budget:
-    # 75 minutes was not enough for run 2 above, and it only runs on main
-    # and the schedule, where nothing waits on it. Both numbers exist so
-    # that a job is capped rather than sitting on a runner for the six
-    # hours Actions would otherwise allow.
-    timeout-minutes: ${{ matrix.language == 'rust' && 120 || 45 }}
+    # job that reaches it is wedged, not slow. Rust gets the most a
+    # GitHub-hosted job may run (360 minutes) less a margin for the upload:
+    # at 120 minutes it was stopped in every one of 29 runs on main that
+    # reached that limit, with 12 of the 38 queries done (the diagnostics)
+    # and none of the security queries. It runs only on main, the schedule
+    # and a manual run, where nothing waits on it, and the cap still keeps a
+    # wedged job from holding a runner past Actions' own limit.
+    timeout-minutes: ${{ matrix.language == 'rust' && 350 || 45 }}
     permissions:
       security-events: write
       contents: read
@@ -180,10 +193,10 @@ jobs:
       # Rust is the slow language here, and the extractor's own timings say
       # where the time goes: of a 15m22s extraction, `LoadManifest` -- cargo
       # resolving and downloading dependencies -- was 7m45s, while
-      # extracting our own 635 files was 13s. The extractor resolves all ten
-      # Cargo workspaces in this repository with every feature enabled, so
-      # it pulls far more of the registry than any single `cargo build`
-      # would. Caching the registry is what shortens that phase.
+      # extracting our own 635 files was 13s. The extractor resolves all
+      # seventeen Cargo workspaces in this repository with every feature
+      # enabled, so it pulls far more of the registry than any single
+      # `cargo build` would. Caching the registry is what shortens that phase.
       #
       # `cache-targets: false`: the extractor compiles nothing (build-mode
       # none) and uses its own scratch CARGO_TARGET_DIR, so cached `target/`
@@ -196,8 +209,16 @@ jobs:
           key: codeql
           cache-targets: false
           cache-all-crates: true
+          # Every directory with its own Cargo.lock, so the cache key
+          # changes whenever any workspace's dependencies do.
           workspaces: |
             .
+            aluda
+            aluda/crates/aluda-codegen-wasm/template
+            aluda/crates/aluda-pil
+            aluda/design
+            aluda/design/codegen/fuzz
+            aluda/fuzz
             bootloader-nrf52
             firmware
             firmware-esp8266
@@ -206,6 +227,7 @@ jobs:
             firmware-nrf52
             firmware-rp
             firmware-stm32
+            fuzz
             payloads
 
       - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
