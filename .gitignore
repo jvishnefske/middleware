@@ -6,3 +6,5 @@ target/
 /web/public/firmware/*.uf2
 /result*
 __pycache__/
+# Coverage reports (ci.yml, aluda.yml)
+lcov.info
