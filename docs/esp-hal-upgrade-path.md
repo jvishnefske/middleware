@@ -7,20 +7,20 @@ No toolchain pin or `Cargo.toml` version is changed by this document. The
 actual bump must be proved by a green Xtensa build (ESP32, ESP32-S3, and both
 ESP32-C3 variants) and a physical boot check on ESP32 and ESP32-S3 hardware.
 
-## Current state (2026-12-20)
+## Current state (2026-12-27)
 
 | Component | Current pin / version | Where |
 |---|---|---|
-| `espup` | `0.19.0` | `.github/workflows/release-main.yml`, `release.yml`, `ci-xtensa.yml` (PR #116) |
-| `espflash` | `4.7.0` | `.github/workflows/release-main.yml`, `release.yml`, `ci-xtensa.yml` (PR #116) |
-| Xtensa Rust (`esp-rs/rust-build`) | `1.97.0.0` (LLVM 21, `esp-21.1.3_20260408`) | `espup install --name esp-new ... --toolchain-version 1.97.0.0` |
-| `esp-hal` | `~1.2.2` (`1.2.2` in `firmware/Cargo.lock`) | `firmware/Cargo.toml` |
-| `esp-radio` | `1.0.0-beta.1` | `firmware/Cargo.toml` |
-| `esp-rtos` | `0.4.0` | `firmware/Cargo.toml` |
-| `esp-bootloader-esp-idf` | `0.6.0` | `firmware/Cargo.toml` |
-| `esp-alloc` / `esp-backtrace` / `esp-println` / `esp-storage` | `0.11.0` / `0.20.0` / `0.18.0` / `0.10.0` | `firmware/Cargo.toml` |
-| `firmware/Cargo.toml` `rust-version` | `1.91` (ESP32-C3 uses `stable`, currently `1.100.1`) | `firmware/Cargo.toml`, `firmware/rust-toolchain.toml` |
-| `firmware-esp8266` | `esp8266-hal 0.5.1`, `xtensa-lx 0.7`, `esptool==5.7.0` | `firmware-esp8266/Cargo.toml`, best-effort (`continue-on-error: true`) |
+| `espup` | `0.19.0` | `.github/workflows/release-main.yml`, `release.yml`, `ci-xtensa.yml` |
+| `espflash` | `4.7.0` | `.github/workflows/release-main.yml`, `release.yml`, `ci-xtensa.yml` |
+| Xtensa Rust (`esp-rs/rust-build`) | `1.100.0.0` (LLVM 22, `esp-22.1.4_20260825`) | `espup install --name esp-new ... --toolchain-version 1.100.0.0` |
+| `esp-hal` | `~1.3.0` (`1.3.0` in `firmware/Cargo.lock`) | `firmware/Cargo.toml` |
+| `esp-radio` | `1.0.0-rc.0` | `firmware/Cargo.toml` |
+| `esp-rtos` | `0.5.0` | `firmware/Cargo.toml` |
+| `esp-bootloader-esp-idf` | `0.7.0` (`unstable-hal`, `embedded-storage`) | `firmware/Cargo.toml` |
+| `esp-alloc` / `esp-backtrace` / `esp-println` | `0.12.0` / `0.21.0` / `0.19.0` (deprecated `esp-storage` removed in favor of `esp_hal::flash::Flash` + `FlashRegion`) | `firmware/Cargo.toml` |
+| `firmware/Cargo.toml` `rust-version` | `1.91` (kept for pure-core consumers `posix-node`, `firmware-rp`, and `firmware-esp8266` on `1.97.0.0`; chip builds enforce `1.100` via `esp-hal 1.3`) | `firmware/Cargo.toml`, `firmware/rust-toolchain.toml` |
+| `firmware-esp8266` | `esp-8266` (`1.97.0.0`), `esp8266-hal 0.5.1`, `xtensa-lx 0.7`, `esptool==5.7.0` | `firmware-esp8266/Cargo.toml`, best-effort (`continue-on-error: true`) |
 
 `firmware/Cargo.toml` builds `[profile.release]` with `lto = "fat"`,
 `codegen-units = 1`, `opt-level = "s"`.

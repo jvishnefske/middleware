@@ -88,6 +88,7 @@ mod camera;
 mod controller;
 #[cfg(feature = "wasm")]
 mod device;
+mod flash;
 #[cfg(feature = "wasm")]
 mod gpio;
 #[cfg(feature = "wasm")]
@@ -119,18 +120,21 @@ use crate::dispatch::{Context, State};
 use crate::store::PayloadStore;
 use crate::trust_store::{Persisted, TrustStore};
 use embassy_executor::Spawner;
-use esp_bootloader_esp_idf::partitions::{PARTITION_TABLE_MAX_LEN, read_partition_table};
+use esp_bootloader_esp_idf::partitions::{
+    FlashStorage, PARTITION_TABLE_MAX_LEN, read_partition_table,
+};
 use esp_hal::Async;
 use esp_hal::clock::CpuClock;
+use esp_hal::flash::Config as FlashConfig;
 use esp_hal::timer::timg::TimerGroup;
 use esp_hal::uart::Uart;
-use esp_storage::FlashStorage;
 use middleware::loader::manifest::Manifest;
 use middleware::loader::trust::TrustState;
 use static_cell::ConstStaticCell;
 
 use bus::{Bus, Port};
 use controller::{Controller, Store};
+use flash::PartitionedFlash;
 
 #[cfg(any(feature = "esp32s3", feature = "esp32c3"))]
 use esp_hal::usb::usb_serial_jtag::UsbSerialJtag;
@@ -211,40 +215,41 @@ struct Storage {
     binding: Option<BindingStore>,
 }
 
+impl Storage {
+    fn empty() -> Self {
+        Storage {
+            store: None,
+            trust: None,
+            state: Persisted::default(),
+            binding: None,
+        }
+    }
+}
+
 /// Opens the payload partition named [`PAYLOAD_PARTITION`] and the trust
 /// partition named [`TRUST_PARTITION`]. The trust record is read before the
 /// flash moves into the payload store, which then lends it back for trust
 /// saves ([`PayloadStore::flash`]).
 fn open_storage(mut flash: FlashStorage<'static>, limit: u32) -> Storage {
-    let none = Storage {
-        store: None,
-        trust: None,
-        state: Persisted::default(),
-        binding: None,
-    };
     let mut table = [0u8; PARTITION_TABLE_MAX_LEN];
     let (payload, trust, binding) = {
         let Ok(parts) = read_partition_table(&mut flash, &mut table) else {
-            return none;
+            return Storage::empty();
         };
-        let find = |label: &str| {
-            parts
-                .iter()
-                .find(|e| e.label_as_str() == label)
-                .map(|e| (e.offset(), e.len()))
-        };
+        let find = |label: &str| parts.iter().find(|e| e.label_as_str() == label);
         (
             find(PAYLOAD_PARTITION),
             find(TRUST_PARTITION),
             find(BINDING_PARTITION),
         )
     };
-    let (trust, state) = match trust.map(|(at, len)| TrustStore::open(&mut flash, at, len)) {
+    let mut flash = PartitionedFlash::new(flash, [payload, trust, binding]);
+    let (trust, state) = match trust.map(|e| TrustStore::open(&mut flash, e.offset(), e.len())) {
         Some(Ok((t, s))) => (Some(t), s),
         _ => (None, Persisted::default()),
     };
-    let binding = binding.and_then(|(at, len)| BindingStore::open(&mut flash, at, len).ok());
-    let store = payload.and_then(|(at, len)| PayloadStore::new(flash, at, len, limit).ok());
+    let binding = binding.and_then(|e| BindingStore::open(&mut flash, e.offset(), e.len()).ok());
+    let store = payload.and_then(|e| PayloadStore::new(flash, e.offset(), e.len(), limit).ok());
     Storage {
         store,
         trust,
@@ -320,7 +325,7 @@ pub async fn run(spawner: Spawner, board: &'static Board) -> ! {
     board::init_heap();
     let hw = board::split(peripherals, board);
     let timg0 = TimerGroup::new(hw.timg0);
-    esp_rtos::start(timg0.timer0, hw.sw_int);
+    esp_rtos::start(timg0.timer0);
 
     let bus: &'static Bus = BUS.take();
     let profile = board.profile();
@@ -330,22 +335,29 @@ pub async fn run(spawner: Spawner, board: &'static Board) -> ! {
         spawner.spawn(uart_link(uart, bus).unwrap());
     }
     #[cfg(any(feature = "esp32s3", feature = "esp32c3"))]
-    spawner.spawn(usb_link(hw.usb, bus).unwrap());
+    if let Ok(usb) = hw.usb {
+        spawner.spawn(usb_link(usb, bus).unwrap());
+    }
 
-    let mut flash = FlashStorage::new(hw.flash);
+    let mut flash = FlashStorage::new(hw.flash, FlashConfig::default()).ok();
     // The bootloader's image header: the flash mode and clock code runs
     // from (read before the flash moves into the payload store).
     let mut header = [0u8; 4];
-    let flash_settings = flash
-        .read(0, &mut header)
-        .ok()
-        .and_then(|()| FlashSettings::from_header(header));
+    let flash_settings = flash.as_mut().and_then(|f| {
+        let mut word = [0u32; 1];
+        f.read(0, &mut word).ok()?;
+        header = word[0].to_le_bytes();
+        FlashSettings::from_header(header)
+    });
     let Storage {
         mut store,
         trust,
         state: persisted,
         binding,
-    } = open_storage(flash, profile.max_image);
+    } = match flash {
+        Some(f) => open_storage(f, profile.max_image),
+        None => Storage::empty(),
+    };
     let trust_state = persisted.trust;
     let installed = store.as_mut().map(|s| s.verify());
     let capacity = store.as_ref().map_or(0, |s| s.capacity());
@@ -444,7 +456,7 @@ pub async fn run(spawner: Spawner, board: &'static Board) -> ! {
             spi,
             uart,
             ledc: Some(pwm::LedcHw::new(hw.payload.ledc)),
-            adc: Some(hw.payload.adc),
+            adc: hw.payload.adc,
             i2c,
             ledstrip: ledstrip::LedStrip::new(hw.payload.rmt),
         });

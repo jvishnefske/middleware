@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### `firmware/`: upgrade to `esp-hal 1.3.0`, `esp-radio 1.0.0-rc.0`, and Xtensa `1.100.0.0`
+
+- Upgraded `firmware/` to `esp-hal 1.3.0` (includes `esp-hal#6497` and `#6976`), `esp-rtos 0.5.0`, `esp-radio 1.0.0-rc.0`, `esp-bootloader-esp-idf 0.7.0`, `esp-alloc 0.12.0`, `esp-backtrace 0.21.0`, and `esp-println 0.19.0`, and bumped the `esp-new` Xtensa toolchain pin in `.github/workflows/ci-xtensa.yml`, `release-main.yml`, and `release.yml` from `1.97.0.0` to `1.100.0.0` (ESP8266 stays decoupled on `esp-8266` @ `1.97.0.0`).
+- Kept `firmware/Cargo.toml`'s `rust-version = "1.91"` so pure-core consumers (`posix-node`, `firmware-rp`, and `firmware-esp8266` on `1.97.0.0`) keep building; chip builds enforce Rust `1.100` via `esp-hal 1.3`.
+- Migrated `firmware/src/shell/` to `esp-hal 1.3.0` / `esp-rtos 0.5.0`: `esp_rtos::start(timg0.timer0)` (dropping removed `FROM_CPU_INTR0`), explicit D+/D- pins and `Config::default()` for `UsbSerialJtag::new` (`GPIO20`/`GPIO19` on ESP32-S3, `GPIO19`/`GPIO18` on ESP32-C3), fallible `Adc::new`, rewritten RMT API in `shell/ledstrip.rs` (`RmtConfig`, `TxConfig`, `(RMT_CH0..3)` 4-block tuple, `&mut self` `TxChannel::transmit`), and replaced deprecated `esp-storage` with `shell/flash.rs`'s safe `PartitionedFlash` adapter over `esp_hal::flash::Flash` and `esp-bootloader-esp-idf`'s `FlashRegion`.
+
 ### aluda moves in
 
 - `aluda/` is the model-based development environment that was `jvishnefske/aludaModelBasedDevelopment`, brought in by `git subtree` so its history stays (`git log -- aluda`). It is its own cargo workspace, excluded from the root one like the firmware workspaces, and depends on the middleware crates here by path (`..`) instead of a sibling `../middleware` checkout, so every pull request builds aluda against the middleware of the same commit.
