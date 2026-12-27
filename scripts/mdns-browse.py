@@ -141,7 +141,12 @@ def _query_messages(service: str, seconds: float, q: bytes | None = None) -> lis
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     if hasattr(socket, "SO_REUSEPORT"):
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-    sock.bind(("", PORT))
+    # Bound to the mDNS group itself, not to every address: answers to a
+    # QU-clear query go to the group (RFC 6762 section 5.4), so that is all
+    # this socket has to receive. Linux and the BSDs then deliver only the
+    # group's datagrams to it, and still send the queries from the
+    # interface's own address.
+    sock.bind((GROUP, PORT))
     sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
                     socket.inet_aton(GROUP) + socket.inet_aton("0.0.0.0"))
     sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### CodeQL: Rust analysed to the end on main, nothing filtered out, two findings fixed
+
+- Fix, CI: no Rust analysis was ever uploaded from `codeql.yml`. Of the 70 runs on main, the schedule and manual runs from 6 to 26 December, 41 had the Rust job cancelled by the next push to main (`concurrency` with `cancel-in-progress: true` on every ref) and 29 ran into Rust's 120-minute `timeout-minutes` with 12 of the 38 queries evaluated, none of them a security query. Only pull-request runs now share a concurrency group and cancel each other; every other run has a group of its own, so it is neither cancelled while running nor dropped while queued. Rust's limit is 350 minutes, just under the 360 a GitHub-hosted job may run.
+- `.github/codeql/codeql-config.yml` has no `paths-ignore` any more: the vendored crates, the test trees, fixtures and `docs/` are analysed like everything else, and findings there are fixed in the code.
+- `rust-cache` keys on all seventeen `Cargo.lock` workspaces, the aluda ones included.
+- `scripts/demo/admin.py`: the CN that goes on `mw-pki`'s command line is rebuilt from the 16 hex digits it names (`node_name`, tested in `scripts/demo/test_admin_node_name.py`) instead of being the request's own text after a regex check (CodeQL `py/command-line-injection`).
+- `scripts/mdns-browse.py` binds its socket to the mDNS group `224.0.0.251:5353` instead of every address; answers to its QU-clear queries are sent to the group, so it receives the same answers (CodeQL `py/bind-socket-all-network-interfaces`).
+
 ### aluda moves in
 
 - `aluda/` is the model-based development environment that was `jvishnefske/aludaModelBasedDevelopment`, brought in by `git subtree` so its history stays (`git log -- aluda`). It is its own cargo workspace, excluded from the root one like the firmware workspaces, and depends on the middleware crates here by path (`..`) instead of a sibling `../middleware` checkout, so every pull request builds aluda against the middleware of the same commit.
