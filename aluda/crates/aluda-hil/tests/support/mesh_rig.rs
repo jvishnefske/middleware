@@ -102,7 +102,7 @@ pub fn docker() -> Option<Docker> {
     let rootless = format!("unix:///run/user/{uid}/docker.sock");
     let candidates: Vec<Option<String>> = match &explicit {
         Some(h) => vec![Some(h.clone())],
-        None => vec![None, Some(rootless.clone())],
+        None => vec![None, Some(rootless)],
     };
     for host in candidates {
         let d = Docker { host };
@@ -110,16 +110,18 @@ pub fn docker() -> Option<Docker> {
             return Some(d);
         }
     }
+    // The message names the sockets by their pattern, not this process's uid:
+    // account identifiers stay out of test logs.
     let tried = match &explicit {
         Some(h) => format!("DOCKER_HOST={h}"),
-        None => format!("the default socket and {rootless}"),
+        None => String::from("the default socket and this user's rootless socket"),
     };
     eprintln!(
         "SKIP: no reachable docker daemon, so the C6 mesh rig cannot be brought up \
          (it needs {ROUTER_IMAGE}). Tried {tried}. Start a daemon — rootless: \
-         `dockerd-rootless.sh`, then DOCKER_HOST={rootless} — or unset DOCKER_HOST to \
-         let this look for one. The rung's pure tests ran; only the container-backed \
-         ones were skipped."
+         `dockerd-rootless.sh`, then DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock — \
+         or unset DOCKER_HOST to let this look for one. The rung's pure tests ran; only \
+         the container-backed ones were skipped."
     );
     None
 }
