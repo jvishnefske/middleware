@@ -28,5 +28,13 @@ export default defineConfig({
     // Integration (src/mwctl/host.ts), which Node 24 has behind this flag
     // and Chrome has by default.
     execArgv: ["--experimental-wasm-jspi"],
+    // `npm run test:coverage` (CI): line coverage of src/ for SonarCloud. The
+    // lcov paths are relative to the repository root, where the scan runs.
+    coverage: {
+      provider: "v8",
+      include: ["src/**/*.ts"],
+      reporter: ["text-summary", ["lcov", { projectRoot: repoRoot }]],
+      reportsDirectory: "coverage",
+    },
   },
 });
