@@ -4,3 +4,5 @@ dist/
 src/pkg/
 # Library build of the browser deploy API (npm run build:deploy).
 dist-deploy/
+# Line coverage (npm run test:coverage).
+coverage/

@@ -8,6 +8,9 @@
 # protocol, simulator, wasm-host, mwctl or wire-core).
 #
 # Node: uses `node`/`npm` from PATH; NODE_BIN, if set, is prepended.
+#
+# COVERAGE=1 runs the suite with line coverage (coverage/lcov.info, read by
+# SonarCloud in CI).
 set -euo pipefail
 cd "$(dirname "$0")"
 if [[ -n "${NODE_BIN:-}" ]]; then
@@ -24,5 +27,9 @@ fi
 if [[ "${REBUILD_WASM:-0}" == "1" || ! -f src/pkg/mwctl.wasm ]]; then
   npm run build:mwctl
 fi
-npm test
+if [[ "${COVERAGE:-0}" == "1" ]]; then
+  npm run test:coverage
+else
+  npm test
+fi
 npm run build

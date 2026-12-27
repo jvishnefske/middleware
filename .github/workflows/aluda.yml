@@ -266,6 +266,18 @@ jobs:
           name: coverage-cobertura
           path: aluda/cobertura.xml
 
+      # The same data as lcov, for SonarCloud (ci.yml's SonarCloud job
+      # downloads it from this run).
+      - name: lcov report
+        working-directory: aluda
+        run: cargo llvm-cov report --lcov --output-path lcov.info --ignore-filename-regex "$COV_IGNORE"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lcov-aluda
+          path: aluda/lcov.info
+          if-no-files-found: error
+
   # aluda/design is its own workspace: aluda-runtime (components, ports,
   # control blocks, unit-typed quantities, bounded collections, state
   # machines) and the `middleware_model!` code generator, under the
@@ -277,7 +289,8 @@ jobs:
   runtime:
     name: Runtime (aluda/design)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 45: the tests run twice, plain and instrumented for coverage.
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: aluda/design
@@ -288,7 +301,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: "1.100.1"
-          components: clippy
+          components: clippy, llvm-tools-preview
           # checks/nostd-gen builds the generated crate for the no_std
           # reference target (RP2040, Cortex-M0+).
           targets: thumbv6m-none-eabi
@@ -302,6 +315,16 @@ jobs:
         run: cargo test --workspace
       - name: Requirement traceability
         run: cargo xtask trace --check
+      # Line coverage of the same tests, for SonarCloud (ci.yml's SonarCloud
+      # job downloads it from this run).
+      - uses: taiki-e/install-action@dd6a4e8c5a973dd00c4f8f778734cdb021383565 # cargo-llvm-cov
+      - name: Coverage
+        run: cargo llvm-cov --workspace --lcov --output-path lcov.info
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lcov-aluda-design
+          path: aluda/design/lcov.info
+          if-no-files-found: error
 
   lint:
     name: Lint

@@ -13,6 +13,8 @@ on:
   push:
     branches: [main]
   pull_request:
+    # ready_for_review re-runs the checks, including the SonarCloud scan, when a draft is marked ready.
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 concurrency:
@@ -152,6 +154,8 @@ jobs:
         env:
           MWCTL_REQUIRE_SOFTHSM: "1"
       - run: cargo llvm-cov report --cobertura --output-path cobertura.xml
+      # The same data as lcov, for SonarCloud (job "sonar").
+      - run: cargo llvm-cov report --lcov --output-path lcov.info
       - name: Summary
         run: |
           {
@@ -164,6 +168,11 @@ jobs:
         with:
           name: coverage-cobertura
           path: cobertura.xml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lcov
+          path: lcov.info
+          if-no-files-found: error
       # Last, so the table above and the XML are published even when the
       # floor is what fails. 95.78% on main the day this was added; the
       # floor ratchets up as coverage improves and never down -- if a PR
@@ -368,3 +377,91 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - if: steps.present.outputs.web == 'true'
         run: bash web/check.sh
+        env:
+          # vitest with line coverage (web/coverage/lcov.info) for SonarCloud
+          COVERAGE: "1"
+      - if: steps.present.outputs.web == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lcov-web
+          path: web/coverage/lcov.info
+          if-no-files-found: error
+
+  sonar:
+    # CI analysis, so SonarCloud gets the coverage reports (automatic
+    # analysis can't import them): the root workspace (job "coverage"), the
+    # web app (job "web"), and aluda's two workspaces, which aluda.yml
+    # measures. Needs the SONAR_TOKEN secret and automatic analysis turned
+    # off.
+    name: SonarCloud
+    needs: [coverage, web]
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      pull-requests: read
+      # to find aluda.yml's run of this commit and download its coverage
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # full history for blame and new-code detection
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lcov
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lcov-web
+          path: web/coverage
+      # aluda.yml runs for pull requests into main and pushes to main; on
+      # other branches the scan goes without aluda's coverage.
+      - name: Wait for aluda.yml's run of this commit
+        id: aluda
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set +e
+          id=$(scripts/wait-for-run.sh aluda.yml "$SHA")
+          rc=$?
+          set -e
+          case $rc in
+            0) echo "run-id=$id" >> "$GITHUB_OUTPUT" ;;
+            2) echo "::warning::aluda.yml did not run for $SHA; the scan goes without aluda's coverage." ;;
+            *) exit "$rc" ;;
+          esac
+      - if: steps.aluda.outputs.run-id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lcov-aluda
+          path: aluda
+          run-id: ${{ steps.aluda.outputs.run-id }}
+          github-token: ${{ github.token }}
+      - if: steps.aluda.outputs.run-id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lcov-aluda-design
+          path: aluda/design
+          run-id: ${{ steps.aluda.outputs.run-id }}
+          github-token: ${{ github.token }}
+      # sonar.sources lists paths one level below the test directories that
+      # sit inside them; fail if a tracked file is in neither list.
+      - name: Every tracked file is a source or a test
+        run: scripts/sonar-paths.sh
+      - name: Check for the SonarCloud token
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          if [ -z "$SONAR_TOKEN" ]; then
+            echo "::error::SONAR_TOKEN secret is not set; SonarCloud can't receive this analysis."
+            exit 1
+          fi
+      - name: SonarCloud scan
+        uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

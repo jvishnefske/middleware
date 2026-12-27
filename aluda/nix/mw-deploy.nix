@@ -59,7 +59,7 @@
 }:
 let
   wasm-bindgen-cli = wasm-bindgen-cli_0_2_129;
-  npmDepsHash = "sha256-JnhSFmxyshWgrhYwVmnMJa+faV7FuZTjtGoRFVbD0MQ=";
+  npmDepsHash = "sha256-3sbCl1ELhm3slVd39MRL74EIDZxS9SqUI3DLNhtOiPI=";
 
   # cargoSetupHook and importCargoLock bound to the caller's toolchain
   # rather than to nixpkgs' own rustc.
