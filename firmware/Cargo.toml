@@ -157,8 +157,18 @@ ed25519-dalek = { version = "2.2", default-features = false }
 [profile.dev]
 opt-level = "s"
 
+# esp-hal 1.3.0 requires opt-level 2 or 3 for operations that suspend caches
+# (`esp_hal::flash::Flash`, `#[ram(unstable(checked))]`); at "s"/"z" GNU ld on
+# Xtensa finds only some forbidden flash calls, so the link can pass and the
+# chip lock up at run time.
+[profile.dev.package.esp-hal]
+opt-level = 2
+
 [profile.release]
 codegen-units = 1
 debug = 2
 lto = "fat"
 opt-level = "s"
+
+[profile.release.package.esp-hal]
+opt-level = 2
