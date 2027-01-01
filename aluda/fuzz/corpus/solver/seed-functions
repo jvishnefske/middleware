@@ -1,0 +1,1 @@
+sin(a) ^ 2 + cos(a) ^ 2 == 1 and tanh(b) < exp(a) and atan2(a, b) < floor(k)%sat ((x0 (root-obj (+ (^ x 2) (- 2)) 2)) (x1 0.0))

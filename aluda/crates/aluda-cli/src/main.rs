@@ -2,7 +2,8 @@
 //!
 //! Subcommands: `check` (parse a model and report diagnostics), `reqs`
 //! (validate a requirements-traceability document, see `aluda-reqs`), `sim`
-//! (run the scenarios of a model, or one robot reference scenario), `batch` (run all reference
+//! (run the scenarios of a model, or one robot reference scenario), `verify`
+//! (prove a model's contracts with interval bounds and an SMT solver), `batch` (run all reference
 //! scenarios with a determinism self-check; `--sil` runs them through
 //! the `aluda-sil` harness with the real payload.wasm in the loop),
 //! `sweep` (run every cell of a named `[[sweeps]]` batch from a model
@@ -81,6 +82,27 @@ enum Cmd {
         /// Run only this scenario (of a model: all of them by default).
         #[arg(long)]
         scenario: Option<String>,
+    },
+    /// Prove that a model written in equations keeps its promises, or show
+    /// values that break them.
+    ///
+    /// Checked without being asked: divisions by zero, roots and logarithms
+    /// outside their domain, infinite results, and whether what feeds a
+    /// component stays within what it relies on. Checked because the model
+    /// says so: output ranges, `ensures` and `invariants`.
+    ///
+    /// Uses the SMT solver named by ALUDA_SMT_SOLVER, else z3 or cvc5 from
+    /// the search path; without one, interval bounds alone. Exit status 0
+    /// when everything is proved or watched at run time, 1 otherwise.
+    Verify {
+        /// Path to the model file (TOML).
+        model: std::path::PathBuf,
+        /// Use interval bounds only.
+        #[arg(long)]
+        no_solver: bool,
+        /// Most seconds the solver may take for one question.
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=3600))]
+        seconds: u32,
     },
     /// Run every reference scenario and print a metric table.
     Batch {
@@ -336,6 +358,11 @@ fn main() -> ExitCode {
             (Some(path), name) => model_cmd::sim(&path, name.as_deref()),
             (None, name) => cmd_sim(name.as_deref().unwrap_or_default()),
         },
+        Cmd::Verify {
+            model,
+            no_solver,
+            seconds,
+        } => model_cmd::verify(&model, !no_solver, seconds),
         Cmd::Batch { sil: false } => cmd_batch(),
         Cmd::Batch { sil: true } => cmd_batch_sil(),
         Cmd::Sweep { model, name, seed } => cmd_sweep(&model, &name, seed),

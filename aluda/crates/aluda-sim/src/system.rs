@@ -21,7 +21,7 @@
 //! # Contracts
 //!
 //! A run checks every `ensures`, `invariants`, output range and input
-//! range at every step and reports the first time each fails. That is a
+//! range, and every division, root, logarithm and angle, at every step and reports the first time each fails. That is a
 //! test, not a proof: it speaks for this run alone.
 
 use core::cell::RefCell;
@@ -113,7 +113,7 @@ struct Machine {
 fn machine(unit: &Unit, params: &[f64], watches: &mut Vec<Watch>, index: usize) -> Option<Machine> {
     let b = unit.block.as_ref()?;
     let n = b.inputs.len();
-    let compile = |roots: &[Id]| lower::program(&b.dag, n, params, roots);
+    let mut dag = b.dag.clone();
     let outputs: Vec<Id> = b.outputs.iter().map(|o| o.id).collect();
     let moves: Vec<Id> = b.states.iter().map(|s| s.next).collect();
     let mut checks = vec![b.assumed, b.ok];
@@ -130,6 +130,11 @@ fn machine(unit: &Unit, params: &[f64], watches: &mut Vec<Watch>, index: usize) 
         "takes its step: its inputs are in range and its results are numbers".to_owned(),
         false,
     );
+    for s in &b.sites {
+        let unused = dag.not(s.path);
+        checks.push(dag.or(unused, s.goal));
+        watch(format!("`{}` {}", s.within, s.kind.describe()), false);
+    }
     for (o, port) in b.outputs.iter().zip(&b.output_ports) {
         if let (Some(id), Some((lo, hi))) = (o.in_range, port.range) {
             checks.push(id);
@@ -140,6 +145,7 @@ fn machine(unit: &Unit, params: &[f64], watches: &mut Vec<Watch>, index: usize) 
         checks.push(c.id);
         watch(c.text.clone(), true);
     }
+    let compile = |roots: &[Id]| lower::program(&dag, n, params, roots);
     Some(Machine {
         every: unit.every_ms.map_or(0, |ms| ms as usize),
         inputs: n,

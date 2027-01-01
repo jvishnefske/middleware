@@ -1441,7 +1441,7 @@ impl<'a> Builder<'a> {
             let finite = self.dag.finite(x);
             assumed = self.dag.and(assumed, finite);
             if let Some(range) = p.range {
-                let inside = self.in_range(x, range);
+                let inside = self.dag.in_range(x, range);
                 assumed = self.dag.and(assumed, inside);
             }
         }
@@ -1461,7 +1461,7 @@ impl<'a> Builder<'a> {
         }
         let mut outputs = Vec::new();
         for (port, &raw) in src.outputs.iter().zip(raws) {
-            let value = self.as_number(raw);
+            let value = self.dag.as_number(raw);
             let id = if sampled {
                 let guard = if self.inputs_read(raw).is_empty() {
                     self.dag.finite(value)
@@ -1474,7 +1474,7 @@ impl<'a> Builder<'a> {
                 value
             };
             let feedthrough = self.inputs_read(id);
-            let in_range = port.range.map(|range| self.in_range(value, range));
+            let in_range = port.range.map(|range| self.dag.in_range(value, range));
             outputs.push(Output {
                 name: port.name.clone(),
                 id,
@@ -1484,8 +1484,8 @@ impl<'a> Builder<'a> {
             });
         }
         for (k, s) in states.iter_mut().enumerate() {
-            s.init = self.as_number(s.init);
-            s.next = self.as_number(s.raw);
+            s.init = self.dag.as_number(s.init);
+            s.next = self.dag.as_number(s.raw);
             if sampled {
                 let now = self.dag.add(Node::State(k as u32));
                 s.next = self.ite(ok, s.next, now);
@@ -1507,13 +1507,6 @@ impl<'a> Builder<'a> {
             sites: core::mem::take(&mut self.sites),
             locals,
         }
-    }
-
-    fn in_range(&mut self, x: Id, (lo, hi): (f64, f64)) -> Id {
-        let (lo, hi) = (self.dag.num(lo), self.dag.num(hi));
-        let above = self.dag.add(Node::Le(lo, x));
-        let below = self.dag.add(Node::Le(x, hi));
-        self.dag.and(above, below)
     }
 
     /// The inputs a value depends on.
@@ -1540,15 +1533,6 @@ impl<'a> Builder<'a> {
             self.dag.node(id),
             Node::Num(_) | Node::State(_) | Node::Input(_) | Node::Param(_)
         )
-    }
-
-    /// A condition as it goes on the wire or into a state: 1 or 0.
-    fn as_number(&mut self, id: Id) -> Id {
-        if !self.dag.is_condition(id) {
-            return id;
-        }
-        let (one, zero) = (self.dag.num(1.0), self.dag.num(0.0));
-        self.ite(id, one, zero)
     }
 }
 

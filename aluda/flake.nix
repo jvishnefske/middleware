@@ -188,6 +188,7 @@
             pkgs.pkg-config
             pkgs.cargo-llvm-cov # make coverage
             pkgs.socat # the aluda-hil rig's PTY pair
+            pkgs.z3 # the SMT solver of `aluda verify` and its tests
           ]
           ++ guiDeps pkgs;
 

@@ -210,6 +210,7 @@ dependencies = [
  "aluda-reqs",
  "aluda-sil",
  "aluda-sim",
+ "aluda-verify",
  "clap",
 ]
 
@@ -336,6 +337,16 @@ dependencies = [
  "libm",
  "state-table",
  "toml 0.8.23",
+ "wire-core",
+]
+
+[[package]]
+name = "aluda-verify"
+version = "0.1.0"
+dependencies = [
+ "aluda-ir",
+ "aluda-math",
+ "aluda-model",
  "wire-core",
 ]
 

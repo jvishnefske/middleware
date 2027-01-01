@@ -88,6 +88,39 @@ impl Node {
         }
     }
 
+    /// The same operation on other nodes.
+    #[must_use]
+    pub fn with(self, f: impl Fn(Id) -> Id) -> Self {
+        match self {
+            Self::Num(_) | Self::Truth(_) | Self::Input(_) | Self::Param(_) | Self::State(_) => {
+                self
+            }
+            Self::Neg(a) => Self::Neg(f(a)),
+            Self::Abs(a) => Self::Abs(f(a)),
+            Self::Sqrt(a) => Self::Sqrt(f(a)),
+            Self::Floor(a) => Self::Floor(f(a)),
+            Self::Sin(a) => Self::Sin(f(a)),
+            Self::Cos(a) => Self::Cos(f(a)),
+            Self::Tanh(a) => Self::Tanh(f(a)),
+            Self::Exp(a) => Self::Exp(f(a)),
+            Self::Ln(a) => Self::Ln(f(a)),
+            Self::Not(a) => Self::Not(f(a)),
+            Self::Add(a, b) => Self::Add(f(a), f(b)),
+            Self::Sub(a, b) => Self::Sub(f(a), f(b)),
+            Self::Mul(a, b) => Self::Mul(f(a), f(b)),
+            Self::Div(a, b) => Self::Div(f(a), f(b)),
+            Self::Min(a, b) => Self::Min(f(a), f(b)),
+            Self::Max(a, b) => Self::Max(f(a), f(b)),
+            Self::Atan2(a, b) => Self::Atan2(f(a), f(b)),
+            Self::Lt(a, b) => Self::Lt(f(a), f(b)),
+            Self::Le(a, b) => Self::Le(f(a), f(b)),
+            Self::Eq(a, b) => Self::Eq(f(a), f(b)),
+            Self::And(a, b) => Self::And(f(a), f(b)),
+            Self::Or(a, b) => Self::Or(f(a), f(b)),
+            Self::Ite(c, a, b) => Self::Ite(f(c), f(a), f(b)),
+        }
+    }
+
     /// A key that is equal exactly for identical operations (numbers by
     /// bit pattern, so `-0` and `+0` stay apart).
     fn key(self) -> (core::mem::Discriminant<Self>, u64, [Id; 3]) {
@@ -204,10 +237,45 @@ impl Dag {
         self.add(Node::Eq(d, zero))
     }
 
+    /// `lo <= x and x <= hi`.
+    pub fn in_range(&mut self, x: Id, (lo, hi): (f64, f64)) -> Id {
+        let (lo, hi) = (self.num(lo), self.num(hi));
+        let above = self.add(Node::Le(lo, x));
+        let below = self.add(Node::Le(x, hi));
+        self.and(above, below)
+    }
+
     /// Whether `id` is a condition rather than a number.
     #[must_use]
     pub fn is_condition(&self, id: Id) -> bool {
         self.conditions[id as usize]
+    }
+
+    /// A condition as a number, 1 or 0; a number as it is.
+    pub fn as_number(&mut self, id: Id) -> Id {
+        if !self.is_condition(id) {
+            return id;
+        }
+        let (one, zero) = (self.num(1.0), self.num(0.0));
+        self.add(Node::Ite(id, one, zero))
+    }
+
+    /// `roots` with leaves replaced: where `swap` gives a node for an
+    /// input, state or parameter, that node stands in its place. The
+    /// replacements themselves are not rewritten.
+    pub fn substitute(&mut self, roots: &[Id], swap: impl Fn(Node) -> Option<Id>) -> Vec<Id> {
+        let need = self.cone(roots);
+        let mut at: Vec<Id> = (0..need.len() as Id).collect();
+        for i in 0..need.len() {
+            if need[i] {
+                let node = self.nodes[i];
+                at[i] = match swap(node) {
+                    Some(id) => id,
+                    None => self.add(node.with(|o| at[o as usize])),
+                };
+            }
+        }
+        roots.iter().map(|&r| at[r as usize]).collect()
     }
 
     /// Which nodes `roots` need, themselves included.
@@ -259,6 +327,22 @@ mod tests {
         let n = d.not(c);
         assert_eq!(d.not(n), c);
         assert_eq!(d.not(t), f);
+    }
+
+    #[test]
+    fn substitution_replaces_leaves_and_shares_the_rest() {
+        let mut d = Dag::new();
+        let (x, s) = (d.add(Node::Input(0)), d.add(Node::State(0)));
+        let sum = d.add(Node::Add(x, s));
+        let low = d.add(Node::Lt(sum, x));
+        let two = d.num(2.0);
+        let got = d.substitute(&[low], |n| (n == Node::State(0)).then_some(two));
+        let want_sum = d.add(Node::Add(x, two));
+        assert_eq!(d.node(got[0]), Node::Lt(want_sum, x));
+        assert_eq!(d.substitute(&[low], |_| None), [low]);
+        let n = d.as_number(low);
+        assert!(!d.is_condition(n));
+        assert_eq!(d.as_number(x), x);
     }
 
     #[test]

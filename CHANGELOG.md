@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### aluda: proofs about a model
+
+- `aluda verify <model>` proves that the components of a model keep their contracts, or shows values that break them: divisions by zero, domains of roots and logarithms, infinite results, output ranges, `ensures`, `invariants` (by induction), and whether what one component sends stays within what the next relies on. It tries points, then bounds boxes of values, then asks an SMT solver (Z3 or cvc5) with rounding accounted for; a solver's counterexample is run before it is reported. `aluda/docs/verification.md` says what each answer means and what is not proved.
+- New crate `aluda-verify` and fuzz target `solver`.
+
 ### aluda: behavior written in the model
 
 - A component can say what it computes: `equations` over its ports and parameters with `state`, `next` and `der`, 26 built-in functions, a model's own `functions`, and units checked through every expression. Ports take a `range`, `type = "bool"` and a `safe` value; components take `sample_ms`, `requires`, `ensures` and `invariants`; scenarios take `inputs` and `expect`. All of it is optional within schema version 1. `aluda/docs/equations.md` is the reference, and `models/{speed_control,heater,robot_equations}.toml` are the examples.

@@ -14,7 +14,7 @@ Line grammar (checked by the guard):
 - [ ] AL-<AREA>-<NN> <description> — <test_name>
 ```
 
-Areas: MOD (model), EQN (equations, functions and contracts), IR, SIM (simulation), LWR (lowering), GEN (codegen),
+Areas: MOD (model), EQN (equations, functions and contracts), VER (verification), IR, SIM (simulation), LWR (lowering), GEN (codegen),
 APP (editor app), SIL / PIL / HIL (acceptance spine: rungs C3, C4 and
 C5), FLT (fleet / remote deploy), WEB (browser app and browser deploy),
 TRC (traceability).
@@ -89,6 +89,15 @@ sections from being confused.
 - [x] AL-EQN-03 a mistake in an equation is named at its place in the model file — a_problem_points_at_its_place_in_the_model_file
 - [x] AL-EQN-04 a loop between components is refused unless it passes through a state — a_loop_without_a_state_is_refused_with_its_ports
 - [x] AL-EQN-05 interval bounds contain every value computed inside the box — every_computed_value_is_inside_its_bounds
+- [x] AL-VER-01 the example models are settled with no promise broken — the_example_models_are_settled
+- [x] AL-VER-02 nothing that is proved is contradicted by running it — nothing_that_is_proved_is_contradicted
+- [x] AL-VER-03 a counterexample is reported only when the running arithmetic breaks on it — nothing_that_is_proved_is_contradicted
+- [x] AL-VER-04 undefined results are found without being asked for, and guards against them are understood — undefined_results_are_found_and_guards_are_understood
+- [x] AL-VER-05 a promise that only rounding breaks is broken — rounding_is_not_overlooked
+- [x] AL-VER-06 a proof that leaves rounding out says so — a_proof_without_rounding_is_marked
+- [x] AL-VER-07 invariants are proved by induction before they are used — a_false_invariant_is_not_used_to_prove_anything
+- [x] AL-VER-08 assumptions that contradict each other prove nothing — contradicting_assumptions_prove_nothing
+- [x] AL-VER-09 what one component relies on is checked where it comes from — what_a_component_relies_on_is_checked_where_it_comes_from
 - [x] AL-APP-08 sweeps section runs a batch and lists its cells — sweep_runs_and_lists_cells
 - [x] AL-TRC-03 planned requirements stay out of the checkbox grammar — planned_requirements_do_not_use_the_checkbox_grammar
 - [x] AL-FLT-01 `aluda deploy` reaches a remote node through an mTLS mesh router and reports its ABI and node id — fleet_remote_node_answers_through_the_router

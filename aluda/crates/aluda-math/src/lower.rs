@@ -21,12 +21,38 @@ use crate::dag::{Dag, Id, Node};
 /// The values that stand for a graph's parameters, in order.
 pub type Params<'a> = &'a [f64];
 
+/// Where a program finds the leaves of a graph.
+#[derive(Clone, Copy)]
+struct Leaves<'a> {
+    inputs: usize,
+    /// Fixed values, or the word the parameters start at.
+    params: Result<Params<'a>, usize>,
+}
+
 /// Lowers `roots` of `dag`, with parameters fixed to `params` and inputs
 /// in the first `inputs` state words. The program's outputs are the roots.
 #[must_use]
 pub fn program(dag: &Dag, inputs: usize, params: Params<'_>, roots: &[Id]) -> Program {
     let mut b = Builder::new();
-    let outputs = values(&mut b, dag, inputs, params, roots);
+    let leaves = Leaves {
+        inputs,
+        params: Ok(params),
+    };
+    let outputs = values(&mut b, dag, leaves, roots);
+    b.finish(Vec::new(), Vec::new(), outputs, None)
+}
+
+/// As [`program`], with the parameters left open: they are read from the
+/// state words after the inputs and the `states`, so one program covers
+/// every value they may take.
+#[must_use]
+pub fn open_program(dag: &Dag, inputs: usize, states: usize, roots: &[Id]) -> Program {
+    let mut b = Builder::new();
+    let leaves = Leaves {
+        inputs,
+        params: Err(inputs + states),
+    };
+    let outputs = values(&mut b, dag, leaves, roots);
     b.finish(Vec::new(), Vec::new(), outputs, None)
 }
 
@@ -43,7 +69,11 @@ pub fn step(block: &Block, params: Params<'_>) -> Program {
         .chain(block.states.iter().map(|s| s.next))
         .collect();
     let mut b = Builder::new();
-    let mut vals = values(&mut b, &block.dag, n, params, &roots);
+    let leaves = Leaves {
+        inputs: n,
+        params: Ok(params),
+    };
+    let mut vals = values(&mut b, &block.dag, leaves, &roots);
     let nexts = vals.split_off(block.outputs.len());
     let stores = nexts
         .into_iter()
@@ -70,26 +100,19 @@ pub fn run(program: &Program, words: &[f64], helpers: &Helpers) -> Vec<f64> {
     program.outputs.iter().map(|&o| all[o as usize]).collect()
 }
 
-fn values(b: &mut Builder, dag: &Dag, inputs: usize, params: Params<'_>, roots: &[Id]) -> Vec<Val> {
+fn values(b: &mut Builder, dag: &Dag, leaves: Leaves<'_>, roots: &[Id]) -> Vec<Val> {
     let need = dag.cone(roots);
     let mut at: Vec<Val> = vec![0; dag.nodes().len()];
     for (i, node) in dag.nodes().iter().enumerate() {
         if need[i] {
-            at[i] = value(b, dag, *node, &at, inputs, params);
+            at[i] = value(b, dag, *node, &at, leaves);
         }
     }
     // Conditions may be asked for directly (a contract clause): as 1 or 0.
     roots.iter().map(|&r| at[r as usize]).collect()
 }
 
-fn value(
-    b: &mut Builder,
-    dag: &Dag,
-    node: Node,
-    at: &[Val],
-    inputs: usize,
-    params: Params<'_>,
-) -> Val {
+fn value(b: &mut Builder, dag: &Dag, node: Node, at: &[Val], leaves: Leaves<'_>) -> Val {
     let v = |id: Id| at[id as usize];
     let op = match node {
         Node::Num(c) => Op::Const(c),
@@ -102,8 +125,11 @@ fn value(
             }
         }
         Node::Input(k) => Op::State(k),
-        Node::State(k) => Op::State(inputs as u32 + k),
-        Node::Param(k) => Op::Const(params.get(k as usize).copied().unwrap_or(0.0)),
+        Node::State(k) => Op::State(leaves.inputs as u32 + k),
+        Node::Param(k) => match leaves.params {
+            Ok(fixed) => Op::Const(fixed.get(k as usize).copied().unwrap_or(0.0)),
+            Err(first) => Op::State(first as u32 + k),
+        },
         Node::Add(x, y) => Op::Add(v(x), v(y)),
         Node::Sub(x, y) => Op::Sub(v(x), v(y)),
         Node::Mul(x, y) => Op::Mul(v(x), v(y)),

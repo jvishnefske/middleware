@@ -94,7 +94,8 @@ is part of what is simulated, so a simulation shows it.
 | scenario `expect` | `component.name` values | at the scenario's end |
 
 `aluda sim` checks every one of them at every step and names the first time
-each fails. That is a test of the scenarios that were run, not a proof.
+each fails. That is a test of the scenarios that were run, not a proof;
+`aluda verify` ([verification.md](verification.md)) is the proof.
 
 ## Limits
 

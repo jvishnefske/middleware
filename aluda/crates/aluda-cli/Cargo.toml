@@ -27,6 +27,7 @@ aluda-payload-image = { workspace = true }
 aluda-reqs = { workspace = true }
 aluda-sil = { workspace = true }
 aluda-sim = { workspace = true }
+aluda-verify = { workspace = true }
 clap = { version = "4", features = ["derive"] }
 
 [lints.rust]

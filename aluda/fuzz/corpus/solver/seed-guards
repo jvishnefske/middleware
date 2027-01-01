@@ -1,0 +1,2 @@
+if c and b != 0 then sqrt(a / b) > 1 else ln(b) < 3%unsat
+(error "line 9 column 10: model is not available")

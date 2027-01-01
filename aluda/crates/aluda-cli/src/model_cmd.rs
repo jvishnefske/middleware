@@ -1,14 +1,17 @@
-//! The commands that work on a model file: `check`, `sim` and the sweeps
-//! of a model written in equations.
+//! The commands that work on a model file: `check`, `sim`, `verify` and
+//! the sweeps of a model written in equations.
 
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use aluda_ir::Checked;
 use aluda_ir::system::System;
 use aluda_model::{Diag, Model, Severity};
 use aluda_sim::system::SystemRun;
 use aluda_sim::{adapt, robot, system};
+use aluda_verify::solver::{Program, SOLVER_VARIABLE, Solve};
+use aluda_verify::{Example, Finding, Verdict};
 
 /// A model file that parsed, with everything known about it.
 pub struct Loaded {
@@ -176,6 +179,89 @@ fn print_run(system: &System, run: &SystemRun) {
         run.recorder.digest(),
         if run.passed() { "pass" } else { "FAIL" }
     );
+}
+
+/// `aluda verify MODEL`.
+pub fn verify(path: &Path, use_solver: bool, seconds: u32) -> ExitCode {
+    let loaded = match load(path) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
+    };
+    let Some(system) = &loaded.checked.system else {
+        eprintln!("error: {} has no `equations` to verify", path.display());
+        return ExitCode::FAILURE;
+    };
+    let solver = use_solver
+        .then(|| Program::find(Duration::from_secs(seconds.into())))
+        .flatten();
+    match &solver {
+        Some(s) => println!("using {}", s.name()),
+        None if use_solver => println!(
+            "no SMT solver found (z3 or cvc5 on the search path, or {SOLVER_VARIABLE}): \
+             interval bounds only"
+        ),
+        None => {}
+    }
+    let solver = solver.as_ref().map(|s| s as &dyn Solve);
+    let report = aluda_verify::verify(system, &loaded.model, solver, print_finding);
+    let open = report.open().len();
+    println!(
+        "{}: {} of {} settled",
+        path.display(),
+        report.findings.len() - open,
+        report.findings.len()
+    );
+    if report.passed() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn print_finding(f: &Finding) {
+    let (word, detail) = match &f.verdict {
+        Verdict::Proved { by } => ("proved ", format!("({by})")),
+        Verdict::ProvedExact { by } => ("proved*", format!("({by}; rounding not covered)")),
+        Verdict::Fails(e) => ("BROKEN ", format!("by {}", describe_example(e))),
+        Verdict::MayFail(e) => (
+            "open   ",
+            format!(
+                "could break from {}; no run to that state was found, so an invariant may rule it out",
+                describe_example(e)
+            ),
+        ),
+        Verdict::Checked(how) => ("watched", format!("({how})")),
+        Verdict::Unknown(why) => ("open   ", why.clone()),
+    };
+    println!("{word} {}: {} {detail}", f.component, f.what);
+}
+
+/// A number as people write it: very large and very small ones by powers.
+fn short(v: f64) -> String {
+    let size = v.abs();
+    if size != 0.0 && !(1e-4..1e7).contains(&size) {
+        format!("{v:e}")
+    } else {
+        format!("{v}")
+    }
+}
+
+fn describe_example(e: &Example) -> String {
+    let values: Vec<String> = e
+        .values
+        .iter()
+        .map(|(n, v)| format!("{n} = {}", short(*v)))
+        .collect();
+    let when = match e.after_steps {
+        0 => String::new(),
+        1 => ", after 1 step".to_owned(),
+        n => format!(", after {n} steps"),
+    };
+    if values.is_empty() {
+        format!("every input{when}")
+    } else {
+        format!("{}{when}", values.join(", "))
+    }
 }
 
 /// The sweep of a model written in equations. Cells that fail do not fail

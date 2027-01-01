@@ -22,6 +22,7 @@ dependencies = [
  "aluda-reqs",
  "aluda-rung",
  "aluda-sim",
+ "aluda-verify",
  "libfuzzer-sys",
  "wire-core",
 ]
@@ -105,6 +106,16 @@ dependencies = [
  "indexmap",
  "libm",
  "state-table",
+ "wire-core",
+]
+
+[[package]]
+name = "aluda-verify"
+version = "0.1.0"
+dependencies = [
+ "aluda-ir",
+ "aluda-math",
+ "aluda-model",
  "wire-core",
 ]
 
