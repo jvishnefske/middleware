@@ -328,6 +328,11 @@ jobs:
   firmware-esp8266:
     name: ESP8266 pure core (host tests & clippy)
     runs-on: ubuntu-latest
+    env:
+      # Override firmware-esp8266/rust-toolchain.toml (`esp-8266`), which is
+      # only needed for xtensa-esp8266-none-elf binary builds, so both
+      # rust-cache and cargo use the installed stable toolchain.
+      RUSTUP_TOOLCHAIN: stable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: present
@@ -345,8 +350,8 @@ jobs:
         name: Pure core on the host
         working-directory: firmware-esp8266
         run: |
-          cargo test --locked --lib --target x86_64-unknown-linux-gnu
-          cargo clippy --locked --lib --tests --target x86_64-unknown-linux-gnu -- -D warnings
+          cargo +stable test --locked --lib --target x86_64-unknown-linux-gnu
+          cargo +stable clippy --locked --lib --tests --target x86_64-unknown-linux-gnu -- -D warnings
 
   firmware-stm32:
     name: STM32 base firmware (stm32g0b1)
