@@ -82,6 +82,14 @@ pub const PROFILE: Profile = crate::chip::ESP32C3.with_runtime(cfg!(feature = "w
 /// Protocol baud rate on UART0.
 pub const BAUD: u32 = 115_200;
 
+// The reclaimed heap must fill exactly the `dram2_seg` the bootloader
+// support crate lays out: larger fails the link (`.dram2_uninit` overflow),
+// smaller wastes RAM and misreports the heap in `sys/info`.
+const _: () = assert!(
+    PROFILE.heap_reclaimed == esp_bootloader_esp_idf::RECLAIMED_MEMORY_SIZE,
+    "Profile::heap_reclaimed disagrees with esp-bootloader-esp-idf's reclaimed memory"
+);
+
 /// Registers the heap regions sized by the profile.
 pub fn init_heap() {
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: PROFILE.heap_reclaimed);

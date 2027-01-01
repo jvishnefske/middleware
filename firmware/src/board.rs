@@ -627,7 +627,7 @@ mod tests {
             Board::builder(&ESP32S3, "x").max_image(0).build(),
             Err(BoardError::MaxImage(0))
         );
-        // The ESP32-S3 heap leaves about 72 KiB above memory, reserve and radio.
+        // The ESP32-S3 heap leaves about 64 KiB above memory, reserve and radio.
         let big = 100 * 1024;
         assert_eq!(
             Board::builder(&ESP32S3, "x").max_image(big).build(),
