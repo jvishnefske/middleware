@@ -387,6 +387,31 @@ jobs:
           path: web/coverage/lcov.info
           if-no-files-found: error
 
+  python:
+    # The Python tools' unit tests under tests/python, with line coverage of
+    # scripts/ (python-coverage.xml) for SonarCloud.
+    name: Python tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: pytest with coverage
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet pytest==9.2.0 coverage==7.18.1
+          printf '[run]\nrelative_files = True\nsource = scripts\n' > "$RUNNER_TEMP/coveragerc"
+          export COVERAGE_RCFILE="$RUNNER_TEMP/coveragerc"
+          "$RUNNER_TEMP/venv/bin/coverage" run -m pytest -q tests/python
+          "$RUNNER_TEMP/venv/bin/coverage" xml -o python-coverage.xml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-python
+          path: python-coverage.xml
+
   sonar:
     # CI analysis, so SonarCloud gets the coverage reports (automatic
     # analysis can't import them): the root workspace (job "coverage"), the
@@ -394,7 +419,7 @@ jobs:
     # measures. Needs the SONAR_TOKEN secret and automatic analysis turned
     # off.
     name: SonarCloud
-    needs: [coverage, web]
+    needs: [coverage, web, python]
     runs-on: ubuntu-latest
     timeout-minutes: 150
     permissions:
@@ -418,6 +443,9 @@ jobs:
         with:
           name: lcov-web
           path: web/coverage
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-python
       # aluda.yml runs for pull requests into main and pushes to main; on
       # other branches the scan goes without aluda's coverage.
       - name: Wait for aluda.yml's run of this commit
