@@ -1,29 +1,31 @@
 # `esp-hal` and Xtensa toolchain upgrade path
 
-Decision document for bumping the pinned Xtensa Rust toolchain (`1.97.0.0`,
-pinned in PR #114) and deciding the fate of `xtensa-esp8266-none-elf`.
+Decision and migration record for bumping the pinned Xtensa Rust toolchain
+(`1.97.0.0`, pinned in PR #114) to `1.100.0.0` alongside `esp-hal 1.3.0`, and
+for keeping `xtensa-esp8266-none-elf` decoupled on its own `esp-8266` toolchain.
 
-No toolchain pin or `Cargo.toml` version is changed by this document. The
-actual bump must be proved by a green Xtensa build (ESP32, ESP32-S3, and both
-ESP32-C3 variants) and a physical boot check on ESP32 and ESP32-S3 hardware.
+The bump is gated by green CI (ESP32, ESP32-S3, and both ESP32-C3 variants) and
+a physical boot + smoke check on ESP32 and ESP32-S3 hardware.
 
-## Current state (2026-12-20)
+## Current state (2027-01-01)
 
 | Component | Current pin / version | Where |
 |---|---|---|
-| `espup` | `0.19.0` | `.github/workflows/release-main.yml`, `release.yml`, `ci-xtensa.yml` (PR #116) |
-| `espflash` | `4.7.0` | `.github/workflows/release-main.yml`, `release.yml`, `ci-xtensa.yml` (PR #116) |
-| Xtensa Rust (`esp-rs/rust-build`) | `1.97.0.0` (LLVM 21, `esp-21.1.3_20260408`) | `espup install --name esp-new ... --toolchain-version 1.97.0.0` |
-| `esp-hal` | `~1.2.2` (`1.2.2` in `firmware/Cargo.lock`) | `firmware/Cargo.toml` |
-| `esp-radio` | `1.0.0-beta.1` | `firmware/Cargo.toml` |
-| `esp-rtos` | `0.4.0` | `firmware/Cargo.toml` |
-| `esp-bootloader-esp-idf` | `0.6.0` | `firmware/Cargo.toml` |
-| `esp-alloc` / `esp-backtrace` / `esp-println` / `esp-storage` | `0.11.0` / `0.20.0` / `0.18.0` / `0.10.0` | `firmware/Cargo.toml` |
-| `firmware/Cargo.toml` `rust-version` | `1.91` (ESP32-C3 uses `stable`, currently `1.100.1`) | `firmware/Cargo.toml`, `firmware/rust-toolchain.toml` |
-| `firmware-esp8266` | `esp8266-hal 0.5.1`, `xtensa-lx 0.7`, `esptool==5.7.0` | `firmware-esp8266/Cargo.toml`, best-effort (`continue-on-error: true`) |
+| `espup` | `0.19.0` | `.github/workflows/release-main.yml`, `release.yml`, `ci-xtensa.yml` |
+| `espflash` | `4.7.0` | `.github/workflows/release-main.yml`, `release.yml`, `ci-xtensa.yml` |
+| Xtensa Rust (`esp-rs/rust-build`) | `1.100.0.0` (LLVM 22, `esp-22.1.4_20260825`) | `espup install --name esp-new ... --toolchain-version 1.100.0.0` |
+| `esp-hal` | `~1.3.0` (`1.3.0` in `firmware/Cargo.lock`) | `firmware/Cargo.toml` |
+| `esp-radio` | `1.0.0-rc.0` | `firmware/Cargo.toml` |
+| `esp-rtos` | `0.5.0` | `firmware/Cargo.toml` |
+| `esp-bootloader-esp-idf` | `0.7.0` (`unstable-hal`, `embedded-storage`) | `firmware/Cargo.toml` |
+| `esp-alloc` / `esp-backtrace` / `esp-println` | `0.12.0` / `0.21.0` / `0.19.0` (deprecated `esp-storage` removed in favor of `esp_hal::flash::Flash` + `FlashRegion`) | `firmware/Cargo.toml` |
+| `firmware/Cargo.toml` `rust-version` | `1.91` (kept for pure-core consumers `posix-node`, `firmware-rp`, and `firmware-esp8266` on `1.97.0.0`; chip builds enforce `1.100` via `esp-hal 1.3`) | `firmware/Cargo.toml`, `firmware/rust-toolchain.toml` |
+| `firmware-esp8266` | `esp-8266` (`1.97.0.0`), `esp8266-hal 0.5.1`, `xtensa-lx 0.7`, `esptool==5.7.0` | `firmware-esp8266/Cargo.toml`, best-effort (`continue-on-error: true`) |
 
 `firmware/Cargo.toml` builds `[profile.release]` with `lto = "fat"`,
-`codegen-units = 1`, `opt-level = "s"`.
+`codegen-units = 1`, `opt-level = "s"`, and overrides
+`[profile.{dev,release}.package.esp-hal]` to `opt-level = 2` (required by
+`esp-hal 1.3.0` for `esp_hal::flash::Flash`).
 
 ## Why `1.100.0.0` broke `esp-hal 1.2.2`
 
@@ -84,8 +86,11 @@ MSRV. The HAL crates and Xtensa toolchain must move together in one PR:
    - `esp-alloc`: `0.11.0` → `0.12.0`
    - `esp-backtrace`: `0.20.0` → `0.21.0`
    - `esp-println`: `0.18.0` → `0.19.0`
-   - `esp-storage`: `0.10.0` → `0.11.0`
-   - `firmware/Cargo.toml`: `rust-version = "1.100"` (from `"1.91"`).
+   - `esp-storage`: removed (deprecated upstream in favor of
+     `esp_hal::flash::Flash` + `esp-bootloader-esp-idf`'s `FlashRegion`)
+   - `firmware/Cargo.toml`: keep `rust-version = "1.91"` for pure-core
+     consumers (`posix-node`, `firmware-rp`, `firmware-esp8266`); chip builds
+     enforce Rust `1.100` via `esp-hal 1.3`.
 3. **Toolchain pin updates (ESP32 / ESP32-S3 only):**
    - Bump `--toolchain-version 1.97.0.0` → `1.100.0.0` (and cache keys) in
      `.github/workflows/ci-xtensa.yml`, `release-main.yml` (`esp32` job), and
@@ -111,22 +116,41 @@ MSRV. The HAL crates and Xtensa toolchain must move together in one PR:
      (low risk):** neither uses the removed `DmaPriority::set_priority` or
      `new_with_config` APIs; verify `DmaRxStreamBuf::new`, `DmaRxBuf`, and
      `DmaTxBuf` still compile cleanly.
-   - **`opt-level = 2` for `esp-hal`:** the `esp-hal 1.3.0` migration note for
-     `[profile.*.package.esp-hal] opt-level = 2` applies to flash/sleep/PSRAM on
-     C5/C6/C61/H2/H4/P4/S31, not ESP32/ESP32-S3/ESP32-C3; check during the build
-     that `opt-level = "s"` still links cleanly.
+   - **`opt-level = 2` for `esp-hal` (required):** `esp_hal::flash::Flash`'s
+     `with_caches_suspended()` (`#[ram(unstable(checked))]`) requires building
+     `esp-hal` at `opt-level` 2 or 3 in every profile (`esp-hal/src/lib.rs`,
+     `esp_hal_checks.x`). At `opt-level = "s"` or `"z"`, GNU ld (used for
+     ESP32 and ESP32-S3) catches only some forbidden flash references, so the
+     link can pass and the chip lock up at run time. `firmware/Cargo.toml`
+     therefore sets `[profile.dev.package.esp-hal]` and
+     `[profile.release.package.esp-hal]` to `opt-level = 2`.
 5. **Mandatory verification gate before merging the upgrade PR:**
    - Green PR CI on `ESP32 and ESP32-S3 base firmware (Xtensa)`, both
-     `ESP32-C3 base firmware` variants (`default` and `wasm-micro`), and
-     `firmware/` host unit tests (`cargo test --lib`).
+     `ESP32-C3 base firmware` variants (`default` and `wasm-micro`),
+     `firmware/` host unit tests (`cargo test --lib`), and
+     `firmware-esp8266/` host unit tests & clippy.
    - **Physical boot + smoke test on both an ESP32 and an ESP32-S3 board**
-     (`mwctl info`, LED strip RMT transmit, and ESP-NOW smoke). Because
-     `esp-rs/rust#287` proved a link-green Xtensa image can still fail at
-     `Reset`, CI link success alone is not sufficient.
+     (`mwctl info`, flash read/write, LED strip RMT transmit, and ESP-NOW
+     smoke). Because `esp-rs/rust#287` proved a link-green Xtensa image can
+     still fail at `Reset`, CI link success alone is not sufficient.
 
 ## Decided (owner, 2026-12-21): option 1, decouple the ESP8266 toolchain
 
-`firmware-esp8266/` now builds with its own rustup toolchain `esp-8266` (espup 1.97.0.0, override with `ESP8266_TOOLCHAIN`), and the two `esp8266` release jobs install exactly that, so the ESP32 jobs can move to 1.100.0.0 without touching it. Not yet verified: the ESP8266 job on the new toolchain name has not run (it runs on main pushes and `esp-base-v*` tags).
+`firmware-esp8266/` builds with its own rustup toolchain `esp-8266` (`espup`
+`1.97.0.0`, override with `ESP8266_TOOLCHAIN`), and the two `esp8266` release
+jobs install that toolchain independently so the ESP32/ESP32-S3 jobs move to
+`1.100.0.0` without affecting ESP8266.
+
+- **CI verification:** `ESP8266 image (best effort)` on `esp-8266` @ `1.97.0.0`
+  passed 6 consecutive `release-main.yml` runs after PR #122
+  (`50819814857`–`52086416964`, ~2m 12s – 2m 57s each), and `.github/workflows/ci.yml`
+  runs the `firmware-esp8266` pure-core host tests and clippy on PRs with no
+  Xtensa toolchain cost.
+- **MSRV guardrail:** because `firmware-esp8266` compiles pure-core `middleware`
+  and `esp-base` (`default-features = false, features = ["trust"]`) under
+  `esp-8266` (`rustc 1.97.0`), both pure cores must remain compatible with
+  Rust `1.97.0`. Raising pure-core MSRV past `1.97` is the trigger to revisit
+  Option 3 (freeze or retire ESP8266).
 
 ## Decision (was open): `xtensa-esp8266-none-elf` (`firmware-esp8266/`)
 
@@ -142,10 +166,11 @@ best-effort in release workflows, with working ESP8266EX hardware coverage in
 | **2. Custom target JSON on `1.100.0.0`** | Commit a `xtensa-esp8266-none-elf.json` derived from `esp-1.97.0.0`'s 755-byte `xtensa_esp8266_none_elf.rs` (`cpu: "esp8266"`, `+forced-atomics`, `max_atomic_width: 32`, linker `xtensa-lx106-elf-gcc`) and build with `-Zjson-target-spec`. | Keeps a single Xtensa toolchain version, but custom JSON target specs break across rustc schema updates and LLVM 22 `lx106` codegen would need hardware re-verification. |
 | **3. Freeze or retire ESP8266 release builds** | Remove the `esp8266` job from `release-main.yml`/`release.yml` (either freezing the last known-good binary or retiring ESP8266 support). | Lowest ongoing CI/tooling cost, but drops an already-implemented target; product decision for the owner. |
 
-## What was not verified here
+## What was not verified yet
 
-- Neither the `esp-hal 1.3.0` migration nor the `1.100.0.0` Xtensa toolchain
-  build was compiled locally or in CI (no Xtensa toolchain is installed in this
-  environment, and no bump is made until a build + hardware boot test proves it).
+- **Physical boot + smoke tests on ESP32 and ESP32-S3 hardware** (`mwctl info`,
+  flash read/write, LED strip RMT transmit, ESP-NOW): CI builds and host tests
+  are green, but no ESP32 or ESP32-S3 boards are currently attached to the test
+  host USB. These hardware checks remain required before merging PR #134.
 - `xtensa-esp8266-none-elf` custom JSON target compilation under `1.100.0.0`
-  was not attempted pending the owner's decision among Options 1–3 above.
+  (Option 2) was not attempted because Option 1 was chosen and verified.

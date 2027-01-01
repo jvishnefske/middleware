@@ -7,7 +7,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 # Standalone workspace: cross-compiled for xtensa-esp8266-none-elf with the
-# esp-new toolchain, so it stays out of the parent (host) workspace.
+# esp-8266 toolchain, so it stays out of the parent (host) workspace.
 [workspace]
 
 [lib]

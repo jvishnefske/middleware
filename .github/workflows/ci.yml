@@ -320,6 +320,39 @@ jobs:
           cargo build-esp32c3 --locked ${{ matrix.features }}
           cargo clippy-esp32c3 --locked ${{ matrix.features }} -- -D warnings
 
+  # The ESP8266 binary builds on the decoupled `esp-8266` (1.97.0.0) toolchain
+  # in release-main.yml / release.yml (best effort). Its pure library depends
+  # on `middleware` and `esp-base` with no chip feature, so running the host
+  # tests and clippy here catches pure-core API drift on PRs with no Xtensa
+  # toolchain cost.
+  firmware-esp8266:
+    name: ESP8266 pure core (host tests & clippy)
+    runs-on: ubuntu-latest
+    env:
+      # Override firmware-esp8266/rust-toolchain.toml (`esp-8266`), which is
+      # only needed for xtensa-esp8266-none-elf binary builds, so both
+      # rust-cache and cargo use the installed stable toolchain.
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: present
+        run: echo "esp8266=$([ -f firmware-esp8266/Cargo.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - if: steps.present.outputs.esp8266 == 'true'
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - if: steps.present.outputs.esp8266 == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: firmware-esp8266
+      - if: steps.present.outputs.esp8266 == 'true'
+        name: Pure core on the host
+        working-directory: firmware-esp8266
+        run: |
+          cargo +stable test --locked --lib --target x86_64-unknown-linux-gnu
+          cargo +stable clippy --locked --lib --tests --target x86_64-unknown-linux-gnu -- -D warnings
+
   firmware-stm32:
     name: STM32 base firmware (stm32g0b1)
     runs-on: ubuntu-latest

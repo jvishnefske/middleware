@@ -111,13 +111,14 @@
 //! on chips built with ESP-NOW (`espnow` feature: ESP32, ESP32-S3), the
 //! Wi-Fi driver's buffers and tasks (`radio_heap`). It is built from two
 //! regions: RAM reclaimed from the second-stage bootloader
-//! (`heap_reclaimed`, the size `esp-generate` uses per chip) plus a region in
+//! (`heap_reclaimed`, the `dram2_seg` size `esp-bootloader-esp-idf` lays out
+//! per chip, checked at compile time) plus a region in
 //! ordinary `.bss` (`heap_main`).
 //!
 //! | chip     | reclaimed | main    | total   | memory  | max image | radio  |
 //! |----------|-----------|---------|---------|---------|-----------|--------|
 //! | ESP32    | 96.4 KiB  | 80 KiB  | 176 KiB | 64 KiB  | 24 KiB    | 48 KiB |
-//! | ESP32-S3 | 72.0 KiB  | 152 KiB | 224 KiB | 64 KiB  | 32 KiB    | 48 KiB |
+//! | ESP32-S3 | 64.0 KiB  | 152 KiB | 216 KiB | 64 KiB  | 32 KiB    | 48 KiB |
 //! | ESP32-C3 | 64.8 KiB  | 176 KiB | 241 KiB | 128 KiB | 64 KiB    | 0      |
 //! | ESP8266  | 0         | 0       | 0       | 0       | 124 KiB   | 0      |
 //!
@@ -291,7 +292,9 @@ pub const ESP32S3: Profile = Profile {
     name: "esp32s3",
     usb_serial_jtag: true,
     runtime: true,
-    heap_reclaimed: 73_744,
+    // esp-bootloader-esp-idf 0.7 reclaims 0x3FCD_B700..0x3FCE_B710; the
+    // 0.6 layout ran to 0x3FCE_D710 (73_744 bytes), 8 KiB too far.
+    heap_reclaimed: 65_552,
     heap_main: 152 * 1024,
     max_memory_bytes: WASM_PAGE,
     radio_heap: 48 * 1024,
@@ -893,6 +896,16 @@ mod tests {
             // Page multiples, so a 64 KiB-page payload can use all of it.
             assert_eq!(p.max_memory_bytes % WASM_PAGE, 0, "{}", p.name);
         }
+    }
+
+    #[test]
+    fn reclaimed_heap_matches_the_bootloader_layout() {
+        // esp-bootloader-esp-idf 0.7 `reclaimed_memory()`; the chip builds
+        // also check this at compile time against RECLAIMED_MEMORY_SIZE.
+        assert_eq!(ESP32.heap_reclaimed, 0x4000_0000 - 0x3FFE_7E30);
+        assert_eq!(ESP32S3.heap_reclaimed, 0x3FCE_B710 - 0x3FCD_B700);
+        assert_eq!(ESP32C3.heap_reclaimed, 0x3FCD_E710 - 0x3FCC_E400);
+        assert_eq!(ESP8266.heap_reclaimed, 0);
     }
 
     #[test]

@@ -5,7 +5,7 @@
 #
 # ESP32-C3 (RISC-V) builds with the stable toolchain pinned in
 # rust-toolchain.toml. ESP32 and ESP32-S3 (Xtensa) need the espup
-# toolchain; esp-hal 1.2 requires rustc >= 1.95, so the default is the
+# toolchain; esp-hal 1.3 requires rustc >= 1.100, so the default is the
 # `esp-new` toolchain (override with ESP_TOOLCHAIN=...). The Xtensa GCC
 # linker is put on PATH from that toolchain (or ~/export-esp.sh).
 #

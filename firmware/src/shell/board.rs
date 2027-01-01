@@ -46,7 +46,7 @@
 use crate::board::Board;
 use crate::chip::Profile;
 use esp_hal::Async;
-use esp_hal::peripherals::{FLASH, FROM_CPU_INTR0, Peripherals, TIMG0};
+use esp_hal::peripherals::{FLASH, Peripherals, TIMG0};
 use esp_hal::uart::{Config as UartConfig, ConfigError, Uart};
 
 use super::presence::BootButton;
@@ -64,7 +64,9 @@ use {
 };
 
 #[cfg(any(feature = "esp32s3", feature = "esp32c3"))]
-use esp_hal::usb::usb_serial_jtag::UsbSerialJtag;
+use esp_hal::usb::usb_serial_jtag::{
+    Config as UsbConfig, ConfigError as UsbConfigError, UsbSerialJtag,
+};
 
 /// The compiled chip's profile.
 #[cfg(feature = "esp32")]
@@ -80,6 +82,14 @@ pub const PROFILE: Profile = crate::chip::ESP32C3.with_runtime(cfg!(feature = "w
 /// Protocol baud rate on UART0.
 pub const BAUD: u32 = 115_200;
 
+// The reclaimed heap must fill exactly the `dram2_seg` the bootloader
+// support crate lays out: larger fails the link (`.dram2_uninit` overflow),
+// smaller wastes RAM and misreports the heap in `sys/info`.
+const _: () = assert!(
+    PROFILE.heap_reclaimed == esp_bootloader_esp_idf::RECLAIMED_MEMORY_SIZE,
+    "Profile::heap_reclaimed disagrees with esp-bootloader-esp-idf's reclaimed memory"
+);
+
 /// Registers the heap regions sized by the profile.
 pub fn init_heap() {
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: PROFILE.heap_reclaimed);
@@ -90,13 +100,11 @@ pub fn init_heap() {
 pub struct Hw {
     /// Timer group driving the embassy time driver.
     pub timg0: TIMG0<'static>,
-    /// Software interrupt used by the scheduler.
-    pub sw_int: FROM_CPU_INTR0<'static>,
     /// UART0 at [`BAUD`] on the console pins.
     pub uart: Result<Uart<'static, Async>, ConfigError>,
     /// Native USB-Serial-JTAG.
     #[cfg(any(feature = "esp32s3", feature = "esp32c3"))]
-    pub usb: UsbSerialJtag<'static, Async>,
+    pub usb: Result<UsbSerialJtag<'static, Async>, UsbConfigError>,
     /// SPI flash.
     pub flash: FLASH<'static>,
     /// The presence button, for physical presence ([`super::presence`]).
@@ -130,16 +138,33 @@ pub struct PayloadPeripherals {
     /// The LED controller (PWM outputs; on the ESP32-CAM also the sensor
     /// clock).
     pub ledc: LEDC<'static>,
-    /// ADC1 with every payload ADC1 pin enabled.
-    pub adc: AdcUnit,
+    /// ADC1 with every payload ADC1 pin enabled; `None` if configuration
+    /// failed.
+    pub adc: Option<AdcUnit>,
     /// I2C0 without pins (ABI 3 I2C bus 0; on the ESP32-CAM also the
     /// camera sensor's SCCB), blocking; `None` if configuration failed.
     pub i2c0: Option<I2c<'static, Blocking>>,
     /// The ESP32-CAM's camera control and capture peripherals (R15).
     #[cfg(feature = "esp32")]
     pub cam: CamPeripherals,
-    /// The RMT, for ABI 7 LED strips (channel 0).
+    /// The RMT and channel 0–3 memory blocks, for ABI 7 LED strips.
+    pub rmt: RmtPeripherals,
+}
+
+/// RMT controller and channel 0–3 singletons, giving channel 0 four blocks
+/// of channel RAM for ABI 7 LED strips.
+#[cfg(feature = "wasm")]
+pub struct RmtPeripherals {
+    /// The RMT peripheral.
     pub rmt: esp_hal::peripherals::RMT<'static>,
+    /// RMT channel 0 (the transmitting channel).
+    pub ch0: esp_hal::peripherals::RMT_CH0<'static>,
+    /// RMT channel 1 (memory block 2).
+    pub ch1: esp_hal::peripherals::RMT_CH1<'static>,
+    /// RMT channel 2 (memory block 3).
+    pub ch2: esp_hal::peripherals::RMT_CH2<'static>,
+    /// RMT channel 3 (memory block 4).
+    pub ch3: esp_hal::peripherals::RMT_CH3<'static>,
 }
 
 /// ESP32: I2S0 with its DMA channel (the camera port). The sensor's SCCB is
@@ -165,7 +190,13 @@ macro_rules! payload_peripherals {
             ledc: $p.LEDC,
             adc: $adc,
             i2c0: I2c::new($p.I2C0, Default::default()).ok(),
-            rmt: $p.RMT,
+            rmt: RmtPeripherals {
+                rmt: $p.RMT,
+                ch0: $p.RMT_CH0,
+                ch1: $p.RMT_CH1,
+                ch2: $p.RMT_CH2,
+                ch3: $p.RMT_CH3,
+            },
             $($field: $value,)?
         }
     };
@@ -180,7 +211,7 @@ macro_rules! adc1 {
         let profile = $board.profile();
         let mut config = AdcConfig::new();
         $( if !profile.is_reserved($n) { let _ = config.enable_pin($p.$field.reborrow(), ATTENUATION); } )*
-        AdcUnit::new(Adc::new($p.ADC1, config))
+        Adc::new($p.ADC1, config).ok().map(AdcUnit::new)
     }};
 }
 
@@ -226,7 +257,6 @@ pub fn split(mut p: Peripherals, board: &'static Board) -> Hw {
     );
     Hw {
         timg0: p.TIMG0,
-        sw_int: p.FROM_CPU_INTR0,
         uart: uart(p.UART0, p.GPIO1, p.GPIO3),
         flash: p.FLASH,
         boot: BootButton::in_bank(board.presence()),
@@ -262,9 +292,9 @@ pub fn split(mut p: Peripherals, board: &'static Board) -> Hw {
     );
     Hw {
         timg0: p.TIMG0,
-        sw_int: p.FROM_CPU_INTR0,
         uart: uart(p.UART0, p.GPIO43, p.GPIO44),
-        usb: UsbSerialJtag::new(p.USB_DEVICE).into_async(),
+        usb: UsbSerialJtag::new(p.USB_DEVICE, p.GPIO20, p.GPIO19, UsbConfig::default())
+            .map(UsbSerialJtag::into_async),
         flash: p.FLASH,
         boot: BootButton::in_bank(board.presence()),
         #[cfg(feature = "wasm")]
@@ -299,9 +329,9 @@ pub fn split(mut p: Peripherals, board: &'static Board) -> Hw {
     );
     Hw {
         timg0: p.TIMG0,
-        sw_int: p.FROM_CPU_INTR0,
         uart: uart(p.UART0, p.GPIO21, p.GPIO20),
-        usb: UsbSerialJtag::new(p.USB_DEVICE).into_async(),
+        usb: UsbSerialJtag::new(p.USB_DEVICE, p.GPIO19, p.GPIO18, UsbConfig::default())
+            .map(UsbSerialJtag::into_async),
         flash: p.FLASH,
         // No runtime on ESP32-C3, so no pin bank: the shell owns the
         // presence pin (a payload pin, so one of 0–11).

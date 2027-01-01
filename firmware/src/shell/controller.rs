@@ -115,7 +115,6 @@ use crate::ota::{self, Admission, Facts, Mac, Origin};
 use crate::serve::{Route, ServedKeys, route_request, served_after};
 use crate::store::{PayloadStore, StoreError};
 use crate::trust_store::{Persisted, TrustStore};
-use esp_storage::FlashStorage;
 use heapless::Vec;
 use middleware::Key;
 use middleware::loader::trust::TrustState;
@@ -123,6 +122,7 @@ use middleware::loader::{Loader, PayloadStatus, keys};
 use middleware::transport::{HandlerError, Request, RequestMeta, SenderId};
 
 use super::bus::{Bus, Inbound, Kind, MAX_REPLY, Port, Reply};
+use super::flash::PartitionedFlash;
 use super::presence;
 
 #[cfg(feature = "wasm")]
@@ -142,7 +142,7 @@ use {
 };
 
 /// The flash-backed payload store.
-pub type Store = PayloadStore<FlashStorage<'static>>;
+pub type Store = PayloadStore<PartitionedFlash>;
 
 /// What handling one request asks of the session.
 struct Handled {
