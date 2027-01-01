@@ -1,0 +1,66 @@
+# A room heater switched by a thermostat with hysteresis.
+#
+# The smallest complete example: one remembered condition, one promise about
+# it, and a room that warms up and cools down.
+
+schema_version = 1
+name = "heater"
+
+[[components]]
+name = "room"
+kind = "plant"
+params = [
+  { name = "start", value = 15.0, unit = "degC" },
+  { name = "outside", value = 5.0, unit = "degC" },
+  { name = "loss", value = 0.02, unit = "1/s" },      # share of the difference lost per second
+  { name = "warming", value = 0.5, unit = "degC/s" }, # with the heater on
+]
+inputs = [{ name = "heat", type = "bool" }]
+outputs = [{ name = "temp", unit = "degC" }]
+equations = """
+state temp = start
+der   temp = (if heat then warming else 0) - loss * (temp - outside)
+"""
+
+[[components]]
+name = "thermostat"
+kind = "controller"
+sample_ms = 100
+params = [
+  { name = "target", value = 20.0, unit = "degC", range = [5.0, 30.0] },
+  { name = "band", value = 0.5, unit = "degC", range = [0.1, 2.0] },
+]
+inputs = [{ name = "temp", unit = "degC", range = [-40.0, 80.0] }]
+outputs = [{ name = "heat", type = "bool", safe = false }]
+equations = """
+state on = false
+next  on = heat
+# Between the two limits the heater stays as it was.
+heat = if temp < target - band then true
+       else if temp > target + band then false
+       else on
+"""
+ensures = [
+  "if temp > target + band then not heat else true",
+  "if temp < target - band then heat else true",
+]
+
+[[connections]]
+from = "room.temp"
+to = "thermostat.temp"
+
+[[connections]]
+from = "thermostat.heat"
+to = "room.heat"
+
+[[scenarios]]
+name = "warm_up"
+t_end_s = 120.0
+expect = ["room.temp > 19.4 and room.temp < 20.6"]
+
+[[scenarios]]
+name = "too_cold_outside"
+t_end_s = 120.0
+overrides = [{ path = "room.outside", value = -10.0 }]
+# The heater cannot make up the loss, so it never switches off.
+expect = ["thermostat.heat", "room.temp < 19.5"]

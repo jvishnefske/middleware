@@ -72,8 +72,45 @@ pub const DEFAULT_GOAL: (f64, f64) = (2.0, 1.5);
 
 /// Differential-drive kinematic plant. States `[x, y, theta]`, inputs
 /// `[w_r, w_l]` (already-clamped wheel angular speeds, rad/s).
-#[derive(Debug, Default, Clone, Copy)]
-pub struct DiffDrivePlant;
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DiffDrivePlant {
+    /// Wheel radius in metres (`plant.r`).
+    pub r: f64,
+    /// Track width in metres (`plant.track`).
+    pub track: f64,
+}
+
+impl Default for DiffDrivePlant {
+    fn default() -> Self {
+        Self {
+            r: WHEEL_RADIUS_M,
+            track: TRACK_M,
+        }
+    }
+}
+
+impl DiffDrivePlant {
+    /// The plant with a run's parameters.
+    #[must_use]
+    pub fn new(p: &Params) -> Self {
+        let d = Self::default();
+        Self {
+            r: p.get("plant.r").unwrap_or(d.r),
+            track: p.get("plant.track").unwrap_or(d.track),
+        }
+    }
+}
+
+/// Where the robot starts: `[x, y, theta]` from `plant.x0`, `plant.y0` and
+/// `plant.theta0`, by default at the origin heading along +y (§2.4).
+#[must_use]
+pub fn start_pose(p: &Params) -> [f64; 3] {
+    [
+        p.get("plant.x0").unwrap_or(0.0),
+        p.get("plant.y0").unwrap_or(0.0),
+        p.get("plant.theta0").unwrap_or(PI / 2.0),
+    ]
+}
 
 impl Dynamics for DiffDrivePlant {
     fn n_states(&self) -> usize {
@@ -83,8 +120,8 @@ impl Dynamics for DiffDrivePlant {
     fn deriv(&self, _t: f64, x: &[f64], u: &[f64], dx: &mut [f64]) {
         let theta = x[2];
         let (w_r, w_l) = (u[0], u[1]);
-        let v_a = WHEEL_RADIUS_M * (w_r + w_l) / 2.0;
-        let omega_a = WHEEL_RADIUS_M * (w_r - w_l) / TRACK_M;
+        let v_a = self.r * (w_r + w_l) / 2.0;
+        let omega_a = self.r * (w_r - w_l) / self.track;
         dx[0] = v_a * libm::cos(theta);
         dx[1] = v_a * libm::sin(theta);
         dx[2] = omega_a;
@@ -221,12 +258,12 @@ pub fn run_scenario_with(
 
     let (xg, yg) = s.goal.unwrap_or(DEFAULT_GOAL);
 
-    let plant = DiffDrivePlant;
+    let plant = DiffDrivePlant::new(&p);
     let rk4 = Rk4;
     let dt = PLANT_DT_S;
     let n_steps = libm::floor(s.t_end_s / dt + 0.5) as usize;
 
-    let mut x = [0.0_f64, 0.0_f64, PI / 2.0];
+    let mut x = start_pose(&p);
     // Held controller outputs: [v, omega, w_r, w_l, saturated].
     let mut held = [0.0_f64; 5];
     let mut rec = Recorder::new();

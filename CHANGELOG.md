@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### aluda: behavior written in the model
+
+- A component can say what it computes: `equations` over its ports and parameters with `state`, `next` and `der`, 26 built-in functions, a model's own `functions`, and units checked through every expression. Ports take a `range`, `type = "bool"` and a `safe` value; components take `sample_ms`, `requires`, `ensures` and `invariants`; scenarios take `inputs` and `expect`. All of it is optional within schema version 1. `aluda/docs/equations.md` is the reference, and `models/{speed_control,heater,robot_equations}.toml` are the examples.
+- `aluda sim <model>` runs any model with equations, integrating its continuous components together and checking every contract at every step. `aluda check` now reads the equations too and gives line and column. `aluda sim --scenario <name>` without a model still runs the robot reference scenarios.
+- Fixed: the app's Scenarios pane ran the robot with built-in numbers whatever model was open. It now runs the open model's scenarios with the model's own parameters, the plant's included; the reference goldens are bit-identical.
+- New crate `aluda-math` and fuzz target `equations`. `aluda/docs/front-end-review.md` has the review behind the change.
+
 ### CodeQL: Rust analysed to the end on main, nothing filtered out, two findings fixed
 
 - Fix, CI: no Rust analysis was ever uploaded from `codeql.yml`. Of the 70 runs on main, the schedule and manual runs from 6 to 26 December, 41 had the Rust job cancelled by the next push to main (`concurrency` with `cancel-in-progress: true` on every ref) and 29 ran into Rust's 120-minute `timeout-minutes` with 12 of the 38 queries evaluated, none of them a security query. Only pull-request runs now share a concurrency group and cancel each other; every other run has a group of its own, so it is neither cancelled while running nor dropped while queued. Rust's limit is 350 minutes, just under the 360 a GitHub-hosted job may run.

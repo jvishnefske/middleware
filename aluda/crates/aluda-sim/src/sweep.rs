@@ -14,10 +14,9 @@
 //!
 //! This module deliberately takes **plain-data** inputs (an
 //! [`SweepConfig`] of param paths, values and ranges plus a base
-//! [`Scenario`]) rather than `aluda-model` types: `aluda-sim` has no
-//! `aluda-model` dependency as a lib, and the simulation kernel should not
-//! grow one just to read a config shape. Callers (CLI, app) adapt
-//! `aluda_model::Sweep` into a [`SweepConfig`].
+//! [`Scenario`]) rather than `aluda-model` types. [`crate::adapt`] is the
+//! one place that reads a parsed model into them, for the CLI and the app
+//! alike.
 
 use crate::robot;
 use crate::{RunReport, Scenario};

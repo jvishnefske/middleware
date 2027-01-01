@@ -148,29 +148,28 @@ impl AppState {
         self.reparse();
     }
 
+    /// The scenarios of the open model as the robot kernel runs them: with
+    /// the model's own parameter values, then each scenario's overrides.
+    /// Empty when the kernel is not this model's behavior.
+    #[must_use]
+    pub fn robot_scenarios(&self) -> Vec<aluda_sim::Scenario> {
+        self.model
+            .as_ref()
+            .filter(|m| aluda_sim::adapt::is_robot(m))
+            .map(|m| {
+                m.scenarios
+                    .iter()
+                    .map(|s| aluda_sim::adapt::scenario(m, s))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Enqueue all scenarios declared in the current model on [`Self::runner`].
     ///
     /// Returns `true` if at least one scenario was enqueued.
     pub fn enqueue_model_scenarios(&mut self, ctx: &eframe::egui::Context) -> bool {
-        let scenarios: Vec<aluda_sim::Scenario> = self
-            .model
-            .as_ref()
-            .map(|m| {
-                m.scenarios
-                    .iter()
-                    .map(|s| aluda_sim::Scenario {
-                        name: s.name.clone(),
-                        t_end_s: s.t_end_s,
-                        goal: s.goal,
-                        overrides: s
-                            .overrides
-                            .iter()
-                            .map(|o| (o.path.clone(), o.value))
-                            .collect(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let scenarios = self.robot_scenarios();
         if scenarios.is_empty() {
             return false;
         }
@@ -241,16 +240,11 @@ impl AppState {
     /// the diagnostics of both stages into [`Self::diags`].
     pub fn reparse(&mut self) {
         let (model, mut diags) = aluda_model::parse_with_diags(&self.source);
-        let ir = model.as_ref().and_then(|m| match aluda_ir::lower(m) {
-            Ok(ir) => Some(ir),
-            Err(mut lower_diags) => {
-                diags.append(&mut lower_diags);
-                None
-            }
-        });
+        let checked = model.as_ref().map(aluda_ir::check).unwrap_or_default();
+        diags.extend(checked.diags);
         self.model = model;
         self.diags = diags;
-        self.ir = ir;
+        self.ir = checked.ir;
     }
 
     /// Number of `Error`-severity diagnostics.

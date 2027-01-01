@@ -12,10 +12,12 @@
 //!   (`t = i as f64 * dt`), never by repeated float addition.
 //! * The library contains no filesystem or clock access.
 
+pub mod adapt;
 pub mod robot;
 pub mod sm;
 pub mod stats;
 pub mod sweep;
+pub mod system;
 
 use indexmap::IndexMap;
 

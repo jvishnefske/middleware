@@ -204,6 +204,7 @@ version = "0.1.0"
 dependencies = [
  "aluda-codegen-wasm",
  "aluda-hil",
+ "aluda-ir",
  "aluda-model",
  "aluda-payload-image",
  "aluda-reqs",
@@ -245,6 +246,7 @@ dependencies = [
 name = "aluda-ir"
 version = "0.1.0"
 dependencies = [
+ "aluda-math",
  "aluda-model",
 ]
 
@@ -255,6 +257,14 @@ dependencies = [
  "aluda-ir",
  "aluda-payload-image",
  "aluda-robot-core",
+ "wire-core",
+]
+
+[[package]]
+name = "aluda-math"
+version = "0.1.0"
+dependencies = [
+ "libm",
  "wire-core",
 ]
 
@@ -318,12 +328,15 @@ dependencies = [
 name = "aluda-sim"
 version = "0.1.0"
 dependencies = [
+ "aluda-ir",
+ "aluda-math",
  "aluda-model",
  "aluda-robot-core",
  "indexmap 2.14.2",
  "libm",
  "state-table",
  "toml 0.8.23",
+ "wire-core",
 ]
 
 [[package]]

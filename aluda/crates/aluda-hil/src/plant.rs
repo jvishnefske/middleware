@@ -52,7 +52,7 @@ use std::time::{Duration, Instant};
 
 use aluda_sim::robot::{
     CONTROL_PERIOD_STEPS, DEFAULT_GOAL, DiffDrivePlant, PLANT_DT_S, WITHIN_THRESHOLD_M,
-    default_params, path_length, time_to_within,
+    default_params, path_length, start_pose, time_to_within,
 };
 use aluda_sim::{Recorder, Rk4, Scenario};
 
@@ -168,9 +168,9 @@ pub fn run_plant(
         return Err(HilError::GoalDrove(early.len()));
     }
 
-    let plant = DiffDrivePlant;
+    let plant = DiffDrivePlant::new(&p);
     let rk4 = Rk4;
-    let mut x = [0.0_f64, 0.0_f64, core::f64::consts::PI / 2.0];
+    let mut x = start_pose(&p);
     let mut held = [0.0_f64, 0.0_f64];
     let mut rec = Recorder::new();
     let mut dist: Vec<f64> = Vec::with_capacity(n_steps + 1);

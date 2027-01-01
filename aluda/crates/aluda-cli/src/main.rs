@@ -2,7 +2,7 @@
 //!
 //! Subcommands: `check` (parse a model and report diagnostics), `reqs`
 //! (validate a requirements-traceability document, see `aluda-reqs`), `sim`
-//! (run one robot reference scenario), `batch` (run all reference
+//! (run the scenarios of a model, or one robot reference scenario), `batch` (run all reference
 //! scenarios with a determinism self-check; `--sil` runs them through
 //! the `aluda-sil` harness with the real payload.wasm in the loop),
 //! `sweep` (run every cell of a named `[[sweeps]]` batch from a model
@@ -32,6 +32,8 @@
 //! invocation; `--no-default-features` gives the small deterministic tool
 //! that `docs/middleware-pin.md`'s build-dependency policy describes, and
 //! CI checks that configuration still compiles.
+
+mod model_cmd;
 
 use std::process::ExitCode;
 
@@ -65,11 +67,20 @@ enum Cmd {
         #[arg(long)]
         strict: bool,
     },
-    /// Run one robot reference scenario and print its report.
+    /// Run the scenarios of a model and print what came out.
+    ///
+    /// A model written in equations is run as it stands: every contract is
+    /// checked at every step, and the exit status is 1 when one breaks or
+    /// an `expect` is not met. The robot model runs on the built-in kernel
+    /// with the model's own parameters.
     Sim {
-        /// Scenario name (see `aluda batch` for the full list).
+        /// Path to the model file (TOML). Left out, the scenario is one of
+        /// the built-in robot reference scenarios.
+        #[arg(required_unless_present = "scenario")]
+        model: Option<std::path::PathBuf>,
+        /// Run only this scenario (of a model: all of them by default).
         #[arg(long)]
-        scenario: String,
+        scenario: Option<String>,
     },
     /// Run every reference scenario and print a metric table.
     Batch {
@@ -319,9 +330,12 @@ fn deploy_target(a: DeployArgs, env_router: Option<String>) -> Result<DeployTarg
 
 fn main() -> ExitCode {
     match Cli::parse().cmd {
-        Cmd::Check { model } => cmd_check(&model),
+        Cmd::Check { model } => model_cmd::check(&model),
         Cmd::Reqs { path, strict } => cmd_reqs(&path, strict),
-        Cmd::Sim { scenario } => cmd_sim(&scenario),
+        Cmd::Sim { model, scenario } => match (model, scenario) {
+            (Some(path), name) => model_cmd::sim(&path, name.as_deref()),
+            (None, name) => cmd_sim(name.as_deref().unwrap_or_default()),
+        },
         Cmd::Batch { sil: false } => cmd_batch(),
         Cmd::Batch { sil: true } => cmd_batch_sil(),
         Cmd::Sweep { model, name, seed } => cmd_sweep(&model, &name, seed),
@@ -378,55 +392,6 @@ fn cmd_reqs(path: &std::path::Path, strict: bool) -> ExitCode {
     print!("{}", report.stdout);
     eprint!("{}", report.stderr);
     ExitCode::from(report.code)
-}
-
-fn cmd_check(path: &std::path::Path) -> ExitCode {
-    let src = match std::fs::read_to_string(path) {
-        Ok(src) => src,
-        Err(err) => {
-            eprintln!("error: cannot read {}: {err}", path.display());
-            return ExitCode::FAILURE;
-        }
-    };
-    // `parse_with_diags`, not `parse`: the convenience wrapper drops
-    // warning-only diagnostics, and `check` must surface every diagnostic
-    // (PDR 2a -- "ok" must mean no findings, not merely no errors).
-    let (_model, diags) = aluda_model::parse_with_diags(&src);
-    if diags.is_empty() {
-        println!("{}: ok", path.display());
-        ExitCode::SUCCESS
-    } else {
-        let mut errors = 0usize;
-        let mut warnings = 0usize;
-        for diag in &diags {
-            let severity = match diag.severity {
-                aluda_model::Severity::Error => {
-                    errors += 1;
-                    "error"
-                }
-                aluda_model::Severity::Warning => {
-                    warnings += 1;
-                    "warning"
-                }
-            };
-            match &diag.span {
-                Some(span) => println!(
-                    "{severity}[{}] bytes {}..{}: {}",
-                    diag.code, span.start, span.end, diag.msg
-                ),
-                None => println!("{severity}[{}]: {}", diag.code, diag.msg),
-            }
-        }
-        println!(
-            "{}: {errors} error(s), {warnings} warning(s)",
-            path.display()
-        );
-        if errors > 0 {
-            ExitCode::FAILURE
-        } else {
-            ExitCode::SUCCESS
-        }
-    }
 }
 
 fn print_report(report: &aluda_sim::RunReport) {
@@ -593,95 +558,6 @@ fn cmd_batch_sil() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Adapt a parsed model scenario into the simulator's scenario shape.
-///
-/// The layering is deliberate (see `aluda_sim::sweep`): `aluda-sim` takes
-/// plain data and never depends on `aluda-model`, so each surface adapts.
-fn sim_scenario(s: &aluda_model::Scenario) -> aluda_sim::Scenario {
-    aluda_sim::Scenario {
-        name: s.name.clone(),
-        t_end_s: s.t_end_s,
-        goal: s.goal,
-        overrides: s
-            .overrides
-            .iter()
-            .map(|o| (o.path.clone(), o.value))
-            .collect(),
-    }
-}
-
-/// Adapt a parsed `[[sweeps]]` entry into the simulator's plain-data
-/// [`aluda_sim::sweep::SweepConfig`], applying the optional `--seed`
-/// override (monte_carlo only — a grid's cells are fixed by its axes, so
-/// a seed there would silently do nothing; refuse it instead).
-///
-/// The form mismatches rejected here (`values` axis on a monte_carlo
-/// sweep and vice versa, missing `runs`/`seed`) are already parse errors
-/// upstream, so on a successfully parsed model they are unreachable; they
-/// are still reported rather than panicking (workspace denies panics).
-fn sweep_config(
-    sweep: &aluda_model::Sweep,
-    seed_override: Option<u32>,
-) -> Result<aluda_sim::sweep::SweepConfig, String> {
-    use aluda_sim::sweep::{GridAxis, McAxis, SweepConfig};
-    match sweep.mode {
-        aluda_model::SweepMode::Grid => {
-            if seed_override.is_some() {
-                return Err(format!(
-                    "--seed only applies to monte_carlo sweeps; `{}` is a grid sweep \
-                     (its cells are fixed by the axes)",
-                    sweep.name
-                ));
-            }
-            let mut axes = Vec::with_capacity(sweep.axes.len());
-            for axis in &sweep.axes {
-                match &axis.spec {
-                    aluda_model::AxisSpec::Values(values) => axes.push(GridAxis {
-                        param: axis.param.clone(),
-                        values: values.clone(),
-                    }),
-                    aluda_model::AxisSpec::Range { .. } => {
-                        return Err(format!(
-                            "grid sweep `{}` has a range axis `{}`",
-                            sweep.name, axis.param
-                        ));
-                    }
-                }
-            }
-            Ok(SweepConfig::Grid(axes))
-        }
-        aluda_model::SweepMode::MonteCarlo => {
-            let mut axes = Vec::with_capacity(sweep.axes.len());
-            for axis in &sweep.axes {
-                match axis.spec {
-                    aluda_model::AxisSpec::Range { min, max } => axes.push(McAxis {
-                        param: axis.param.clone(),
-                        min,
-                        max,
-                    }),
-                    aluda_model::AxisSpec::Values(_) => {
-                        return Err(format!(
-                            "monte_carlo sweep `{}` has a values axis `{}`",
-                            sweep.name, axis.param
-                        ));
-                    }
-                }
-            }
-            let (Some(runs), Some(seed)) = (sweep.runs, sweep.seed) else {
-                return Err(format!(
-                    "monte_carlo sweep `{}` is missing runs/seed",
-                    sweep.name
-                ));
-            };
-            Ok(SweepConfig::MonteCarlo {
-                axes,
-                runs: runs as usize,
-                seed: seed_override.unwrap_or(seed),
-            })
-        }
-    }
-}
-
 /// `aluda sweep <model> --name <sweep> [--seed N]`: run every cell of the
 /// named sweep and print a cell table plus a summary block.
 ///
@@ -695,26 +571,11 @@ fn sweep_config(
 /// Unconverged cells do not affect the exit code (sweeps explore the
 /// envelope); see the subcommand help.
 fn cmd_sweep(path: &std::path::Path, name: &str, seed: Option<u32>) -> ExitCode {
-    let src = match std::fs::read_to_string(path) {
-        Ok(src) => src,
-        Err(err) => {
-            eprintln!("error: cannot read {}: {err}", path.display());
-            return ExitCode::FAILURE;
-        }
+    let loaded = match model_cmd::load(path) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
     };
-    let model = match aluda_model::parse(&src) {
-        Ok(model) => model,
-        Err(diags) => {
-            for diag in &diags {
-                eprintln!("{:?}[{}]: {}", diag.severity, diag.code, diag.msg);
-            }
-            eprintln!(
-                "error: {} has model errors; run `aluda check` for spans",
-                path.display()
-            );
-            return ExitCode::FAILURE;
-        }
-    };
+    let model = &loaded.model;
     let Some(sweep) = model.sweeps.iter().find(|s| s.name == name) else {
         eprintln!(
             "error: no sweep named {name:?} in {}; available:",
@@ -736,7 +597,7 @@ fn cmd_sweep(path: &std::path::Path, name: &str, seed: Option<u32>) -> ExitCode 
         );
         return ExitCode::FAILURE;
     };
-    let config = match sweep_config(sweep, seed) {
+    let config = match aluda_sim::adapt::sweep(sweep, seed) {
         Ok(config) => config,
         Err(msg) => {
             eprintln!("error: {msg}");
@@ -744,7 +605,10 @@ fn cmd_sweep(path: &std::path::Path, name: &str, seed: Option<u32>) -> ExitCode 
         }
     };
 
-    let base = sim_scenario(base);
+    if let Some(system) = &loaded.checked.system {
+        return model_cmd::sweep(&loaded, system, sweep, &config);
+    }
+    let base = aluda_sim::adapt::scenario(model, base);
     let cells = aluda_sim::sweep::run_sweep(&sweep.name, &base, &config);
     let Some(summary) = aluda_sim::sweep::summarize(&cells) else {
         eprintln!("error: sweep `{name}` produced no cells");

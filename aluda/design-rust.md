@@ -14,7 +14,7 @@ Line grammar (checked by the guard):
 - [ ] AL-<AREA>-<NN> <description> — <test_name>
 ```
 
-Areas: MOD (model), IR, SIM (simulation), LWR (lowering), GEN (codegen),
+Areas: MOD (model), EQN (equations, functions and contracts), IR, SIM (simulation), LWR (lowering), GEN (codegen),
 APP (editor app), SIL / PIL / HIL (acceptance spine: rungs C3, C4 and
 C5), FLT (fleet / remote deploy), WEB (browser app and browser deploy),
 TRC (traceability).
@@ -79,6 +79,16 @@ sections from being confused.
 - [x] AL-SIM-09 grid sweep is deterministic across batch runs — sweep_grid_is_deterministic
 - [x] AL-SIM-10 Monte-Carlo sweep reproduces from its recorded seed — monte_carlo_is_seed_reproducible
 - [x] AL-SIM-11 sweep LCG pinned to the HIL-08 reference constants — lcg_matches_reference_sequence
+- [x] AL-SIM-12 a model written in equations runs as written, bit-reproducibly — a_run_is_reproduced_bit_for_bit
+- [x] AL-SIM-13 the robot in equations follows the reference kernel within rounding on every acceptance scenario — the_robot_in_equations_follows_the_reference_kernel
+- [x] AL-SIM-14 the robot kernel runs with the parameter values of the open model — the_robot_kernel_runs_with_the_numbers_of_the_model
+- [x] AL-SIM-15 a contract that breaks during a run is reported with its first time — a_broken_contract_is_reported_with_its_first_time
+- [x] AL-SIM-16 a component whose assumptions fail gives its safe outputs and keeps its state — a_component_outside_its_assumptions_is_safe_and_reported
+- [x] AL-EQN-01 expressions follow mathematical precedence — expressions_follow_mathematical_precedence
+- [x] AL-EQN-02 every built-in function computes what its help says — every_built_in_function_computes_what_its_help_says
+- [x] AL-EQN-03 a mistake in an equation is named at its place in the model file — a_problem_points_at_its_place_in_the_model_file
+- [x] AL-EQN-04 a loop between components is refused unless it passes through a state — a_loop_without_a_state_is_refused_with_its_ports
+- [x] AL-EQN-05 interval bounds contain every value computed inside the box — every_computed_value_is_inside_its_bounds
 - [x] AL-APP-08 sweeps section runs a batch and lists its cells — sweep_runs_and_lists_cells
 - [x] AL-TRC-03 planned requirements stay out of the checkbox grammar — planned_requirements_do_not_use_the_checkbox_grammar
 - [x] AL-FLT-01 `aluda deploy` reaches a remote node through an mTLS mesh router and reports its ABI and node id — fleet_remote_node_answers_through_the_router

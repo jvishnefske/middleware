@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
   "crates/aluda-model",
+  "crates/aluda-math",
   "crates/aluda-ir",
   "crates/aluda-robot-core",
   "crates/aluda-payload-image",
@@ -30,6 +31,7 @@ license = "MIT"
 
 [workspace.dependencies]
 aluda-model = { path = "crates/aluda-model" }
+aluda-math = { path = "crates/aluda-math" }
 aluda-ir = { path = "crates/aluda-ir" }
 aluda-robot-core = { path = "crates/aluda-robot-core" }
 aluda-payload-image = { path = "crates/aluda-payload-image" }
@@ -72,4 +74,8 @@ opt-level = 3
 [profile.dev.package.wasmi_collections]
 opt-level = 3
 [profile.dev.package.wasmi_ir]
+opt-level = 3
+# The simulator interprets a model's equations through wire-core's program
+# evaluator, once per component and step.
+[profile.dev.package.wire-core]
 opt-level = 3

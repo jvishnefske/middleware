@@ -17,16 +17,20 @@ name = "aluda-fuzz"
 version = "0.0.0"
 dependencies = [
  "aluda-ir",
+ "aluda-math",
  "aluda-model",
  "aluda-reqs",
  "aluda-rung",
+ "aluda-sim",
  "libfuzzer-sys",
+ "wire-core",
 ]
 
 [[package]]
 name = "aluda-ir"
 version = "0.1.0"
 dependencies = [
+ "aluda-math",
  "aluda-model",
 ]
 
@@ -37,6 +41,13 @@ dependencies = [
  "aluda-ir",
  "aluda-payload-image",
  "aluda-robot-core",
+ "wire-core",
+]
+
+[[package]]
+name = "aluda-math"
+version = "0.1.0"
+dependencies = [
  "wire-core",
 ]
 
@@ -87,10 +98,14 @@ dependencies = [
 name = "aluda-sim"
 version = "0.1.0"
 dependencies = [
+ "aluda-ir",
+ "aluda-math",
+ "aluda-model",
  "aluda-robot-core",
  "indexmap",
  "libm",
  "state-table",
+ "wire-core",
 ]
 
 [[package]]

@@ -6,13 +6,16 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+aluda-ir = { workspace = true }
+aluda-math = { workspace = true }
+aluda-model = { workspace = true }
 aluda-robot-core = { workspace = true }
 libm = { workspace = true }
 indexmap = { workspace = true, features = ["std"] }
 state-table = { workspace = true }
+wire-core = { workspace = true }
 
 [dev-dependencies]
-aluda-model = { workspace = true }
 toml = "0.8"
 
 [lints]

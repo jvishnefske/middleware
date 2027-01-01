@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 aluda-model = { workspace = true }
+aluda-math = { workspace = true }
 
 [lints]
 workspace = true
