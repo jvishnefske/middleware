@@ -1,0 +1,114 @@
+# A DC motor held at a speed by a PI controller, written in equations.
+#
+# Everything the tool needs is in this file: what each component computes,
+# what it may assume, what it promises, and the runs that exercise it.
+#   aluda check  models/speed_control.toml
+#   aluda sim    models/speed_control.toml --scenario step_to_120
+#   aluda verify models/speed_control.toml
+
+schema_version = 1
+name = "speed_control"
+
+# Functions are plain mathematics: a name, its arguments and one expression.
+functions = [
+  "drive(u, limit) = clamp(u, -limit, limit)",
+]
+
+# The wanted speed, set by each scenario.
+[[components]]
+name = "operator"
+kind = "source"
+outputs = [
+  { name = "target", unit = "rad/s", range = [-200.0, 200.0] },
+]
+
+# The controller runs every 10 ms and is what gets deployed.
+[[components]]
+name = "controller"
+kind = "controller"
+sample_ms = 10
+params = [
+  { name = "kp", value = 0.08, unit = "V*s/rad", range = [0.0, 0.5] },   # volts per rad/s of error
+  { name = "ki", value = 0.9, unit = "V/rad", range = [0.0, 5.0] },     # volts per rad of error
+  { name = "vmax", value = 12.0, unit = "V", range = [1.0, 24.0] },     # supply voltage
+]
+inputs = [
+  { name = "target", unit = "rad/s", range = [-200.0, 200.0] },
+  { name = "speed", unit = "rad/s", range = [-400.0, 400.0] },
+]
+outputs = [
+  { name = "volts", unit = "V", range = [-24.0, 24.0], safe = 0.0 },
+]
+equations = """
+err   = target - speed
+state integ = 0
+# The integrator stops at the supply limit, so it cannot wind up.
+next  integ = drive(integ + ki * err * dt, vmax)
+volts = drive(kp * err + integ, vmax)
+"""
+ensures = [
+  "abs(volts) <= vmax",
+  "if target > speed and integ >= 0 then volts >= 0 else true",
+]
+invariants = ["abs(integ) <= vmax"]
+
+# The motor: an armature current and a turning load with friction.
+[[components]]
+name = "motor"
+kind = "plant"
+params = [
+  { name = "r", value = 1.2, unit = "ohm" },
+  { name = "l", value = 0.01, unit = "H" },
+  { name = "k", value = 0.05, unit = "V*s/rad" },       # torque and back-EMF constant
+  { name = "j", value = 0.0005, unit = "kg*m^2" },
+  { name = "b", value = 0.0001, unit = "N*m*s/rad" },
+]
+inputs = [
+  { name = "volts", unit = "V" },
+  { name = "load", unit = "N*m" },
+]
+outputs = [
+  { name = "speed", unit = "rad/s" },
+  { name = "current", unit = "A" },
+]
+equations = """
+state current = 0
+der   current = (volts - r * current - k * speed) / l
+state speed = 0
+der   speed = (k * current - b * speed - load) / j
+"""
+
+[[connections]]
+from = "operator.target"
+to = "controller.target"
+
+[[connections]]
+from = "motor.speed"
+to = "controller.speed"
+
+[[connections]]
+from = "controller.volts"
+to = "motor.volts"
+
+[[scenarios]]
+name = "step_to_120"
+t_end_s = 3.0
+inputs = { operator.target = 120.0 }
+expect = [
+  "abs(motor.speed - 120) < 1",
+  "abs(motor.current) < 2",
+]
+
+[[scenarios]]
+name = "reverse_under_load"
+t_end_s = 3.0
+inputs = { operator.target = -80.0, motor.load = 0.02 }
+expect = ["abs(motor.speed + 80) < 1"]
+
+[[scenarios]]
+name = "weak_supply"
+t_end_s = 3.0
+inputs = { operator.target = 200.0 }
+overrides = [{ path = "controller.vmax", value = 6.0 }]
+# 6 V cannot hold 200 rad/s: the controller stays at its limit.
+expect = ["controller.volts == 6", "motor.speed < 150"]

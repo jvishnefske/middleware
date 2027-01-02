@@ -1,0 +1,143 @@
+# The reference robot of robot.toml, with its behavior written in equations.
+#
+# The plant and the controller are those of the built-in kernel
+# (crates/aluda-sim/src/robot.rs), so the same acceptance numbers hold; the
+# goal is an input that each scenario sets.
+
+schema_version = 1
+name = "robot_equations"
+
+functions = [
+  # An angle brought back to between -pi and pi.
+  "wrap(a) = atan2(sin(a), cos(a))",
+  "wheel(v, omega, track, r) = (v + omega * track / 2) / r",
+]
+
+[[components]]
+name = "operator"
+kind = "source"
+outputs = [
+  { name = "goal_x", unit = "m", range = [-10.0, 10.0] },
+  { name = "goal_y", unit = "m", range = [-10.0, 10.0] },
+]
+
+[[components]]
+name = "plant"
+kind = "plant"
+params = [
+  { name = "r", value = 0.05, unit = "m" },          # wheel radius
+  { name = "track", value = 0.30, unit = "m" },      # track width
+  { name = "x0", value = 0.0, unit = "m" },
+  { name = "y0", value = 0.0, unit = "m" },
+  { name = "theta0", value = 1.5707963267948966, unit = "rad" },
+]
+inputs = [
+  { name = "w_r", unit = "rad/s" },
+  { name = "w_l", unit = "rad/s" },
+]
+outputs = [
+  { name = "x", unit = "m" },
+  { name = "y", unit = "m" },
+  { name = "theta", unit = "rad" },
+]
+equations = """
+v     = r * (w_r + w_l) / 2
+omega = r * (w_r - w_l) / track
+state x = x0
+der   x = v * cos(theta)
+state y = y0
+der   y = v * sin(theta)
+state theta = theta0
+der   theta = omega
+"""
+
+[[components]]
+name = "controller"
+kind = "controller"
+sample_ms = 10
+params = [
+  { name = "r", value = 0.05, unit = "m", range = [0.01, 0.2] },
+  { name = "track", value = 0.30, unit = "m", range = [0.1, 1.0] },
+  { name = "kv", value = 0.8, unit = "1/s", range = [0.0, 5.0] },        # speed gain
+  { name = "kw", value = 3.0, unit = "1/s", range = [0.0, 10.0] },       # turn-rate gain
+  { name = "vmax", value = 0.5, unit = "m/s", range = [0.0, 2.0] },      # forward-speed limit
+  { name = "wmax", value = 12.0, unit = "rad/s", range = [0.0, 50.0] },  # wheel-speed limit
+  { name = "rho_gate", value = 0.05, unit = "m", range = [0.01, 1.0] },  # steering fade-out distance
+]
+inputs = [
+  { name = "x", unit = "m", range = [-100.0, 100.0] },
+  { name = "y", unit = "m", range = [-100.0, 100.0] },
+  { name = "theta", unit = "rad", range = [-1000.0, 1000.0] },
+  { name = "goal_x", unit = "m", range = [-10.0, 10.0] },
+  { name = "goal_y", unit = "m", range = [-10.0, 10.0] },
+]
+outputs = [
+  { name = "w_r", unit = "rad/s", range = [-50.0, 50.0], safe = 0.0 },
+  { name = "w_l", unit = "rad/s", range = [-50.0, 50.0], safe = 0.0 },
+]
+equations = """
+dx    = goal_x - x
+dy    = goal_y - y
+rho   = hypot(dx, dy)
+alpha = wrap(atan2(dy, dx) - theta)
+v     = clamp(kv * rho, 0, vmax)
+omega = kw * tanh(rho / rho_gate) * alpha
+w_r   = clamp(wheel(v, omega, track, r), -wmax, wmax)
+w_l   = clamp(wheel(v, -omega, track, r), -wmax, wmax)
+"""
+ensures = ["abs(w_r) <= wmax", "abs(w_l) <= wmax", "v >= 0 and v <= vmax"]
+
+[[connections]]
+from = "plant.x"
+to = "controller.x"
+
+[[connections]]
+from = "plant.y"
+to = "controller.y"
+
+[[connections]]
+from = "plant.theta"
+to = "controller.theta"
+
+[[connections]]
+from = "operator.goal_x"
+to = "controller.goal_x"
+
+[[connections]]
+from = "operator.goal_y"
+to = "controller.goal_y"
+
+[[connections]]
+from = "controller.w_r"
+to = "plant.w_r"
+
+[[connections]]
+from = "controller.w_l"
+to = "plant.w_l"
+
+[[scenarios]]
+name = "tc1_nominal"
+t_end_s = 15.0
+inputs = { operator.goal_x = 2.0, operator.goal_y = 1.5 }
+expect = ["hypot(plant.x - operator.goal_x, plant.y - operator.goal_y) < 0.02"]
+
+[[scenarios]]
+name = "tc2_goal_behind"
+t_end_s = 15.0
+inputs = { operator.goal_x = -1.5, operator.goal_y = -1.0 }
+expect = ["hypot(plant.x - operator.goal_x, plant.y - operator.goal_y) < 0.02"]
+
+[[scenarios]]
+name = "tc3_weak_motors"
+t_end_s = 15.0
+inputs = { operator.goal_x = 2.0, operator.goal_y = 1.5 }
+overrides = [{ path = "controller.wmax", value = 4.0 }]
+# The motors are too weak to arrive in time.
+expect = ["hypot(plant.x - operator.goal_x, plant.y - operator.goal_y) > 0.02"]
+
+[[scenarios]]
+name = "tc4_low_turn_gain"
+t_end_s = 15.0
+inputs = { operator.goal_x = 2.0, operator.goal_y = 1.5 }
+overrides = [{ path = "controller.kw", value = 1.0 }]
+expect = ["hypot(plant.x - operator.goal_x, plant.y - operator.goal_y) < 0.02"]

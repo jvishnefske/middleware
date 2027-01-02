@@ -1,7 +1,8 @@
 //! The editor's panes and their `egui_tiles` layout.
 //!
-//! Visual-first default layout: left ModelTree (tabbed with Scenarios and
-//! Deploy), right Scope, bottom Issues. The raw TOML [`Pane::Editor`] is
+//! Visual-first default layout: left ModelTree (tabbed with Block,
+//! Scenarios, Validate and Deploy, the way from a model to a node), right
+//! the Diagram over the Scope, bottom Issues. The raw TOML [`Pane::Editor`] is
 //! hidden by default and only added as an extra tab beside Scope when the user
 //! toggles View > "Advanced: Code Preview".
 //!
@@ -9,12 +10,18 @@
 //! layout: keeping `Scope` inside a single-child `Tabs` tile lets the Editor
 //! tab appear and disappear without reflowing any other pane.
 
+pub mod block;
+mod component_deploy;
 pub mod deploy;
+pub mod diagram;
 pub mod editor;
+mod fields;
 pub mod issues;
 pub mod model_tree;
+mod runs;
 pub mod scenarios;
 pub mod scope;
+pub mod validate;
 
 use eframe::egui;
 
@@ -25,6 +32,12 @@ use crate::state::AppState;
 pub enum Pane {
     /// Lowered IR block/signal/parameter tree.
     ModelTree,
+    /// The model as blocks and wires.
+    Diagram,
+    /// Everything about the chosen block, to edit.
+    Block,
+    /// Whether the model holds.
+    Validate,
     /// Advanced raw TOML code preview (hidden by default).
     Editor,
     /// Time-series signal plots and live-telemetry comparison.
@@ -41,6 +54,9 @@ impl Pane {
     fn title(self) -> &'static str {
         match self {
             Pane::ModelTree => "Model",
+            Pane::Diagram => "Diagram",
+            Pane::Block => "Block",
+            Pane::Validate => "Validate",
             Pane::Editor => "Editor",
             Pane::Scope => "Scope",
             Pane::Scenarios => "Scenarios",
@@ -77,40 +93,57 @@ impl egui_tiles::Behavior<Pane> for PaneBehavior<'_> {
         _tile_id: egui_tiles::TileId,
         pane: &mut Pane,
     ) -> egui_tiles::UiResponse {
-        match pane {
-            Pane::ModelTree => model_tree::ui(self.state, ui),
-            Pane::Editor => editor::ui(self.state, ui),
-            Pane::Scope => scope::ui(self.state, ui),
-            Pane::Scenarios => scenarios::ui(self.state, ui),
-            Pane::Deploy => deploy::ui(self.state, ui),
-            Pane::Issues => issues::ui(self.state, ui),
-        }
+        egui::Frame::NONE
+            .inner_margin(6.0)
+            .show(ui, |ui| match pane {
+                Pane::ModelTree => model_tree::ui(self.state, ui),
+                Pane::Diagram => diagram::ui(self.state, ui),
+                Pane::Block => block::ui(self.state, ui),
+                Pane::Validate => validate::ui(self.state, ui),
+                Pane::Editor => editor::ui(self.state, ui),
+                Pane::Scope => scope::ui(self.state, ui),
+                Pane::Scenarios => scenarios::ui(self.state, ui),
+                Pane::Deploy => deploy::ui(self.state, ui),
+                Pane::Issues => issues::ui(self.state, ui),
+            });
         egui_tiles::UiResponse::None
     }
 }
 
-/// Visual-first default layout: left ModelTree (tabbed with Scenarios and
-/// Deploy), right Scope (in a tab tile ready to host Editor on demand),
-/// bottom Issues. Raw TOML [`Pane::Editor`] is NOT included by default.
+/// Visual-first default layout: left ModelTree (tabbed with Block,
+/// Scenarios, Validate and Deploy), right the Diagram over the Scope (in a
+/// tab tile ready to host Editor on demand), bottom Issues. Raw TOML [`Pane::Editor`] is NOT included by default.
 pub fn default_tree() -> egui_tiles::Tree<Pane> {
     let mut tiles = egui_tiles::Tiles::default();
 
-    let model_tree = tiles.insert_pane(Pane::ModelTree);
-    let scenarios = tiles.insert_pane(Pane::Scenarios);
-    let deploy = tiles.insert_pane(Pane::Deploy);
-    let left = tiles.insert_tab_tile(vec![model_tree, scenarios, deploy]);
+    let left: Vec<_> = [
+        Pane::ModelTree,
+        Pane::Block,
+        Pane::Scenarios,
+        Pane::Validate,
+        Pane::Deploy,
+    ]
+    .into_iter()
+    .map(|pane| tiles.insert_pane(pane))
+    .collect();
+    let left = tiles.insert_tab_tile(left);
+    let diagram = tiles.insert_pane(Pane::Diagram);
     let scope = tiles.insert_pane(Pane::Scope);
-    let right = tiles.insert_tab_tile(vec![scope]);
+    let scope = tiles.insert_tab_tile(vec![scope]);
+    let mut right = egui_tiles::Linear::new(egui_tiles::LinearDir::Vertical, vec![diagram, scope]);
+    right.shares.set_share(diagram, 0.5);
+    right.shares.set_share(scope, 0.5);
+    let right = tiles.insert_container(right);
 
     let mut row = egui_tiles::Linear::new(egui_tiles::LinearDir::Horizontal, vec![left, right]);
-    row.shares.set_share(left, 0.34);
-    row.shares.set_share(right, 0.66);
+    row.shares.set_share(left, 0.38);
+    row.shares.set_share(right, 0.62);
     let row = tiles.insert_container(row);
 
     let issues = tiles.insert_pane(Pane::Issues);
     let mut column = egui_tiles::Linear::new(egui_tiles::LinearDir::Vertical, vec![row, issues]);
-    column.shares.set_share(row, 0.78);
-    column.shares.set_share(issues, 0.22);
+    column.shares.set_share(row, 0.86);
+    column.shares.set_share(issues, 0.14);
     let root = tiles.insert_container(column);
 
     egui_tiles::Tree::new(egui::Id::unique("aluda_layout"), root, tiles)

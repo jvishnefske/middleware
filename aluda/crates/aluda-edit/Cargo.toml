@@ -1,0 +1,16 @@
+[package]
+name = "aluda-edit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+toml_edit = { workspace = true }
+
+[dev-dependencies]
+aluda-ir = { workspace = true }
+aluda-model = { workspace = true }
+
+[lints]
+workspace = true

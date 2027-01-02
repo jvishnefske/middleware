@@ -20,6 +20,14 @@ path = "src/main.rs"
 aluda-model = { workspace = true }
 aluda-ir = { workspace = true }
 aluda-sim = { workspace = true }
+# A model in equations: its functions, its edits, its proofs, its payloads
+# and the same runtime a node has to compare them in. All of it runs in the
+# page too, where there is no SMT solver to call.
+aluda-math = { workspace = true }
+aluda-edit = { workspace = true }
+aluda-verify = { workspace = true }
+aluda-lower = { workspace = true }
+aluda-sil = { workspace = true }
 # The Deploy pane's whole payload pipeline (M8): `no_std`, wasm32-clean,
 # and the same `patch` the native build driver calls. Deliberately *not*
 # aluda-codegen-wasm or aluda-hil -- those pull std::process, tokio and

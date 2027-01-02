@@ -52,8 +52,8 @@ pub fn show(ui: &mut egui::Ui, hub: &HubState, recents: &[RecentProject]) -> Opt
     egui::ScrollArea::vertical()
         .id_salt("hub_scroll")
         .show(ui, |ui| {
-            let max_width = ui.available_width().min(980.0);
-            let side_pad = ((ui.available_width() - max_width) * 0.5).max(16.0);
+            let max_width = (ui.available_width() - 32.0).min(1060.0);
+            let side_pad = (ui.available_width() - max_width) * 0.5;
             ui.add_space(20.0);
             ui.horizontal(|ui| {
                 ui.add_space(side_pad);
@@ -88,45 +88,67 @@ fn header(ui: &mut egui::Ui) {
     );
 }
 
-fn primary_actions(ui: &mut egui::Ui) -> Option<HubAction> {
-    let mut action = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(12.0, 12.0);
-        if action_card(
-            ui,
-            "New Model",
-            "Start a blank model tailored to your engineering domain.",
-        ) {
-            action = Some(HubAction::NewModel);
-        }
-        if action_card(
-            ui,
-            "Open Project...",
-            "Open an existing .aluda, .toml, or .json model from disk.",
-        ) {
-            action = Some(HubAction::OpenProject);
-        }
+const GAP: f32 = 14.0;
+const ACTION_CARD: egui::Vec2 = egui::vec2(340.0, 88.0);
+const EXAMPLE_CARD: egui::Vec2 = egui::vec2(340.0, 262.0);
+
+/// A framed card of `size`, narrower in a narrow window, its contents from top to bottom.
+fn card(ui: &mut egui::Ui, size: egui::Vec2, contents: impl FnOnce(&mut egui::Ui)) {
+    let margin = 14.0;
+    let size = egui::vec2(size.x.min(ui.available_width()), size.y);
+    ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), |ui| {
+        egui::Frame::group(ui.style())
+            .inner_margin(margin)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+                // The stroke of the group is one point on each side.
+                let inner = size - egui::Vec2::splat(2.0 * (margin + 1.0));
+                ui.set_min_size(inner);
+                ui.set_max_width(inner.x);
+                contents(ui);
+            });
     });
-    action
 }
 
-fn action_card(ui: &mut egui::Ui, button_label: &str, subtitle: &str) -> bool {
-    let mut clicked = false;
-    egui::Frame::group(ui.style())
-        .inner_margin(egui::Margin::same(14))
-        .show(ui, |ui| {
-            ui.set_min_width(260.0);
-            ui.set_max_width(340.0);
-            if ui
-                .button(egui::RichText::new(button_label).strong())
-                .clicked()
-            {
-                clicked = true;
+/// How many cards of `width` fit beside each other.
+fn per_row(ui: &egui::Ui, width: f32) -> usize {
+    let (mut cards, mut next) = (1, width + GAP + width);
+    while next <= ui.available_width() {
+        cards += 1;
+        next += GAP + width;
+    }
+    cards
+}
+
+fn primary_actions(ui: &mut egui::Ui) -> Option<HubAction> {
+    const CARDS: [(&str, &str, HubAction); 2] = [
+        (
+            "New Model",
+            "Start with an empty model and draw it block by block.",
+            HubAction::NewModel,
+        ),
+        (
+            "Open Project...",
+            "Open an existing .aluda, .toml, or .json model from disk.",
+            HubAction::OpenProject,
+        ),
+    ];
+    let mut action = None;
+    for row in CARDS.chunks(per_row(ui, ACTION_CARD.x)) {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            for (label, subtitle, chosen) in row {
+                card(ui, ACTION_CARD, |ui| {
+                    if ui.button(egui::RichText::new(*label).strong()).clicked() {
+                        action = Some(chosen.clone());
+                    }
+                    ui.weak(*subtitle);
+                });
             }
-            ui.add_space(4.0);
-            ui.weak(subtitle);
         });
-    clicked
+        ui.add_space(GAP);
+    }
+    action
 }
 
 fn recents_section(ui: &mut egui::Ui, recents: &[RecentProject]) -> Option<HubAction> {
@@ -167,42 +189,33 @@ fn examples_section(ui: &mut egui::Ui, hub: &HubState) -> Option<HubAction> {
     ui.strong("Examples");
     ui.add_space(6.0);
 
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(14.0, 14.0);
-        for (idx, ex) in EXAMPLES.iter().enumerate() {
-            let graph = hub.example_graphs.get(idx);
-            if example_card(ui, ex, graph) {
-                action = Some(HubAction::LoadAndRunExample(idx));
+    let columns = per_row(ui, EXAMPLE_CARD.x);
+    for (row, examples) in EXAMPLES.chunks(columns).enumerate() {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            for (column, example) in examples.iter().enumerate() {
+                let index = row * columns + column;
+                card(ui, EXAMPLE_CARD, |ui| {
+                    if example_card(ui, example, hub.example_graphs.get(index)) {
+                        action = Some(HubAction::LoadAndRunExample(index));
+                    }
+                });
             }
-        }
-    });
+        });
+        ui.add_space(GAP);
+    }
     action
 }
 
 fn example_card(ui: &mut egui::Ui, ex: &ExampleModel, graph: Option<&DiagramGraph>) -> bool {
-    let mut load_and_run = false;
-    egui::Frame::group(ui.style())
-        .inner_margin(egui::Margin::same(14))
-        .show(ui, |ui| {
-            ui.set_width(340.0);
-            ui.horizontal(|ui| {
-                ui.strong(ex.title);
-            });
-            ui.weak(ex.domain.label());
-            ui.add_space(6.0);
-
-            if let Some(g) = graph {
-                draw_diagram_thumbnail(ui, g, egui::vec2(312.0, 108.0));
-            }
-            ui.add_space(8.0);
-            ui.label(ex.description);
-            ui.add_space(8.0);
-
-            ui.horizontal(|ui| {
-                if ui.button("Load & Run").clicked() {
-                    load_and_run = true;
-                }
-            });
-        });
-    load_and_run
+    ui.strong(ex.title);
+    ui.weak(ex.domain.label());
+    if let Some(g) = graph {
+        draw_diagram_thumbnail(ui, g, egui::vec2(ui.available_width(), 108.0));
+    }
+    ui.label(ex.description);
+    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+        ui.button("Load & Run").clicked()
+    })
+    .inner
 }

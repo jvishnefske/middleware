@@ -178,11 +178,16 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 name = "aluda-app"
 version = "0.1.0"
 dependencies = [
+ "aluda-edit",
  "aluda-ir",
+ "aluda-lower",
+ "aluda-math",
  "aluda-model",
  "aluda-payload-image",
  "aluda-robot-core",
+ "aluda-sil",
  "aluda-sim",
+ "aluda-verify",
  "eframe",
  "egui_kittest",
  "egui_plot",
@@ -204,11 +209,14 @@ version = "0.1.0"
 dependencies = [
  "aluda-codegen-wasm",
  "aluda-hil",
+ "aluda-ir",
+ "aluda-lower",
  "aluda-model",
  "aluda-payload-image",
  "aluda-reqs",
  "aluda-sil",
  "aluda-sim",
+ "aluda-verify",
  "clap",
 ]
 
@@ -224,11 +232,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "aluda-edit"
+version = "0.1.0"
+dependencies = [
+ "aluda-ir",
+ "aluda-model",
+ "toml_edit 0.22.27",
+]
+
+[[package]]
 name = "aluda-hil"
 version = "0.1.0"
 dependencies = [
  "aluda-codegen-wasm",
+ "aluda-ir",
  "aluda-lower",
+ "aluda-model",
  "aluda-sil",
  "aluda-sim",
  "libc",
@@ -245,6 +264,7 @@ dependencies = [
 name = "aluda-ir"
 version = "0.1.0"
 dependencies = [
+ "aluda-math",
  "aluda-model",
 ]
 
@@ -253,8 +273,19 @@ name = "aluda-lower"
 version = "0.1.0"
 dependencies = [
  "aluda-ir",
+ "aluda-math",
+ "aluda-model",
  "aluda-payload-image",
  "aluda-robot-core",
+ "serde_json",
+ "wire-core",
+]
+
+[[package]]
+name = "aluda-math"
+version = "0.1.0"
+dependencies = [
+ "libm",
  "wire-core",
 ]
 
@@ -307,6 +338,9 @@ dependencies = [
 name = "aluda-sil"
 version = "0.1.0"
 dependencies = [
+ "aluda-ir",
+ "aluda-lower",
+ "aluda-model",
  "aluda-rung",
  "aluda-sim",
  "middleware",
@@ -318,12 +352,25 @@ dependencies = [
 name = "aluda-sim"
 version = "0.1.0"
 dependencies = [
+ "aluda-ir",
+ "aluda-math",
  "aluda-model",
  "aluda-robot-core",
  "indexmap 2.14.2",
  "libm",
  "state-table",
  "toml 0.8.23",
+ "wire-core",
+]
+
+[[package]]
+name = "aluda-verify"
+version = "0.1.0"
+dependencies = [
+ "aluda-ir",
+ "aluda-math",
+ "aluda-model",
+ "wire-core",
 ]
 
 [[package]]

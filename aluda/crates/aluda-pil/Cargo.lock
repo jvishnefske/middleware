@@ -16,6 +16,7 @@ dependencies = [
 name = "aluda-ir"
 version = "0.1.0"
 dependencies = [
+ "aluda-math",
  "aluda-model",
 ]
 
@@ -24,8 +25,18 @@ name = "aluda-lower"
 version = "0.1.0"
 dependencies = [
  "aluda-ir",
+ "aluda-math",
+ "aluda-model",
  "aluda-payload-image",
  "aluda-robot-core",
+ "serde_json",
+ "wire-core",
+]
+
+[[package]]
+name = "aluda-math"
+version = "0.1.0"
+dependencies = [
  "wire-core",
 ]
 
@@ -80,10 +91,14 @@ dependencies = [
 name = "aluda-sim"
 version = "0.1.0"
 dependencies = [
+ "aluda-ir",
+ "aluda-math",
+ "aluda-model",
  "aluda-robot-core",
  "indexmap",
  "libm",
  "state-table",
+ "wire-core",
 ]
 
 [[package]]

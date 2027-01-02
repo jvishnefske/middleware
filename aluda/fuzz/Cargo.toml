@@ -17,12 +17,25 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 aluda-model = { path = "../crates/aluda-model" }
 aluda-ir = { path = "../crates/aluda-ir" }
+aluda-edit = { path = "../crates/aluda-edit" }
+aluda-math = { path = "../crates/aluda-math" }
+aluda-sim = { path = "../crates/aluda-sim" }
+aluda-sil = { path = "../crates/aluda-sil" }
+aluda-verify = { path = "../crates/aluda-verify" }
+wire-core = { path = "../../tools/wire-core" }
 aluda-rung = { path = "../crates/aluda-rung" }
 aluda-reqs = { path = "../crates/aluda-reqs" }
 
 [[bin]]
 name = "model"
 path = "fuzz_targets/model.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "equations"
+path = "fuzz_targets/equations.rs"
 test = false
 doc = false
 bench = false
@@ -37,6 +50,20 @@ bench = false
 [[bin]]
 name = "reqs"
 path = "fuzz_targets/reqs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "solver"
+path = "fuzz_targets/solver.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "edit"
+path = "fuzz_targets/edit.rs"
 test = false
 doc = false
 bench = false

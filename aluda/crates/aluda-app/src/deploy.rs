@@ -30,6 +30,7 @@
 //! [`aluda_payload_image::ImageError`]'s own words — those messages are
 //! refusals, and paraphrasing a refusal loses the instruction in it.
 
+use aluda_ir::system::System;
 use aluda_payload_image::{ImageError, image_sha256, patch, standard_binding};
 use aluda_robot_core::CtrlParams;
 use eframe::egui;
@@ -620,8 +621,15 @@ impl Template {
 /// over the bytes, which are exact.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Generated {
-    /// The parameters the image was patched to.
-    pub params: CtrlParams,
+    /// The parameters the image was patched to; `None` for a payload
+    /// written from equations.
+    pub params: Option<CtrlParams>,
+    /// The state of the model it was built from, for such a payload
+    /// ([`AppState::revision`]).
+    pub revision: Option<u64>,
+    /// Each key such a payload speaks on, and what the numbers of a
+    /// message are.
+    pub channels: Vec<(String, Vec<String>)>,
     /// The deployable image.
     pub image: Vec<u8>,
     /// SHA-256 of [`Self::image`].
@@ -642,10 +650,38 @@ impl Generated {
         let sha256 = image_sha256(&image);
         let binding = standard_binding(sha256)?;
         Ok(Self {
-            params,
+            params: Some(params),
+            revision: None,
+            channels: Vec::new(),
             image,
             sha256,
             binding,
+        })
+    }
+
+    /// The payload of a component written in equations, with the model's
+    /// own parameter values.
+    ///
+    /// # Errors
+    ///
+    /// Whatever [`aluda_lower::lower`] refuses.
+    pub fn component(
+        system: &System,
+        name: &str,
+        revision: u64,
+    ) -> Result<Self, aluda_lower::LowerError> {
+        let params = system.unit(name).map(|u| u.param_values());
+        let image = aluda_lower::lower(system, name, &params.unwrap_or_default())?;
+        let channels = image.inputs.iter().chain(&image.output);
+        Ok(Self {
+            params: None,
+            revision: Some(revision),
+            channels: channels
+                .map(|c| (c.key.clone(), c.numbers.clone()))
+                .collect(),
+            image: image.wasm,
+            sha256: image.sha256,
+            binding: image.binding,
         })
     }
 
@@ -672,6 +708,9 @@ pub struct DeployState {
     /// Which model scenario's overrides the parameters resolve with;
     /// `None` is the model's own parameters, unmodified.
     pub scenario: Option<String>,
+    /// The component that goes to the node, in a model written in
+    /// equations.
+    pub component: Option<String>,
     /// The last generated payload, if any.
     pub generated: Option<Generated>,
     /// Why the last generate attempt produced nothing.
@@ -774,6 +813,7 @@ impl DeployState {
             backend,
             template,
             scenario: None,
+            component: None,
             generated: None,
             gen_error: None,
             progress: None,
@@ -933,6 +973,15 @@ impl DeployState {
                 self.gen_error = Some(text);
             }
         }
+    }
+
+    /// Builds the payload of the chosen component of a model.
+    pub fn build(&mut self, system: &System, revision: u64) {
+        let name = self.component.as_deref().unwrap_or_default();
+        let built = Generated::component(system, name, revision);
+        self.gen_error = built.as_ref().err().map(ToString::to_string);
+        self.generated = built.ok();
+        self.result = None;
     }
 
     /// How the last failure should be read: a sign-in to redo, or a

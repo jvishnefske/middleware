@@ -12,7 +12,10 @@ use core::ops::Range;
 use serde::{Deserialize, Serialize};
 use toml_edit::{ImDocument, Item, TableLike, Value};
 
+pub mod behavior;
 pub mod sm;
+
+pub use behavior::{InputValue, SourceText};
 
 /// Severity of a [`Diag`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -63,10 +66,14 @@ pub struct Param {
     /// table form (see [`parse_with_diags`]) always leaves it `None`.
     #[serde(default)]
     pub unit: Option<String>,
+    /// The values the parameter may be tuned to, `range = [lo, hi]`. What
+    /// is proved about the component is proved for all of them.
+    #[serde(default)]
+    pub range: Option<(f64, f64)>,
 }
 
 /// An input or output port of a component.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Port {
     pub name: String,
     /// Whether the signal driven by / consumed at this port is recorded.
@@ -77,6 +84,17 @@ pub struct Port {
     /// and they differ, the parser emits a `unit-mismatch` warning.
     #[serde(default)]
     pub unit: Option<String>,
+    /// Whether the port carries a condition, `type = "bool"`.
+    #[serde(default)]
+    pub boolean: bool,
+    /// The values allowed on the port, `range = [lo, hi]`: assumed of an
+    /// input and checked as it arrives, promised of an output and proved.
+    #[serde(default)]
+    pub range: Option<(f64, f64)>,
+    /// What an output carries when a step cannot be taken (an input out of
+    /// range, a result that is not a number). Zero when not given.
+    #[serde(default)]
+    pub safe: Option<f64>,
 }
 
 fn default_true() -> bool {
@@ -98,6 +116,26 @@ pub struct Component {
     /// Optional state machine, lowered onto `state_table` (see [`sm`]).
     #[serde(default)]
     pub state_machine: Option<sm::StateMachine>,
+    /// How often the component runs. With a sample time its states move by
+    /// `next`; without one it is continuous and they move by `der`.
+    #[serde(default)]
+    pub sample_ms: Option<u32>,
+    /// What the component computes (see [`behavior`]).
+    #[serde(default)]
+    pub equations: Option<SourceText>,
+    /// What must hold of the inputs for a step to be taken.
+    #[serde(default)]
+    pub requires: Vec<SourceText>,
+    /// What holds of the outputs after every step that is taken.
+    #[serde(default)]
+    pub ensures: Vec<SourceText>,
+    /// What holds of the states between steps.
+    #[serde(default)]
+    pub invariants: Vec<SourceText>,
+    /// Where the editor draws the block, `at = [x, y]`. It means nothing
+    /// to the model.
+    #[serde(default)]
+    pub at: Option<(f64, f64)>,
 }
 
 /// A directed connection between two component ports.
@@ -131,6 +169,12 @@ pub struct Scenario {
     pub goal: Option<(f64, f64)>,
     #[serde(default)]
     pub overrides: Vec<Override>,
+    /// Values for the ports a `source` component offers.
+    #[serde(default)]
+    pub inputs: Vec<InputValue>,
+    /// What must hold at the end of the run, over `component.port` names.
+    #[serde(default)]
+    pub expect: Vec<SourceText>,
 }
 
 /// How a [`Sweep`] enumerates its cells (PDR 2b).
@@ -216,6 +260,10 @@ pub struct Model {
     /// Model-scoped parameters.
     #[serde(default)]
     pub params: Vec<Param>,
+    /// Functions every component's equations can call, each written
+    /// `name(a, b) = expression`.
+    #[serde(default)]
+    pub functions: Vec<SourceText>,
     #[serde(default)]
     pub components: Vec<Component>,
     #[serde(default)]
@@ -226,6 +274,28 @@ pub struct Model {
     /// schema version 1, absent in older models.
     #[serde(default)]
     pub sweeps: Vec<Sweep>,
+}
+
+impl Model {
+    /// Calls `f` on every expression text in the model.
+    fn for_each_text(&mut self, f: &mut dyn FnMut(&mut SourceText)) {
+        self.functions.iter_mut().for_each(&mut *f);
+        for c in &mut self.components {
+            c.equations.iter_mut().for_each(&mut *f);
+            c.requires.iter_mut().for_each(&mut *f);
+            c.ensures.iter_mut().for_each(&mut *f);
+            c.invariants.iter_mut().for_each(&mut *f);
+        }
+        for s in &mut self.scenarios {
+            s.expect.iter_mut().for_each(&mut *f);
+        }
+    }
+
+    /// Whether any component says what it computes.
+    #[must_use]
+    pub fn has_equations(&self) -> bool {
+        self.components.iter().any(|c| c.equations.is_some())
+    }
 }
 
 /// Parse a model from TOML source.
@@ -270,6 +340,7 @@ pub fn parse_with_diags(src: &str) -> (Option<Model>, Vec<Diag>) {
             "schema_version",
             "name",
             "params",
+            "functions",
             "components",
             "connections",
             "scenarios",
@@ -289,6 +360,8 @@ pub fn parse_with_diags(src: &str) -> (Option<Model>, Vec<Diag>) {
     if let Some((_, item)) = root.get_key_value("params") {
         params = parse_params(&mut diags, item, "params", &whole);
     }
+
+    let functions = behavior::texts(&mut diags, root, "functions", "model root", &whole);
 
     // components
     let mut components = Vec::new();
@@ -325,15 +398,17 @@ pub fn parse_with_diags(src: &str) -> (Option<Model>, Vec<Diag>) {
     }
 
     let has_error = diags.iter().any(|d| d.severity == Severity::Error);
-    let model = Model {
+    let mut model = Model {
         schema_version,
         name,
         params,
+        functions,
         components,
         connections,
         scenarios,
         sweeps,
     };
+    model.for_each_text(&mut |t| t.anchor(src));
     if has_error {
         (None, diags)
     } else {
@@ -532,17 +607,30 @@ fn check_endpoint<'a>(
 }
 
 fn parse_param(diags: &mut Vec<Diag>, t: &dyn TableLike, span: &Range<usize>) -> Option<Param> {
-    warn_unknown_keys(diags, t, &["name", "value", "unit"], "param");
+    warn_unknown_keys(diags, t, &["name", "value", "unit", "range"], "param");
     let name = req_string(diags, t, "name", span, "param");
     let value = req_f64(diags, t, "value", span, "param");
     let unit = opt_string(diags, t, "unit", "param");
     if let Some(n) = &name {
         warn_ident(diags, t, "name", n, "param", span);
     }
+    let range = behavior::range(diags, t, "param", span);
+    if let (Some(v), Some((lo, hi))) = (value, range)
+        && !(lo <= v && v <= hi)
+    {
+        diags.push(Diag::error(
+            "range",
+            t.get_key_value("value")
+                .and_then(|(_, i)| i.span())
+                .or_else(|| Some(span.clone())),
+            format!("param value {v} is outside its own range [{lo}, {hi}]"),
+        ));
+    }
     Some(Param {
         name: name?,
         value: value?,
         unit,
+        range,
     })
 }
 
@@ -606,6 +694,7 @@ fn parse_params(
                 name: key.to_owned(),
                 value,
                 unit: None,
+                range: None,
             });
         }
         return params;
@@ -619,7 +708,12 @@ fn parse_params(
 }
 
 fn parse_port(diags: &mut Vec<Diag>, t: &dyn TableLike, span: &Range<usize>) -> Option<Port> {
-    warn_unknown_keys(diags, t, &["name", "log", "unit"], "port");
+    warn_unknown_keys(
+        diags,
+        t,
+        &["name", "log", "unit", "type", "range", "safe"],
+        "port",
+    );
     let name = req_string(diags, t, "name", span, "port")?;
     warn_ident(diags, t, "name", &name, "port", span);
     let unit = opt_string(diags, t, "unit", "port");
@@ -637,7 +731,14 @@ fn parse_port(diags: &mut Vec<Diag>, t: &dyn TableLike, span: &Range<usize>) -> 
             }
         },
     };
-    Some(Port { name, log, unit })
+    Some(Port {
+        name,
+        log,
+        unit,
+        boolean: behavior::is_bool(diags, t, "port"),
+        range: behavior::range(diags, t, "port", span),
+        safe: behavior::number(diags, t, "safe", "port"),
+    })
 }
 
 fn parse_component(
@@ -655,6 +756,12 @@ fn parse_component(
             "inputs",
             "outputs",
             "state_machine",
+            "sample_ms",
+            "equations",
+            "requires",
+            "ensures",
+            "invariants",
+            "at",
         ],
         "component",
     );
@@ -711,7 +818,30 @@ fn parse_component(
         inputs,
         outputs,
         state_machine,
+        sample_ms: behavior::sample_ms(diags, t, "component"),
+        equations: behavior::text(diags, t, "equations", "component"),
+        requires: behavior::texts(diags, t, "requires", "component", span),
+        ensures: behavior::texts(diags, t, "ensures", "component", span),
+        invariants: behavior::texts(diags, t, "invariants", "component", span),
+        at: parse_at(diags, t, span),
     })
+}
+
+/// `at = [x, y]`.
+fn parse_at(diags: &mut Vec<Diag>, t: &dyn TableLike, span: &Range<usize>) -> Option<(f64, f64)> {
+    let (_, item) = t.get_key_value("at")?;
+    let values = parse_f64_array(diags, item, "component `at`", span)?;
+    match values[..] {
+        [x, y] if x.is_finite() && y.is_finite() => Some((x, y)),
+        _ => {
+            diags.push(Diag::error(
+                "type-error",
+                item.span().or_else(|| Some(span.clone())),
+                "component `at` is two numbers: [x, y]".to_owned(),
+            ));
+            None
+        }
+    }
 }
 
 fn parse_scenario(
@@ -722,7 +852,7 @@ fn parse_scenario(
     warn_unknown_keys(
         diags,
         t,
-        &["name", "t_end_s", "goal", "overrides"],
+        &["name", "t_end_s", "goal", "overrides", "inputs", "expect"],
         "scenario",
     );
     let name = req_string(diags, t, "name", span, "scenario");
@@ -744,6 +874,8 @@ fn parse_scenario(
         t_end_s: t_end_s?,
         goal,
         overrides,
+        inputs: behavior::inputs(diags, t, span),
+        expect: behavior::texts(diags, t, "expect", "scenario", span),
     })
 }
 

@@ -1,0 +1,10 @@
+schema_version = 1
+name = "m"
+components = [{ name = "a", kind = "k", params = { x = 1, y = 2.5 }, outputs = [{name = "o"}] }]
+%%
+setparam|a|x|3
+paramname|a|x|z
+port|a||
+add|plant||
+wire|a.o|plant.drive
+drop|a

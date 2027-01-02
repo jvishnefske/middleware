@@ -32,6 +32,8 @@ x509-parser = "0.18"
 libc = "0.2"
 
 [dev-dependencies]
+aluda-ir = { workspace = true }
+aluda-model = { workspace = true }
 # The C6 mesh rig's three-layer test PKI, minted in process. There is no
 # openssl and no softhsm in the dev shell, and the same version is already
 # in the lock through `tools/mw-pki` (which uses the `x509-parser` feature

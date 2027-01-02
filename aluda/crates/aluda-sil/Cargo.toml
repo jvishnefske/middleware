@@ -6,12 +6,15 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+aluda-ir = { workspace = true }
+aluda-lower = { workspace = true }
 aluda-rung = { workspace = true }
 aluda-sim = { workspace = true }
 middleware = { workspace = true }
 wasm-host = { workspace = true }
 
 [dev-dependencies]
+aluda-model = { workspace = true }
 toml = "0.8"
 
 [lints]

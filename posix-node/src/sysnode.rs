@@ -199,6 +199,19 @@ pub fn keys_served(allow: impl IntoIterator<Item = String>, os: bool, native: bo
     keys
 }
 
+/// `keys` without repeats, in their order but for `sys/info`, which comes
+/// last ([`serve`]).
+fn declared_in_order(keys: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut order: Vec<String> = Vec::new();
+    for k in keys {
+        if !order.contains(&k) {
+            order.push(k);
+        }
+    }
+    order.sort_by_key(|k| k == loader_keys::INFO.as_str());
+    order
+}
+
 /// Serves each of `keys` per node on `session` (opened with the node's own
 /// sender id). The enrolment keys (`sys/cert/...`), the root's
 /// (`sys/os/...`) and the deploy keys ([`DEPLOY_KEYS`]) go straight to the
@@ -206,6 +219,10 @@ pub fn keys_served(allow: impl IntoIterator<Item = String>, os: bool, native: bo
 /// the device through `sys`, under the gateway's rules. A
 /// key listed twice is served once. The tasks end with the session; abort
 /// them to stop sooner. Needs the multi-thread runtime.
+///
+/// `sys/info` is declared last, whatever its place in `keys`: callers take
+/// its first answer for "the node is up" and ask for the next key at once,
+/// and a query on a key that is not declared yet gets no reply at all.
 pub async fn serve(
     session: &ZenohTransport,
     sys: &SysForward,
@@ -213,11 +230,7 @@ pub async fn serve(
     keys: impl IntoIterator<Item = String>,
 ) -> Result<Vec<JoinHandle<()>>, String> {
     let mut tasks = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
-    for k in keys {
-        if !seen.insert(k.clone()) {
-            continue;
-        }
+    for k in declared_in_order(keys) {
         // A handful of keys for the life of the process.
         let name: &'static str = Box::leak(k.into_boxed_str());
         let key = Key::new(name).map_err(|e| format!("{name}: {e:?}"))?;
@@ -259,6 +272,15 @@ pub async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sys_info_is_declared_last_and_each_key_once() {
+        let keys = ["sys/info", "sys/log", "sys/node/status", "sys/log"];
+        assert_eq!(
+            declared_in_order(keys.map(str::to_owned)),
+            ["sys/log", "sys/node/status", "sys/info"]
+        );
+    }
 
     #[test]
     fn the_root_enrolment_and_deploy_keys_go_straight_to_the_controller() {

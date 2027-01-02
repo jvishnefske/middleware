@@ -1,0 +1,15 @@
+[package]
+name = "aluda-verify"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+aluda-ir = { workspace = true }
+aluda-math = { workspace = true }
+aluda-model = { workspace = true }
+wire-core = { workspace = true }
+
+[lints]
+workspace = true

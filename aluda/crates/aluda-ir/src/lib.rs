@@ -5,7 +5,14 @@
 //! is auto-named from its SOURCE port), carries per-signal log flags, and
 //! computes a stable topological order of blocks (ties broken by declaration
 //! order). `"plant"`-kind blocks are treated as stateful and break cycles;
-//! any remaining cycle is an `algebraic-loop` error.
+//! so does a component whose equations read an input only into a state. Any
+//! remaining cycle is an `algebraic-loop` error.
+//!
+//! [`system`] is the other half: what the components compute, for a model
+//! whose components carry equations. [`check`] runs both and is what the
+//! CLI and the app call.
+
+pub mod system;
 
 use aluda_model::{Diag, Model, Severity};
 
@@ -135,17 +142,18 @@ fn resolve_connection(
 fn topo_order(
     comps: &[aluda_model::Component],
     rconns: &[ResolvedConn],
+    waits: &dyn Fn(usize, &str) -> bool,
     diags: &mut Vec<Diag>,
 ) -> Vec<usize> {
     let n = comps.len();
     // Topological order over declaration indices. An edge src -> dst means
-    // "src must run before dst". Edges INTO a "plant"-kind block are dropped:
-    // its outputs come from state, so it never waits on its inputs within a
-    // step, which is what lets a plant <-> controller cycle lower cleanly.
+    // "src must run before dst". Edges into an input that a block does not
+    // wait for are dropped: its outputs come from state within a step,
+    // which is what lets a plant <-> controller cycle lower cleanly.
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut indeg: Vec<usize> = vec![0; n];
     for rc in rconns {
-        if rc.src == rc.dst || comps[rc.dst].kind == "plant" {
+        if rc.src == rc.dst || !waits(rc.dst, &rc.dst_port) {
             continue;
         }
         if !adj[rc.src].contains(&rc.dst) {
@@ -214,6 +222,37 @@ fn build_signals(
     signals
 }
 
+/// Everything known about a model after both lowerings.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Checked {
+    /// The structure, when it is sound.
+    pub ir: Option<Ir>,
+    /// What the components compute: present when the model has equations
+    /// and they are sound.
+    pub system: Option<system::System>,
+    /// Problems of both, errors and warnings.
+    pub diags: Vec<Diag>,
+}
+
+/// Lowers the structure and the equations of a model, collecting every
+/// problem of either.
+#[must_use]
+pub fn check(model: &Model) -> Checked {
+    let (system, mut diags) = system::build(model);
+    let ir = match lower(model) {
+        Ok(ir) => Some(ir),
+        Err(more) => {
+            // A loop through equations is reported by both; the system's
+            // message names the ports.
+            let known = |d: &Diag| diags.iter().any(|e| e.code == d.code);
+            let more: Vec<Diag> = more.into_iter().filter(|d| !known(d)).collect();
+            diags.extend(more);
+            None
+        }
+    };
+    Checked { ir, system, diags }
+}
+
 /// Lower a parsed model into the flattened IR.
 pub fn lower(model: &Model) -> Result<Ir, Vec<Diag>> {
     let mut diags: Vec<Diag> = Vec::new();
@@ -239,7 +278,12 @@ pub fn lower(model: &Model) -> Result<Ir, Vec<Diag>> {
         }
     }
 
-    let order = topo_order(comps, &rconns, &mut diags);
+    let reads = system::Feedthrough::of(model);
+    let waits = |dst: usize, port: &str| match reads.waits(dst, port) {
+        Some(waits) => waits,
+        None => comps[dst].kind != "plant",
+    };
+    let order = topo_order(comps, &rconns, &waits, &mut diags);
 
     if !diags.is_empty() {
         return Err(diags);

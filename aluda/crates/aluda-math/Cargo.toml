@@ -1,0 +1,20 @@
+[package]
+name = "aluda-math"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# Wasm-clean: no filesystem, no clock, no subprocess. The app parses and
+# evaluates equations in the page with the same code the CLI uses.
+[dependencies]
+# The one arithmetic: a model's equations become a `wire_core::real`
+# program, which the simulator interprets and the payload compiler emits
+# operation for operation.
+wire-core = { workspace = true }
+
+[dev-dependencies]
+libm = { workspace = true }
+
+[lints]
+workspace = true

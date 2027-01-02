@@ -46,6 +46,12 @@ jobs:
           # aluda's TOML system model and physical-model parsers.
           - { dir: aluda, target: model }
           - { dir: aluda, target: physical }
+          # aluda-math: the equations, functions and contracts of a model.
+          - { dir: aluda, target: equations }
+          # aluda-verify: the formulas given to an SMT solver and its replies.
+          - { dir: aluda, target: solver }
+          # aluda-edit: edits of a model file, in any order.
+          - { dir: aluda, target: edit }
           # aluda-reqs: requirements-traceability documents (JSON).
           - { dir: aluda, target: reqs }
           # aluda-runtime's model YAML through the codegen stages.

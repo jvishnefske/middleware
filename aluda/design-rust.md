@@ -14,7 +14,7 @@ Line grammar (checked by the guard):
 - [ ] AL-<AREA>-<NN> <description> — <test_name>
 ```
 
-Areas: MOD (model), IR, SIM (simulation), LWR (lowering), GEN (codegen),
+Areas: MOD (model), EQN (equations, functions and contracts), VER (verification), IR, SIM (simulation), LWR (lowering), GEN (codegen),
 APP (editor app), SIL / PIL / HIL (acceptance spine: rungs C3, C4 and
 C5), FLT (fleet / remote deploy), WEB (browser app and browser deploy),
 TRC (traceability).
@@ -79,7 +79,45 @@ sections from being confused.
 - [x] AL-SIM-09 grid sweep is deterministic across batch runs — sweep_grid_is_deterministic
 - [x] AL-SIM-10 Monte-Carlo sweep reproduces from its recorded seed — monte_carlo_is_seed_reproducible
 - [x] AL-SIM-11 sweep LCG pinned to the HIL-08 reference constants — lcg_matches_reference_sequence
+- [x] AL-SIM-12 a model written in equations runs as written, bit-reproducibly — a_run_is_reproduced_bit_for_bit
+- [x] AL-SIM-13 the robot in equations follows the reference kernel within rounding on every acceptance scenario — the_robot_in_equations_follows_the_reference_kernel
+- [x] AL-SIM-14 the robot kernel runs with the parameter values of the open model — the_robot_kernel_runs_with_the_numbers_of_the_model
+- [x] AL-SIM-15 a contract that breaks during a run is reported with its first time — a_broken_contract_is_reported_with_its_first_time
+- [x] AL-SIM-16 a component whose assumptions fail gives its safe outputs and keeps its state — a_component_outside_its_assumptions_is_safe_and_reported
+- [x] AL-EQN-01 expressions follow mathematical precedence — expressions_follow_mathematical_precedence
+- [x] AL-EQN-02 every built-in function computes what its help says — every_built_in_function_computes_what_its_help_says
+- [x] AL-EQN-03 a mistake in an equation is named at its place in the model file — a_problem_points_at_its_place_in_the_model_file
+- [x] AL-EQN-04 a loop between components is refused unless it passes through a state — a_loop_without_a_state_is_refused_with_its_ports
+- [x] AL-EQN-05 interval bounds contain every value computed inside the box — every_computed_value_is_inside_its_bounds
+- [x] AL-VER-01 the example models are settled with no promise broken — the_example_models_are_settled
+- [x] AL-VER-02 nothing that is proved is contradicted by running it — nothing_that_is_proved_is_contradicted
+- [x] AL-VER-03 a counterexample is reported only when the running arithmetic breaks on it — nothing_that_is_proved_is_contradicted
+- [x] AL-VER-04 undefined results are found without being asked for, and guards against them are understood — undefined_results_are_found_and_guards_are_understood
+- [x] AL-VER-05 a promise that only rounding breaks is broken — rounding_is_not_overlooked
+- [x] AL-VER-06 a proof that leaves rounding out says so — a_proof_without_rounding_is_marked
+- [x] AL-VER-07 invariants are proved by induction before they are used — a_false_invariant_is_not_used_to_prove_anything
+- [x] AL-VER-08 assumptions that contradict each other prove nothing — contradicting_assumptions_prove_nothing
+- [x] AL-VER-09 what one component relies on is checked where it comes from — what_a_component_relies_on_is_checked_where_it_comes_from
+- [x] AL-MDL-01 a deployed component computes what was simulated, bit for bit, for every operation and function — every_function_agrees_between_simulation_and_payload
+- [x] AL-MDL-02 `aluda sim --sil` runs the payload beside the simulation — sim_with_sil_compares_the_payload
+- [x] AL-MDL-03 `aluda build <model>` writes an image, its binding and a manifest naming every number — build_writes_image_binding_and_manifest
+- [x] AL-MDL-04 a component goes to a board by the same signed steps as the reference robot — a_component_deploys_by_the_signed_steps
+- [x] AL-MDL-05 a component runs on a real node program and answers as simulated — a_component_runs_on_a_node_and_computes_its_equations
+- [x] AL-MDL-06 a model that misses a check or that a proof breaks is not deployed — a_model_that_does_not_hold_is_not_deployed
+- [x] AL-MDL-07 a payload publishes nothing until every input has arrived — the_payload_waits_for_all_of_its_inputs
+- [x] AL-MDL-08 `verify` fails on a promise that can be broken, and says which are proved, open and watched — verify_says_what_is_proved_open_and_broken
+- [x] AL-MDL-09 a mistake is reported with its line and column by every command — a_mistake_is_reported_with_its_line_and_column
 - [x] AL-APP-08 sweeps section runs a batch and lists its cells — sweep_runs_and_lists_cells
+- [x] AL-APP-09 a model is made, simulated and validated in the app without text — a_model_is_made_in_the_app
+- [x] AL-APP-10 an edit changes its own place in the file and can be undone — edits_change_the_file_and_can_be_undone
+- [x] AL-APP-11 a payload is built only from a model that holds as it is now — only_a_model_that_holds_can_be_deployed
+- [x] AL-APP-12 the examples in equations run and hold in the app — the_examples_in_equations_hold
+- [x] AL-APP-13 the hub's examples fit the window, whatever its width — the_examples_fit_the_window
+- [x] AL-APP-14 the colors of pass, fail and open can be read in a light and a dark theme — every_tone_can_be_read_in_both_themes
+- [x] AL-EDT-01 an edit leaves the rest of the file as it was, comments included — an_edit_changes_only_its_own_line
+- [x] AL-EDT-02 a renamed part is renamed everywhere it is referred to — a_renamed_part_is_renamed_everywhere
+- [x] AL-EDT-03 a name that would mean two things is refused — a_name_that_would_mean_two_things_is_refused
+- [x] AL-EDT-04 a file with a mistake in it can still be edited — a_file_with_a_mistake_can_still_be_edited
 - [x] AL-TRC-03 planned requirements stay out of the checkbox grammar — planned_requirements_do_not_use_the_checkbox_grammar
 - [x] AL-FLT-01 `aluda deploy` reaches a remote node through an mTLS mesh router and reports its ABI and node id — fleet_remote_node_answers_through_the_router
 - [x] AL-FLT-02 a signed payload uploads and starts on a remote node over the mesh — fleet_c6_uploads_and_starts_remotely

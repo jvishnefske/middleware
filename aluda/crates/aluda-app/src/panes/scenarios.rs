@@ -1,7 +1,8 @@
 //! Scenarios pane: the reference scenarios with Run buttons, verdicts and
 //! metrics.
 //!
-//! Rows come from [`aluda_sim::robot::reference_scenarios`] (TC-1..TC-4).
+//! Rows are the open model's scenarios, run with the model's own
+//! parameters ([`AppState::robot_scenarios`]).
 //! Each row has a Run button; Run All enqueues the lot. Completed runs
 //! show an explicit verdict (PDR 2a) judged by [`crate::verdict`]: green
 //! "pass", amber "expected fail (pass)" for the spec-mandated TC-3
@@ -39,26 +40,32 @@
 
 use eframe::egui;
 
+use super::fields::Tone;
 use crate::state::AppState;
 use crate::verdict::{Verdict, saturated_all_run, verdict};
 
-/// Amber for the "expected fail (pass)" verdict: a pass, but notable.
-const AMBER: egui::Color32 = egui::Color32::from_rgb(0xff, 0xbf, 0x47);
-
 pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
-    let scenarios = aluda_sim::robot::reference_scenarios();
+    if !state.model_is_robot() {
+        super::runs::ui(state, ui);
+        return;
+    }
+    let scenarios = state.robot_scenarios();
 
     // Sweeps come from the live parsed model (unlike the fixed reference
     // scenario rows); cloned up front so rendering below can borrow
     // `state` mutably (Run buttons reach into `state.runner`).
-    let (model_scenarios, sweeps) = match &state.model {
-        Some(m) => (m.scenarios.clone(), m.sweeps.clone()),
-        None => (Vec::new(), Vec::new()),
+    let sweeps = match &state.model {
+        Some(m) if !scenarios.is_empty() => m.sweeps.clone(),
+        _ => Vec::new(),
     };
+    if scenarios.is_empty() {
+        ui.label("This model has no scenarios that run here.");
+        return;
+    }
 
     ui.horizontal(|ui| {
         if ui.button("Run All").clicked() {
-            state.runner.enqueue(scenarios.clone(), ui.ctx());
+            state.run_robot(scenarios.clone(), ui.ctx());
         }
         if state.runner.in_flight() > 0 {
             ui.spinner();
@@ -93,7 +100,7 @@ pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
                 });
 
             if !sweeps.is_empty() {
-                sweeps_ui(state, ui, &model_scenarios, &sweeps, &mut select);
+                sweeps_ui(state, ui, &scenarios, &sweeps, &mut select);
             }
         });
 
@@ -115,17 +122,17 @@ fn scenario_row(
         *select = Some(s.name.clone());
     }
     if ui.button("Run").clicked() {
-        state.runner.enqueue(vec![s.clone()], ui.ctx());
+        state.run_robot(vec![s.clone()], ui.ctx());
     }
     if let Some(r) = state.result_for(&s.name) {
         let v = verdict(&r.report);
-        let color = match v {
-            Verdict::Pass => egui::Color32::LIGHT_GREEN,
-            Verdict::ExpectedFail => AMBER,
-            Verdict::Fail { .. } => egui::Color32::LIGHT_RED,
+        let tone = match v {
+            Verdict::Pass => Tone::Good,
+            Verdict::ExpectedFail => Tone::Look,
+            Verdict::Fail { .. } => Tone::Bad,
         };
         ui.horizontal(|ui| {
-            ui.colored_label(color, v.label());
+            tone.say(ui, v.label());
             if saturated_all_run(&r.report, s.t_end_s) {
                 ui.weak("saturated all run");
             }
@@ -150,7 +157,7 @@ fn scenario_row(
 fn sweeps_ui(
     state: &mut AppState,
     ui: &mut egui::Ui,
-    model_scenarios: &[aluda_model::Scenario],
+    scenarios: &[aluda_sim::Scenario],
     sweeps: &[aluda_model::Sweep],
     select: &mut Option<String>,
 ) {
@@ -161,14 +168,13 @@ fn sweeps_ui(
         // Both lookups hold on any successfully parsed model (the parser
         // rejects unknown scenarios and malformed axis forms); skipping
         // quietly keeps the pane alive while the user edits the TOML.
-        let Some(base) = model_scenarios.iter().find(|s| s.name == sweep.scenario) else {
+        let Some(base) = scenarios.iter().find(|s| s.name == sweep.scenario) else {
             continue;
         };
-        let Some(config) = sweep_config(sweep) else {
+        let Ok(config) = aluda_sim::adapt::sweep(sweep, None) else {
             continue;
         };
-        let base = sim_scenario(base);
-        let cells = aluda_sim::sweep::cell_scenarios(&sweep.name, &base, &config);
+        let cells = aluda_sim::sweep::cell_scenarios(&sweep.name, base, &config);
         let axis_values = aluda_sim::sweep::cell_overrides(&config);
         let total = cells.len();
 
@@ -185,7 +191,7 @@ fn sweeps_ui(
             };
             ui.weak(mode);
             if ui.button("Run sweep").clicked() {
-                state.runner.enqueue(cells.clone(), ui.ctx());
+                state.run_robot(cells.clone(), ui.ctx());
             }
         });
 
@@ -235,9 +241,9 @@ fn sweeps_ui(
                     ui.monospace(params_label(&axis_values[i]));
                     ui.monospace(format!("{:.6}", r.report.final_error_m));
                     if r.report.converged() {
-                        ui.colored_label(egui::Color32::LIGHT_GREEN, "yes");
+                        Tone::Good.say(ui, "yes");
                     } else {
-                        ui.colored_label(egui::Color32::LIGHT_RED, "no");
+                        Tone::Bad.say(ui, "no");
                     }
                     ui.end_row();
                 }
@@ -277,61 +283,4 @@ fn params_label(axis_values: &[(String, f64)]) -> String {
         .map(|(p, v)| format!("{p}={v:.4}"))
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// Adapt a parsed model scenario into the simulator's scenario shape
-/// (`aluda-sim` takes plain data only — see `aluda_sim::sweep`'s layering
-/// note; each surface adapts for itself, the CLI has its own twin).
-fn sim_scenario(s: &aluda_model::Scenario) -> aluda_sim::Scenario {
-    aluda_sim::Scenario {
-        name: s.name.clone(),
-        t_end_s: s.t_end_s,
-        goal: s.goal,
-        overrides: s
-            .overrides
-            .iter()
-            .map(|o| (o.path.clone(), o.value))
-            .collect(),
-    }
-}
-
-/// Adapt a parsed `[[sweeps]]` entry into the simulator's plain-data
-/// [`aluda_sim::sweep::SweepConfig`]. Returns `None` on mode/axis form
-/// mismatches or missing `runs`/`seed` — all parse errors upstream, so
-/// unreachable for the successfully parsed model this pane renders.
-fn sweep_config(sweep: &aluda_model::Sweep) -> Option<aluda_sim::sweep::SweepConfig> {
-    use aluda_sim::sweep::{GridAxis, McAxis, SweepConfig};
-    match sweep.mode {
-        aluda_model::SweepMode::Grid => {
-            let mut axes = Vec::with_capacity(sweep.axes.len());
-            for axis in &sweep.axes {
-                let aluda_model::AxisSpec::Values(values) = &axis.spec else {
-                    return None;
-                };
-                axes.push(GridAxis {
-                    param: axis.param.clone(),
-                    values: values.clone(),
-                });
-            }
-            Some(SweepConfig::Grid(axes))
-        }
-        aluda_model::SweepMode::MonteCarlo => {
-            let mut axes = Vec::with_capacity(sweep.axes.len());
-            for axis in &sweep.axes {
-                let aluda_model::AxisSpec::Range { min, max } = axis.spec else {
-                    return None;
-                };
-                axes.push(McAxis {
-                    param: axis.param.clone(),
-                    min,
-                    max,
-                });
-            }
-            Some(SweepConfig::MonteCarlo {
-                axes,
-                runs: sweep.runs? as usize,
-                seed: sweep.seed?,
-            })
-        }
-    }
 }

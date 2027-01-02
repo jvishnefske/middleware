@@ -57,6 +57,7 @@ use middleware::serial::frame::FrameError;
 
 pub mod binding;
 pub mod board;
+pub mod component;
 pub mod ctl;
 pub mod evidence;
 pub mod fleet;
@@ -69,6 +70,7 @@ pub mod verdict;
 
 pub use binding::Binding;
 pub use board::{SerialDeploy, deploy_serial};
+pub use component::{ComponentDeploy, deploy_component};
 pub use ctl::{Ctl, DeployPlan, NodeInfo, run_deploy};
 pub use evidence::{ImageFacts, RunFacts};
 pub use fleet::{Confirmation, FleetMember, FleetReport, RemoteFleet, Selection, deploy_fleet};

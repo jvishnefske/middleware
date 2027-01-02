@@ -1009,6 +1009,83 @@ async fn pn22_the_node_answers_its_own_record_on_sys_node_status() {
     let _ = std::fs::remove_dir_all(&state);
 }
 
+/// PN24 A node that answers `sys/info` answers all of its keys: callers
+/// take the first `sys/info` for "the node is up" (`mwctl`'s
+/// `wait_for_board`) and send their request right behind it.
+#[tokio::test(flavor = "multi_thread")]
+async fn pn24_a_node_that_answers_sys_info_answers_every_key() {
+    use middleware::transport::Target;
+    use middleware::zenoh::ZenohError;
+    use mw_posix_node::provision::Provision;
+
+    let state = state_dir("ready");
+    let (mut cluster, session) = zenoh_pair().await;
+    let front = ZenohTransport::new(session.session().clone()).with_sender(NODE);
+    let config = gateway_config(&state);
+    let store = ControlStore::in_dir(&config.state_dir);
+    let floor = control_floor(&store, wall_clock_ms());
+    let (_local_test, local_node) = pair();
+    let device = DeviceParts {
+        flash: open_state_flash(&state).expect("state"),
+        facts: facts(NODE),
+        limits: limits(1024 * 1024),
+        certs: None,
+        local: Some(local_node),
+        driver: Box::new(mw_posix_node::driver::NoDriver),
+        provision: Some(Provision::new(&state)),
+        os: None,
+        native: None,
+    };
+    let gateway = GatewayParts {
+        bridge: config.bridge_with_floor(floor),
+        options: config.shell_options(),
+        store,
+    };
+    let (pi, sys) = start(device, gateway, session).await.expect("start");
+    let served = mw_posix_node::sysnode::keys_served(["sys/info".to_owned()], false, false);
+    let others: Vec<String> = served
+        .iter()
+        .filter(|k| *k != "sys/info")
+        .cloned()
+        .collect();
+
+    let caller = tokio::spawn(async move {
+        let opts = RequestOptions::DEFAULT
+            .with_target(Target::Node(NODE))
+            .with_timeout(Duration::from_secs(5));
+        let mut out = vec![0u8; 1024];
+        let info = Key::from_static("sys/info");
+        while cluster
+            .request_with(info, &[], &mut out, &opts)
+            .await
+            .is_err()
+        {
+            tokio::task::yield_now().await;
+        }
+        let mut silent = Vec::new();
+        // The last one first: that is where a node still starting is caught.
+        for name in others.iter().rev() {
+            let key = Key::new(name).expect("a key");
+            let answer = cluster.request_with(key, &[], &mut out, &opts).await;
+            if matches!(answer, Err(ZenohError::NoReply)) {
+                silent.push(name.clone());
+            }
+        }
+        silent
+    });
+    let tasks = mw_posix_node::sysnode::serve(&front, &sys, &pi.direct(), served)
+        .await
+        .expect("serve");
+    let silent = tokio::time::timeout(TIMEOUT, caller).await;
+    assert_eq!(silent.expect("in time").expect("the caller"), [""; 0]);
+
+    for t in tasks {
+        t.abort();
+    }
+    let _ = pi.stop().await;
+    let _ = std::fs::remove_dir_all(&state);
+}
+
 /// PN23 `mwctl --zenoh --node <id> deploy`: the deploy keys
 /// (`sysnode::DEPLOY_KEYS`) are served per node straight from the
 /// controller, so a signed payload is installed and started over the mesh

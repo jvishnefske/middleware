@@ -59,9 +59,10 @@ jobs:
             aluda
             .
 
-      # The aluda-hil rig drives mw-posix-node over a socat PTY pair.
-      - name: Install socat
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends socat
+      # The aluda-hil rig drives mw-posix-node over a socat PTY pair, and
+      # aluda-verify's tests put their formulas to z3.
+      - name: Install socat and z3
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends socat z3
 
       # The rig would build these itself on demand; doing it here makes
       # the several-minute cold build a visible step rather than time
@@ -194,8 +195,8 @@ jobs:
         with:
           tool: cargo-llvm-cov@0.9.3
 
-      - name: Install socat
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends socat
+      - name: Install socat and z3
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends socat z3
 
       # Before cargo-llvm-cov sets RUSTFLAGS, so the rig's tools are built
       # plain: instrumenting mw-posix-node would slow it enough to

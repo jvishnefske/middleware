@@ -44,6 +44,10 @@ use crate::graph::Kind;
 use crate::plan::{PWM_FULL, Plan, Step, pin_counts, pwm_freq};
 use crate::real::{Locals, Op, Program, Val, atan2_program, sin_program, tanh_program};
 
+mod node;
+
+pub use node::{Node, NodeError, Port, compile_node};
+
 /// Where the 4 bytes handed to `publish` live in linear memory.
 const SCRATCH: i32 = 0;
 /// Where the log lines and trace keys start in linear memory.
