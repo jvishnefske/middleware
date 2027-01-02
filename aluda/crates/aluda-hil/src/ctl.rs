@@ -617,22 +617,58 @@ pub fn run_deploy(
         ctl.run(&claim)?;
     }
 
-    // Bind the three channels; the record applies at the payload's next
-    // start.
-    let wasm = plan.image_dir.join("payload.wasm");
-    let wasm_s = path_str(&wasm);
+    start_image(
+        ctl,
+        &ImagePlan {
+            wasm: &plan.image_dir.join("payload.wasm"),
+            specs: &plan.binding.specs(),
+            signer: plan.signer,
+            binding_version: plan.binding_version,
+            upload_version: plan.upload_version,
+        },
+        health,
+    )
+}
+
+/// One image and where its channels lead, for a node that is reachable
+/// and claimed.
+#[derive(Debug, Clone)]
+pub struct ImagePlan<'a> {
+    pub wasm: &'a Path,
+    /// `channel=key:<key>` for every channel, as `mwctl bind` takes them.
+    pub specs: &'a [String],
+    pub signer: &'a Signer,
+    /// The version signed into `sys/payload/bind`.
+    pub binding_version: u64,
+    /// The version signed into the upload's commit.
+    pub upload_version: u64,
+}
+
+/// The end of every deploy: bind the channels, upload, start, and wait
+/// until the node says the payload is running.
+///
+/// # Errors
+///
+/// Any [`HilError`], as [`run_deploy`].
+pub fn start_image(
+    ctl: &Ctl,
+    plan: &ImagePlan<'_>,
+    health: &mut dyn FnMut() -> Option<String>,
+) -> Result<NodeInfo, HilError> {
+    let flags = plan.signer.flags();
+    let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+    let wasm = path_str(plan.wasm);
+
+    // The record applies at the payload's next start.
     let bind_version = plan.binding_version.to_string();
-    let mut bind_args = vec!["bind", wasm_s.as_str()];
-    let specs = plan.binding.specs();
-    for s in &specs {
-        bind_args.push(s);
-    }
-    bind_args.extend_from_slice(&flags);
-    bind_args.extend_from_slice(&["--version", &bind_version]);
-    ctl.run(&bind_args)?;
+    let mut bind = vec!["bind", wasm.as_str()];
+    bind.extend(plan.specs.iter().map(String::as_str));
+    bind.extend_from_slice(&flags);
+    bind.extend_from_slice(&["--version", &bind_version]);
+    ctl.run(&bind)?;
 
     let upload_version = plan.upload_version.to_string();
-    let mut upload = vec!["upload", wasm_s.as_str()];
+    let mut upload = vec!["upload", wasm.as_str()];
     upload.extend_from_slice(&flags);
     upload.extend_from_slice(&["--version", &upload_version, "--start"]);
     ctl.run(&upload)?;

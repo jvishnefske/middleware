@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### aluda: a model's components on a node
+
+- `aluda build <model>` writes a payload image for every component with a `sample_ms`, straight from its equations and with no compiler. `aluda sim <model> --sil` runs those images in the device runtime beside the simulation and compares them bit for bit. `aluda deploy <model> --component <name>` with `--port` or `--node` sends one, signed, by the steps of the reference robot, after the model's scenarios, the bit comparison and the proofs have passed. `aluda/docs/deploying.md` has the channels, keys and timing.
+- `wire-core` compiles a `real::Program` into a payload between channels of `f64` (`wasm::compile_node`).
+
 ### aluda: proofs about a model
 
 - `aluda verify <model>` proves that the components of a model keep their contracts, or shows values that break them: divisions by zero, domains of roots and logarithms, infinite results, output ranges, `ensures`, `invariants` (by induction), and whether what one component sends stays within what the next relies on. It tries points, then bounds boxes of values, then asks an SMT solver (Z3 or cvc5) with rounding accounted for; a solver's counterexample is run before it is reported. `aluda/docs/verification.md` says what each answer means and what is not proved.

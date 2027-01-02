@@ -22,9 +22,11 @@ use aluda_hil::board::{
     self, BOARD_BAUD, BOARD_TRANSPORT, SerialDeploy, TrustStep, abi_mismatch, chip_of,
     deploy_steps, last_version, next_version, step_line, trust_step,
 };
+use aluda_hil::component::{ComponentDeploy, Target, deploy_component, deploy_over_cable};
 use aluda_hil::ctl::{self, Ctl, Signer, parse_trust};
 use aluda_hil::link::CtlLink;
-use aluda_hil::{HilError, MiddlewareTools, Rig};
+use aluda_hil::serial::PlantLink;
+use aluda_hil::{HilError, MiddlewareTools, PlantTransport as _, Rig};
 
 #[path = "support/host.rs"]
 mod host;
@@ -770,5 +772,180 @@ fn board_deploy_signs_with_the_real_mwctl_default_signer() {
         "signer\n"
     );
 
+    rig.keep = false;
+}
+
+/// A component deploy against the stand-in board.
+fn component_of(dir: &Path, opts: &SerialDeploy) -> ComponentDeploy {
+    ComponentDeploy {
+        target: Target::Port(opts.port.clone()),
+        signer: opts.signer.clone(),
+        wasm: dir.join("images/default/payload.wasm"),
+        sha256: IMAGE_SHA.to_owned(),
+        keys: vec![
+            ("motor".to_owned(), "app/rig/motor".to_owned()),
+            ("out".to_owned(), "app/rig/controller".to_owned()),
+        ],
+    }
+}
+
+/// AL-MDL-04. A component goes to a board by the same signed steps as the
+/// reference robot: claim once, bind its own channels, upload, start, and
+/// the board's answer is checked against the image that was sent.
+#[test]
+fn a_component_deploys_by_the_signed_steps() {
+    let _exec = exec_stub_lock();
+    let (dir, ctl, opts) = fake_board("component", UNCLAIMED);
+    let component = component_of(&dir, &opts);
+    let mut lines = Vec::new();
+    let d = deploy_over_cable(&ctl, &opts.port, &component, &mut |l| {
+        lines.push(l.to_owned());
+    })
+    .expect("the component deploy");
+
+    let port = format!("--port {} --timeout 2000", opts.port.display());
+    let key = ctl::path_str(&key_of(&opts));
+    let wasm = ctl::path_str(&component.wasm);
+    let v = d.version;
+    assert_eq!(
+        recorded(&dir),
+        vec![
+            format!("{port} info"),
+            format!("{port} trust info"),
+            format!("key new {key}"),
+            format!("{port} trust claim --key {key}"),
+            format!("{port} trust info"),
+            format!(
+                "{port} bind {wasm} motor=key:app/rig/motor out=key:app/rig/controller \
+                 --key {key} --version {v}"
+            ),
+            format!("{port} upload {wasm} --key {key} --version {v} --start"),
+            format!("{port} info"),
+            format!("{port} binding"),
+        ]
+    );
+    assert!(d.trust.claimed);
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    for (n, line) in lines.iter().enumerate() {
+        assert!(line.starts_with(&format!("[{}/3] ", n + 1)), "{line}");
+    }
+
+    // A board that reports another image is not a deploy.
+    let other = ComponentDeploy {
+        sha256: "bb".repeat(32),
+        ..component
+    };
+    let err = deploy_over_cable(&ctl, &opts.port, &other, &mut |_| {}).unwrap_err();
+    assert!(err.to_string().contains(IMAGE_SHA), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// AL-MDL-04. Nothing is asked of a board without a signer, and nothing is
+/// sent to one that another key has claimed.
+#[test]
+fn a_component_deploy_stops_where_the_robots_does() {
+    let _exec = exec_stub_lock();
+    let (dir, ctl, opts) = fake_board("component-stop", &claimed(THEIRS, 7));
+    let mut component = component_of(&dir, &opts);
+    let stop = |c: &ComponentDeploy| deploy_over_cable(&ctl, &opts.port, c, &mut |_| {});
+    component.signer = Signer::MwctlDefault;
+    assert!(matches!(stop(&component), Err(HilError::NoSigner { .. })));
+    assert_eq!(recorded(&dir), vec!["signer"]);
+    std::fs::create_dir_all(dir.join("keys")).unwrap();
+    std::fs::write(key_of(&opts), b"").unwrap();
+    component.signer = opts.signer.clone();
+    assert!(matches!(
+        stop(&component),
+        Err(HilError::PinnedElsewhere { .. })
+    ));
+    assert!(!recorded(&dir).iter().any(|l| l.contains(" upload ")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const COUNTER: &str = r#"
+schema_version = 1
+name = "rig"
+[[components]]
+name = "world"
+kind = "plant"
+outputs = [{ name = "x" }, { name = "y" }]
+equations = """
+x = 1
+y = 2
+"""
+[[components]]
+name = "node"
+kind = "controller"
+sample_ms = 10
+inputs = [{ name = "y" }, { name = "x" }]
+outputs = [{ name = "n" }, { name = "s" }]
+equations = """
+state k = 0
+state sum = 0
+next k = k + 1
+next sum = 0.9 * sum + sin(x) / y
+n = k
+s = sum
+"""
+[[connections]]
+from = "world.x"
+to = "node.x"
+[[connections]]
+from = "world.y"
+to = "node.y"
+[[scenarios]]
+name = "ten_seconds"
+t_end_s = 10.0
+"#;
+
+/// AL-MDL-05. The whole way on a real `mw-posix-node`: a component written
+/// in equations is compiled, signed, uploaded and started, takes its
+/// inputs over the link, and answers with the numbers of its simulation,
+/// bit for bit.
+#[test]
+fn a_component_runs_on_a_node_and_computes_its_equations() {
+    let _exec = exec_stub_lock();
+    let images =
+        aluda_sil::ensure_images(&aluda_hil::workspace_root().join("target/aluda-hil/images"))
+            .expect("payload images");
+    let scenario = aluda_sim::robot::reference_scenarios().remove(0);
+    let image_dir = aluda_sil::image_dir_for(&images, &scenario).expect("an image");
+    let mut rig = Rig::deploy(&image_dir, true).expect("the C5 rig");
+
+    let model = aluda_model::parse(COUNTER).expect("the model");
+    let system = aluda_ir::system::build(&model).0.expect("the system");
+    let image = aluda_lower::lower(&system, "node", &[]).expect("the image");
+    let wasm = rig.run_dir.join("component.wasm");
+    std::fs::write(&wasm, &image.wasm).unwrap();
+    let opts = ComponentDeploy {
+        target: Target::Port(rig.host_pty.clone()),
+        signer: Signer::KeyFile(rig.run_dir.join("dev.key")),
+        wasm,
+        sha256: image.sha256_hex(),
+        keys: image
+            .keys()
+            .iter()
+            .map(|(c, k)| ((*c).to_owned(), (*k).to_owned()))
+            .collect(),
+    };
+    deploy_component(&opts, &mut |l| eprintln!("{l}")).expect("the component deploy");
+
+    let mut link = PlantLink::open(&rig.host_pty, "app/rig/node").unwrap();
+    link.publish_f64s("app/rig/world", &[1.0, 2.0]).unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    let got = link.wheels_until(until).unwrap();
+    assert!(got.len() > 20, "{} messages in a second", got.len());
+    let mut expected = Vec::new();
+    let run = aluda_sim::system::run_watched(&system, &system.cases[0], &mut |s| {
+        if system.units[s.unit].name == "node" {
+            expected.push([s.outputs[s.unit][0], s.outputs[s.unit][1]]);
+        }
+    });
+    assert!(run.passed());
+    for m in &got {
+        let simulated = expected[m.wheels[0] as usize];
+        assert_eq!(m.wheels.map(f64::to_bits), simulated.map(f64::to_bits));
+    }
+    assert!(got.windows(2).all(|w| w[1].wheels[0] > w[0].wheels[0]));
     rig.keep = false;
 }

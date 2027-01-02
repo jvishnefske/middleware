@@ -1,17 +1,19 @@
-//! The commands that work on a model file: `check`, `sim`, `verify` and
-//! the sweeps of a model written in equations.
+//! The commands that work on a model file: `check`, `sim`, `verify`,
+//! `build`, `deploy` and the sweeps of a model written in equations.
 
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use aluda_ir::Checked;
-use aluda_ir::system::System;
+use aluda_ir::system::{Case, System};
+use aluda_lower::Image;
 use aluda_model::{Diag, Model, Severity};
+use aluda_sil::component::run_component;
 use aluda_sim::system::SystemRun;
 use aluda_sim::{adapt, robot, system};
 use aluda_verify::solver::{Program, SOLVER_VARIABLE, Solve};
-use aluda_verify::{Example, Finding, Verdict};
+use aluda_verify::{Example, Finding, Report, Verdict};
 
 /// A model file that parsed, with everything known about it.
 pub struct Loaded {
@@ -103,8 +105,10 @@ pub fn check(path: &Path) -> ExitCode {
     }
 }
 
-/// `aluda sim MODEL [--scenario NAME]`: one scenario, or all of them.
-pub fn sim(path: &Path, scenario: Option<&str>) -> ExitCode {
+/// `aluda sim MODEL [--scenario NAME] [--sil]`: one scenario, or all of
+/// them, and with `sil` the payload of every component that has one beside
+/// its simulation.
+pub fn sim(path: &Path, scenario: Option<&str>, sil: bool) -> ExitCode {
     let loaded = match load(path) {
         Ok(loaded) => loaded,
         Err(code) => return code,
@@ -131,6 +135,10 @@ pub fn sim(path: &Path, scenario: Option<&str>) -> ExitCode {
             let run = system::run(system, case);
             passed &= run.passed();
             print_run(system, &run);
+            if sil {
+                let names = deployable(system);
+                passed &= names.iter().all(|name| same_as_payload(system, case, name));
+            }
         }
         return if passed {
             ExitCode::SUCCESS
@@ -150,6 +158,32 @@ pub fn sim(path: &Path, scenario: Option<&str>) -> ExitCode {
         crate::print_report(&report);
     }
     ExitCode::SUCCESS
+}
+
+/// The components a node can run.
+fn deployable(system: &System) -> Vec<&str> {
+    let sampled = system.units.iter().filter(|u| u.every_ms.is_some());
+    sampled.map(|u| u.name.as_str()).collect()
+}
+
+/// Runs a component's payload beside a scenario and says how it went.
+fn same_as_payload(system: &System, case: &Case, name: &str) -> bool {
+    match run_component(system, case, name) {
+        Ok(run) => {
+            println!(
+                "  same   {name}: its payload gave the same bits at all {} samples ({} bytes, at \
+                 most {} fuel a call)",
+                run.samples,
+                run.image.wasm.len(),
+                run.max_fuel
+            );
+            true
+        }
+        Err(e) => {
+            println!("  DIFFER {name}: {e}");
+            false
+        }
+    }
 }
 
 fn print_run(system: &System, run: &SystemRun) {
@@ -191,6 +225,15 @@ pub fn verify(path: &Path, use_solver: bool, seconds: u32) -> ExitCode {
         eprintln!("error: {} has no `equations` to verify", path.display());
         return ExitCode::FAILURE;
     };
+    let report = prove(path, &loaded.model, system, use_solver, seconds);
+    if report.passed() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn prove(path: &Path, model: &Model, system: &System, use_solver: bool, seconds: u32) -> Report {
     let solver = use_solver
         .then(|| Program::find(Duration::from_secs(seconds.into())))
         .flatten();
@@ -203,7 +246,7 @@ pub fn verify(path: &Path, use_solver: bool, seconds: u32) -> ExitCode {
         None => {}
     }
     let solver = solver.as_ref().map(|s| s as &dyn Solve);
-    let report = aluda_verify::verify(system, &loaded.model, solver, print_finding);
+    let report = aluda_verify::verify(system, model, solver, print_finding);
     let open = report.open().len();
     println!(
         "{}: {} of {} settled",
@@ -211,10 +254,151 @@ pub fn verify(path: &Path, use_solver: bool, seconds: u32) -> ExitCode {
         report.findings.len() - open,
         report.findings.len()
     );
-    if report.passed() {
-        ExitCode::SUCCESS
-    } else {
+    report
+}
+
+/// `aluda build MODEL`: the images of one component, or of all that a node
+/// can run, each in a directory of its name.
+pub fn build(path: &Path, component: Option<&str>, output: &Path) -> ExitCode {
+    let loaded = match load(path) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
+    };
+    let Some(system) = &loaded.checked.system else {
+        eprintln!("error: {} has no `equations` to build", path.display());
+        return ExitCode::FAILURE;
+    };
+    let names = component.map_or_else(|| deployable(system), |name| vec![name]);
+    if names.is_empty() {
+        eprintln!(
+            "error: {} has no component with a `sample_ms`, so nothing in it runs on a node",
+            path.display()
+        );
+        return ExitCode::FAILURE;
+    }
+    for name in names {
+        if let Err(code) = image_of(system, name).and_then(|image| write_image(&image, output)) {
+            return code;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// The image of a component with the model's own parameter values.
+fn image_of(system: &System, name: &str) -> Result<Image, ExitCode> {
+    let params = system.unit(name).map(|u| u.param_values());
+    aluda_lower::lower(system, name, &params.unwrap_or_default()).map_err(|e| {
+        eprintln!("error: {e}");
+        let names = deployable(system).join(", ");
+        eprintln!("a node can run: {names}");
         ExitCode::FAILURE
+    })
+}
+
+/// Writes an image, its binding and its manifest, and says where.
+fn write_image(image: &Image, output: &Path) -> Result<(), ExitCode> {
+    let dir = output.join(&image.component);
+    let manifest = image.manifest();
+    let files: [(&str, &[u8]); 3] = [
+        ("payload.wasm", &image.wasm),
+        ("binding.bin", &image.binding),
+        ("manifest.json", manifest.as_bytes()),
+    ];
+    let written = std::fs::create_dir_all(&dir).and_then(|()| {
+        files
+            .iter()
+            .try_for_each(|(name, bytes)| std::fs::write(dir.join(name), bytes))
+    });
+    written.map_err(|err| {
+        eprintln!("error: cannot write {}: {err}", dir.display());
+        ExitCode::FAILURE
+    })?;
+    println!(
+        "{:<16} sha256={} size={} bytes -> {}",
+        image.component,
+        image.sha256_hex(),
+        image.wasm.len(),
+        dir.join("payload.wasm").display()
+    );
+    Ok(())
+}
+
+/// Everything that has to hold before a component goes to a node: every
+/// scenario meets its checks, the payload computes what the simulation
+/// did, and no proof found a way to break the model. What the proofs leave
+/// open is shown and does not stop the deploy.
+#[cfg(feature = "deploy")]
+fn fit_to_deploy(path: &Path, loaded: &Loaded, system: &System, name: &str) -> bool {
+    let mut fit = true;
+    for case in &system.cases {
+        let run = system::run(system, case);
+        let passed = run.passed() && same_as_payload(system, case, name);
+        if !run.passed() {
+            print_run(system, &run);
+        }
+        println!(
+            "scenario {} {}",
+            case.name,
+            if passed { "pass" } else { "FAIL" }
+        );
+        fit &= passed;
+    }
+    let report = prove(path, &loaded.model, system, true, 10);
+    fit && !report.fails()
+}
+
+/// `aluda deploy MODEL --component NAME`: validate, build, and deploy the
+/// signed image to one node.
+#[cfg(feature = "deploy")]
+pub fn deploy(
+    path: &Path,
+    component: &str,
+    target: aluda_hil::component::Target,
+    signer: aluda_hil::ctl::Signer,
+) -> ExitCode {
+    let loaded = match load(path) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
+    };
+    let Some(system) = &loaded.checked.system else {
+        eprintln!("error: {} has no `equations` to deploy", path.display());
+        return ExitCode::FAILURE;
+    };
+    let image = match image_of(system, component) {
+        Ok(image) => image,
+        Err(code) => return code,
+    };
+    if !fit_to_deploy(path, &loaded, system, component) {
+        eprintln!("error: not deployed: the model does not hold what it promises (above)");
+        return ExitCode::FAILURE;
+    }
+    let output = Path::new("target/aluda-payloads").join(&system.name);
+    if let Err(code) = write_image(&image, &output) {
+        return code;
+    }
+    let opts = aluda_hil::ComponentDeploy {
+        target,
+        signer,
+        wasm: output.join(component).join("payload.wasm"),
+        sha256: image.sha256_hex(),
+        keys: image
+            .keys()
+            .iter()
+            .map(|(channel, key)| ((*channel).to_owned(), (*key).to_owned()))
+            .collect(),
+    };
+    match aluda_hil::deploy_component(&opts, &mut |line| println!("{line}")) {
+        Ok(d) => {
+            println!("{component} runs on node {}", d.info.node_id);
+            for (channel, key) in &opts.keys {
+                println!("  {channel:<24} {key}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
     }
 }
 

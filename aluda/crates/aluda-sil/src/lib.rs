@@ -29,6 +29,8 @@
 //! See the [`aluda_rung`] crate docs for the method and the fuel rule;
 //! they are stated once, where the code is.
 //!
+//! [`component`] is the same rung for any component written in equations.
+//!
 //! # Image resolution
 //!
 //! Scenarios map to the parameter sets baked into the three reference
@@ -41,6 +43,7 @@ use std::path::Path;
 
 use aluda_sim::Scenario;
 
+pub mod component;
 pub mod session;
 
 pub use session::{PlantDevice, Session as SilSession};

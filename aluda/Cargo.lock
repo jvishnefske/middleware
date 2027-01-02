@@ -205,6 +205,7 @@ dependencies = [
  "aluda-codegen-wasm",
  "aluda-hil",
  "aluda-ir",
+ "aluda-lower",
  "aluda-model",
  "aluda-payload-image",
  "aluda-reqs",
@@ -230,7 +231,9 @@ name = "aluda-hil"
 version = "0.1.0"
 dependencies = [
  "aluda-codegen-wasm",
+ "aluda-ir",
  "aluda-lower",
+ "aluda-model",
  "aluda-sil",
  "aluda-sim",
  "libc",
@@ -256,8 +259,11 @@ name = "aluda-lower"
 version = "0.1.0"
 dependencies = [
  "aluda-ir",
+ "aluda-math",
+ "aluda-model",
  "aluda-payload-image",
  "aluda-robot-core",
+ "serde_json",
  "wire-core",
 ]
 
@@ -318,6 +324,9 @@ dependencies = [
 name = "aluda-sil"
 version = "0.1.0"
 dependencies = [
+ "aluda-ir",
+ "aluda-lower",
+ "aluda-model",
  "aluda-rung",
  "aluda-sim",
  "middleware",

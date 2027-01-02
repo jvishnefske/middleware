@@ -98,6 +98,13 @@ sections from being confused.
 - [x] AL-VER-07 invariants are proved by induction before they are used — a_false_invariant_is_not_used_to_prove_anything
 - [x] AL-VER-08 assumptions that contradict each other prove nothing — contradicting_assumptions_prove_nothing
 - [x] AL-VER-09 what one component relies on is checked where it comes from — what_a_component_relies_on_is_checked_where_it_comes_from
+- [x] AL-MDL-01 a deployed component computes what was simulated, bit for bit, for every operation and function — every_function_agrees_between_simulation_and_payload
+- [x] AL-MDL-02 `aluda sim --sil` runs the payload beside the simulation — sim_with_sil_compares_the_payload
+- [x] AL-MDL-03 `aluda build <model>` writes an image, its binding and a manifest naming every number — build_writes_image_binding_and_manifest
+- [x] AL-MDL-04 a component goes to a board by the same signed steps as the reference robot — a_component_deploys_by_the_signed_steps
+- [x] AL-MDL-05 a component runs on a real node program and answers as simulated — a_component_runs_on_a_node_and_computes_its_equations
+- [x] AL-MDL-06 a model that misses a check or that a proof breaks is not deployed — a_model_that_does_not_hold_is_not_deployed
+- [x] AL-MDL-07 a payload publishes nothing until every input has arrived — the_payload_waits_for_all_of_its_inputs
 - [x] AL-APP-08 sweeps section runs a batch and lists its cells — sweep_runs_and_lists_cells
 - [x] AL-TRC-03 planned requirements stay out of the checkbox grammar — planned_requirements_do_not_use_the_checkbox_grammar
 - [x] AL-FLT-01 `aluda deploy` reaches a remote node through an mTLS mesh router and reports its ABI and node id — fleet_remote_node_answers_through_the_router

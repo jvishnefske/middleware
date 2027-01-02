@@ -372,9 +372,9 @@ fn fleet_node_id_is_not_defaulted() {
         std::fs::read_to_string(aluda_hil::workspace_root().join("crates/aluda-cli/src/main.rs"))
             .expect("the CLI source");
     let deploy = cli
-        .split_once("    Deploy {")
+        .split_once("struct DeployArgs {")
         .map(|(_, rest)| rest)
-        .expect("the Deploy subcommand");
+        .expect("the arguments of the Deploy subcommand");
     // `node: Vec<String>` since M10, because the flag also builds a fleet
     // selection; no default is what keeps a single deploy's id
     // un-guessable either way.

@@ -19,6 +19,7 @@ aluda-model = { path = "../crates/aluda-model" }
 aluda-ir = { path = "../crates/aluda-ir" }
 aluda-math = { path = "../crates/aluda-math" }
 aluda-sim = { path = "../crates/aluda-sim" }
+aluda-sil = { path = "../crates/aluda-sil" }
 aluda-verify = { path = "../crates/aluda-verify" }
 wire-core = { path = "../../tools/wire-core" }
 aluda-rung = { path = "../crates/aluda-rung" }

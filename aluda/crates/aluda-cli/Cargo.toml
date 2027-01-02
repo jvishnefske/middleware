@@ -22,6 +22,7 @@ deploy = ["dep:aluda-hil"]
 aluda-codegen-wasm = { workspace = true }
 aluda-hil = { workspace = true, optional = true }
 aluda-ir = { workspace = true }
+aluda-lower = { workspace = true }
 aluda-model = { workspace = true }
 aluda-payload-image = { workspace = true }
 aluda-reqs = { workspace = true }

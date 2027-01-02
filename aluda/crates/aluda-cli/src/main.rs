@@ -82,6 +82,11 @@ enum Cmd {
         /// Run only this scenario (of a model: all of them by default).
         #[arg(long)]
         scenario: Option<String>,
+        /// Also run the payload of every component that has one, in the
+        /// device runtime, and compare it with its simulation bit for bit.
+        /// For a model written in equations.
+        #[arg(long, requires = "model")]
+        sil: bool,
     },
     /// Prove that a model written in equations keeps its promises, or show
     /// values that break them.
@@ -129,10 +134,17 @@ enum Cmd {
         #[arg(long)]
         seed: Option<u32>,
     },
-    /// Build the three reference wasm payload images (default, wmax4,
-    /// kw1), each with payload.wasm, binding.bin and manifest.json.
+    /// Build payload images, each with payload.wasm, binding.bin and
+    /// manifest.json: of a model written in equations, one per component
+    /// that a node can run; without a model, the three of the reference
+    /// robot (default, wmax4, kw1).
     Build {
-        /// Output directory (one subdirectory per parameter set).
+        /// Path to a model file (TOML) written in equations.
+        model: Option<std::path::PathBuf>,
+        /// Build only this component of the model.
+        #[arg(long, requires = "model")]
+        component: Option<String>,
+        /// Output directory (one subdirectory per image).
         #[arg(short, long, default_value = "target/aluda-payloads")]
         output: std::path::PathBuf,
     },
@@ -150,8 +162,18 @@ enum Cmd {
         #[arg(short, long, default_value = "target/aluda-payloads")]
         output: std::path::PathBuf,
     },
-    /// Deploy a signed payload to a node, run a reference scenario against
-    /// it and write an evidence record. Two forms:
+    /// Deploy a signed payload to a node.
+    ///
+    ///   aluda deploy MODEL --component <NAME> (--port … | --node …)
+    ///       one component of a model written in equations. First the
+    ///       model has to hold: every scenario meets its checks, the
+    ///       payload computes what the simulation did, and no proof finds
+    ///       values that break it. Then the signed image goes to the one
+    ///       node named.
+    ///
+    /// Without a model, the reference robot: its controller is deployed, a
+    /// reference scenario runs against it and an evidence record is
+    /// written. Two forms, which name the node for a model too:
     ///
     ///   aluda deploy --port <TTY>
     ///       a board on a USB serial cable. Five steps, each reported as it
@@ -179,57 +201,7 @@ enum Cmd {
     /// or --pkcs11 <LABEL> overrides it for one deploy.
     #[cfg(feature = "deploy")]
     #[command(verbatim_doc_comment)]
-    Deploy {
-        /// A board's serial port (`/dev/ttyUSB1`): deploy over the cable.
-        /// Not with --node, --confirm-nodes, --router or --creds.
-        #[arg(long, conflicts_with_all = ["node", "confirm_nodes", "router", "creds"])]
-        port: Option<std::path::PathBuf>,
-        /// A node id: 16 lowercase hex digits, as `mwctl info` reports it
-        /// and as its certificate CN names it. Never defaulted.
-        ///
-        /// Repeat it, or pass a comma-separated list, to deploy to a
-        /// fleet; a fleet then needs --confirm-nodes. The selection is an
-        /// explicit list because nothing this tool can call enumerates the
-        /// enrolled nodes (docs/fleet-rung.md §12.1).
-        #[arg(long)]
-        node: Vec<String>,
-        /// Confirm a fleet deploy by naming how many nodes it has.
-        ///
-        /// Required for more than one node, and the count rather than a
-        /// bare --yes so that editing the node list invalidates a stale
-        /// confirmation. Passing it for a single node also takes the fleet
-        /// path, which writes the per-member roll-up.
-        #[arg(long)]
-        confirm_nodes: Option<usize>,
-        /// The mesh router, a `tls/host:port` locator. Defaults to
-        /// $MW_ZENOH_ROUTER.
-        #[arg(long)]
-        router: Option<String>,
-        /// The mesh identity directory: `ca`, `cert` (leaf then issuing
-        /// CA) and `key`, PEM.
-        #[arg(long)]
-        creds: Option<std::path::PathBuf>,
-        /// Sign with this payload signing key file (`mwctl key new`) instead
-        /// of mwctl's default signer. NOT the mesh identity key. With
-        /// --port, created if it does not exist and the board is unclaimed.
-        #[arg(long, value_name = "KEYFILE")]
-        key: Option<std::path::PathBuf>,
-        /// Sign with this key in a PKCS#11 token instead of mwctl's default
-        /// signer. Not with --key.
-        #[arg(long, value_name = "LABEL", conflicts_with = "key")]
-        pkcs11: Option<String>,
-        /// Reference scenario to run against the node.
-        #[arg(long, default_value = "tc1_nominal")]
-        scenario: String,
-        /// A prebuilt `aluda build -o` root; omitted, the images are
-        /// built.
-        #[arg(long)]
-        images: Option<std::path::PathBuf>,
-        /// Where to write the evidence record, beyond the standard
-        /// `target/aluda-hil/evidence-<rung>-<tc>.json`.
-        #[arg(long)]
-        out: Option<std::path::PathBuf>,
-    },
+    Deploy(Box<DeployArgs>),
 }
 
 /// What `aluda deploy` says when its arguments name neither form, or half
@@ -277,19 +249,64 @@ struct RemoteTarget {
     confirm_nodes: Option<usize>,
 }
 
-/// The parsed `deploy` arguments, before they are checked against the two
-/// forms.
+/// The `deploy` arguments, before they are checked against the two forms.
 #[cfg(feature = "deploy")]
+#[derive(Debug, clap::Args)]
 struct DeployArgs {
+    /// Path to a model file (TOML) written in equations.
+    #[arg(requires = "component", conflicts_with_all = ["scenario", "images", "out", "confirm_nodes"])]
+    model: Option<std::path::PathBuf>,
+    /// The component of the model that the node is to run.
+    #[arg(long, requires = "model")]
+    component: Option<String>,
+    /// A board's serial port (`/dev/ttyUSB1`): deploy over the cable.
+    /// Not with --node, --confirm-nodes, --router or --creds.
+    #[arg(long, conflicts_with_all = ["node", "confirm_nodes", "router", "creds"])]
     port: Option<std::path::PathBuf>,
+    /// A node id: 16 lowercase hex digits, as `mwctl info` reports it
+    /// and as its certificate CN names it. Never defaulted.
+    ///
+    /// Repeat it, or pass a comma-separated list, to deploy to a
+    /// fleet; a fleet then needs --confirm-nodes. The selection is an
+    /// explicit list because nothing this tool can call enumerates the
+    /// enrolled nodes (docs/fleet-rung.md §12.1).
+    #[arg(long)]
     node: Vec<String>,
+    /// Confirm a fleet deploy by naming how many nodes it has.
+    ///
+    /// Required for more than one node, and the count rather than a
+    /// bare --yes so that editing the node list invalidates a stale
+    /// confirmation. Passing it for a single node also takes the fleet
+    /// path, which writes the per-member roll-up.
+    #[arg(long)]
     confirm_nodes: Option<usize>,
+    /// The mesh router, a `tls/host:port` locator. Defaults to
+    /// $MW_ZENOH_ROUTER.
+    #[arg(long)]
     router: Option<String>,
+    /// The mesh identity directory: `ca`, `cert` (leaf then issuing
+    /// CA) and `key`, PEM.
+    #[arg(long)]
     creds: Option<std::path::PathBuf>,
+    /// Sign with this payload signing key file (`mwctl key new`) instead
+    /// of mwctl's default signer. NOT the mesh identity key. With
+    /// --port, created if it does not exist and the board is unclaimed.
+    #[arg(long, value_name = "KEYFILE")]
     key: Option<std::path::PathBuf>,
+    /// Sign with this key in a PKCS#11 token instead of mwctl's default
+    /// signer. Not with --key.
+    #[arg(long, value_name = "LABEL", conflicts_with = "key")]
     pkcs11: Option<String>,
+    /// Reference scenario to run against the node.
+    #[arg(long, default_value = "tc1_nominal")]
     scenario: String,
+    /// A prebuilt `aluda build -o` root; omitted, the images are
+    /// built.
+    #[arg(long)]
     images: Option<std::path::PathBuf>,
+    /// Where to write the evidence record, beyond the standard
+    /// `target/aluda-hil/evidence-<rung>-<tc>.json`.
+    #[arg(long)]
     out: Option<std::path::PathBuf>,
 }
 
@@ -350,12 +367,40 @@ fn deploy_target(a: DeployArgs, env_router: Option<String>) -> Result<DeployTarg
     }
 }
 
+/// The one node a component goes to, and who signs.
+#[cfg(feature = "deploy")]
+fn component_target(
+    target: DeployTarget,
+) -> Result<(aluda_hil::component::Target, aluda_hil::ctl::Signer), String> {
+    use aluda_hil::component::Target;
+    match target {
+        DeployTarget::Board(b) => Ok((Target::Port(b.port), b.signer)),
+        DeployTarget::Remote(r) => {
+            let chosen =
+                aluda_hil::Selection::parse(&r.nodes).map_err(|e| format!("error: {e}"))?;
+            let [node_id] = chosen.ids() else {
+                return Err("error: a component runs on one node: pass one --node".to_owned());
+            };
+            let target = Target::Mesh {
+                node_id: node_id.clone(),
+                router: r.template.router,
+                creds: r.template.creds,
+            };
+            Ok((target, r.template.signer))
+        }
+    }
+}
+
 fn main() -> ExitCode {
     match Cli::parse().cmd {
         Cmd::Check { model } => model_cmd::check(&model),
         Cmd::Reqs { path, strict } => cmd_reqs(&path, strict),
-        Cmd::Sim { model, scenario } => match (model, scenario) {
-            (Some(path), name) => model_cmd::sim(&path, name.as_deref()),
+        Cmd::Sim {
+            model,
+            scenario,
+            sil,
+        } => match (model, scenario) {
+            (Some(path), name) => model_cmd::sim(&path, name.as_deref(), sil),
             (None, name) => cmd_sim(name.as_deref().unwrap_or_default()),
         },
         Cmd::Verify {
@@ -366,34 +411,27 @@ fn main() -> ExitCode {
         Cmd::Batch { sil: false } => cmd_batch(),
         Cmd::Batch { sil: true } => cmd_batch_sil(),
         Cmd::Sweep { model, name, seed } => cmd_sweep(&model, &name, seed),
-        Cmd::Build { output } => cmd_build(&output),
+        Cmd::Build {
+            model: Some(model),
+            component,
+            output,
+        } => model_cmd::build(&model, component.as_deref(), &output),
+        Cmd::Build { output, .. } => cmd_build(&output),
         Cmd::Template { output } => cmd_template(&output),
         #[cfg(feature = "deploy")]
-        Cmd::Deploy {
-            port,
-            node,
-            confirm_nodes,
-            router,
-            creds,
-            key,
-            pkcs11,
-            scenario,
-            images,
-            out,
-        } => {
-            let args = DeployArgs {
-                port,
-                node,
-                confirm_nodes,
-                router,
-                creds,
-                key,
-                pkcs11,
-                scenario,
-                images,
-                out,
-            };
-            match deploy_target(args, router_from(None)) {
+        Cmd::Deploy(mut args) => {
+            let (model, component) = (args.model.take(), args.component.take());
+            let target = deploy_target(*args, router_from(None));
+            if let (Some(model), Some(component)) = (model, component) {
+                return match target.and_then(component_target) {
+                    Ok((node, signer)) => model_cmd::deploy(&model, &component, node, signer),
+                    Err(msg) => {
+                        eprintln!("{msg}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
+            match target {
                 Ok(DeployTarget::Board(opts)) => cmd_deploy_board(&opts),
                 Ok(DeployTarget::Remote(r)) => {
                     cmd_deploy_selection(&r.nodes, r.confirm_nodes, r.template)
@@ -1030,32 +1068,7 @@ mod deploy_args {
         all.extend_from_slice(argv);
         let cli = Cli::try_parse_from(all).map_err(|e| e.to_string())?;
         match cli.cmd {
-            Cmd::Deploy {
-                port,
-                node,
-                confirm_nodes,
-                router,
-                creds,
-                key,
-                pkcs11,
-                scenario,
-                images,
-                out,
-            } => deploy_target(
-                DeployArgs {
-                    port,
-                    node,
-                    confirm_nodes,
-                    router,
-                    creds,
-                    key,
-                    pkcs11,
-                    scenario,
-                    images,
-                    out,
-                },
-                env_router.map(str::to_owned),
-            ),
+            Cmd::Deploy(args) => deploy_target(*args, env_router.map(str::to_owned)),
             _ => Err("not deploy".to_owned()),
         }
     }

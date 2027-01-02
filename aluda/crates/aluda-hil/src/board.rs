@@ -188,7 +188,7 @@ pub fn next_version(now: u64, last: Option<u64>) -> u64 {
     }
 }
 
-fn unix_time() -> u64 {
+pub(crate) fn unix_time() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -196,7 +196,7 @@ fn unix_time() -> u64 {
 }
 
 /// The port is a device node that exists; nothing is run.
-fn port_present(port: &Path) -> Result<(), HilError> {
+pub(crate) fn port_present(port: &Path) -> Result<(), HilError> {
     if port.exists() {
         Ok(())
     } else {
@@ -208,7 +208,7 @@ fn port_present(port: &Path) -> Result<(), HilError> {
 }
 
 /// Step 1: the board answers `info`, on this ABI.
-fn reach(ctl: &Ctl, port: &Path) -> Result<NodeInfo, HilError> {
+pub(crate) fn reach(ctl: &Ctl, port: &Path) -> Result<NodeInfo, HilError> {
     let silent = |detail: String| HilError::BoardSilent {
         port: port.to_path_buf(),
         detail,
@@ -234,7 +234,7 @@ fn reach(ctl: &Ctl, port: &Path) -> Result<NodeInfo, HilError> {
 ///
 /// `resolved` is the default signer as `mwctl signer` already reported
 /// it (before step 1); the explicit signers are read here, as before.
-fn settle_trust(
+pub(crate) fn settle_trust(
     ctl: &Ctl,
     port: &Path,
     signer: &Signer,

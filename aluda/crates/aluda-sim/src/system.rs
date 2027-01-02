@@ -274,9 +274,40 @@ fn signals(system: &System) -> Vec<(String, Probe)> {
     out
 }
 
+/// One sample of a component, as it was simulated: what a payload in its
+/// place is given and has to answer.
+#[derive(Debug, Clone, Copy)]
+pub struct Sample<'a> {
+    /// The component's position in the system.
+    pub unit: usize,
+    /// How many samples it took before this one.
+    pub index: usize,
+    /// Its inputs, in port order.
+    pub inputs: &'a [f64],
+    /// The outputs of every component at this time, its own included.
+    pub outputs: &'a [Vec<f64>],
+}
+
 /// Runs one scenario.
 #[must_use]
 pub fn run(system: &System, case: &Case) -> SystemRun {
+    run_watched(system, case, &mut |_| {})
+}
+
+/// The parameter values of component `unit` in a scenario.
+#[must_use]
+pub fn case_params(system: &System, case: &Case, unit: usize) -> Vec<f64> {
+    let mut params = system.units[unit].param_values();
+    for &(_, param, value) in case.overrides.iter().filter(|o| o.0 == unit) {
+        params[param] = value;
+    }
+    params
+}
+
+/// As [`run`], and shows every sample of every sampled component to
+/// `watch` as it is taken.
+#[must_use]
+pub fn run_watched(system: &System, case: &Case, watch: &mut dyn FnMut(&Sample<'_>)) -> SystemRun {
     let mut watches = Vec::new();
     let mut values = Values {
         words: Vec::new(),
@@ -284,10 +315,7 @@ pub fn run(system: &System, case: &Case) -> SystemRun {
     };
     let mut machines = Vec::new();
     for (i, unit) in system.units.iter().enumerate() {
-        let mut params = unit.param_values();
-        for &(_, param, value) in case.overrides.iter().filter(|o| o.0 == i) {
-            params[param] = value;
-        }
+        let params = case_params(system, case, i);
         let mut words = vec![0.0; unit.inputs.len()];
         if let Some(b) = &unit.block {
             words.extend(lower::starts(b, &params));
@@ -308,7 +336,7 @@ pub fn run(system: &System, case: &Case) -> SystemRun {
         machines,
         helpers: Helpers::new(),
     };
-    simulate(&engine, case, values, watches)
+    simulate(&engine, case, values, watches, watch)
 }
 
 fn simulate(
@@ -316,6 +344,7 @@ fn simulate(
     case: &Case,
     mut values: Values,
     mut watches: Vec<Watch>,
+    watch: &mut dyn FnMut(&Sample<'_>),
 ) -> SystemRun {
     let system = engine.system;
     let signals = signals(system);
@@ -333,6 +362,16 @@ fn simulate(
         let due = |m: &Machine| m.every == 0 || i % m.every == 0;
         engine.outputs(&mut values, due);
         check(engine, &mut values, &mut watches, i, due);
+        for (unit, m) in engine.machines.iter().enumerate() {
+            if let Some(m) = m.as_ref().filter(|m| m.every != 0 && due(m)) {
+                watch(&Sample {
+                    unit,
+                    index: i / m.every,
+                    inputs: &values.words[unit][..m.inputs],
+                    outputs: &values.outputs,
+                });
+            }
+        }
         for (name, p) in &signals {
             recorder.push(name, t, probe(system, &values, *p));
         }

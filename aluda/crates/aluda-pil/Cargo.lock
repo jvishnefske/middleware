@@ -25,8 +25,11 @@ name = "aluda-lower"
 version = "0.1.0"
 dependencies = [
  "aluda-ir",
+ "aluda-math",
+ "aluda-model",
  "aluda-payload-image",
  "aluda-robot-core",
+ "serde_json",
  "wire-core",
 ]
 
