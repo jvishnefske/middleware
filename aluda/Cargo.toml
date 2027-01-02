@@ -4,6 +4,7 @@ members = [
   "crates/aluda-model",
   "crates/aluda-math",
   "crates/aluda-verify",
+  "crates/aluda-edit",
   "crates/aluda-ir",
   "crates/aluda-robot-core",
   "crates/aluda-payload-image",
@@ -34,6 +35,7 @@ license = "MIT"
 aluda-model = { path = "crates/aluda-model" }
 aluda-math = { path = "crates/aluda-math" }
 aluda-verify = { path = "crates/aluda-verify" }
+aluda-edit = { path = "crates/aluda-edit" }
 aluda-ir = { path = "crates/aluda-ir" }
 aluda-robot-core = { path = "crates/aluda-robot-core" }
 aluda-payload-image = { path = "crates/aluda-payload-image" }

@@ -103,6 +103,27 @@ pub const EXAMPLES: &[ExampleModel] = &[
         description: "Three-state heating and cooling controller with hysteresis thresholds and high/low temperature safety shutoffs.",
         source: include_str!("../../../models/thermostat.toml"),
     },
+    ExampleModel {
+        id: "speed_control",
+        title: "Motor Speed Control",
+        domain: ModelDomain::ControlLogic,
+        description: "A PI speed controller and a DC motor, written in equations, with proofs that the voltage and the integrator stay in bounds.",
+        source: include_str!("../../../models/speed_control.toml"),
+    },
+    ExampleModel {
+        id: "heater",
+        title: "Heater with a Hysteresis Switch",
+        domain: ModelDomain::ControlLogic,
+        description: "A switch with a memory of its own and a room that cools, written in equations.",
+        source: include_str!("../../../models/heater.toml"),
+    },
+    ExampleModel {
+        id: "robot_equations",
+        title: "Mobile Robot in Equations",
+        domain: ModelDomain::SystemPlantSimulation,
+        description: "The differential-drive robot with its controller and its motion written out as equations.",
+        source: include_str!("../../../models/robot_equations.toml"),
+    },
 ];
 
 /// A component box in a thumbnail block diagram.

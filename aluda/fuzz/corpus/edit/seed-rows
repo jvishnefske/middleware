@@ -1,0 +1,43 @@
+schema_version = 1
+name = "m"
+functions = ["f(x) = x"]  # own
+[[components]]
+name = "a"
+kind = "k"
+sample_ms = 10
+params = [
+  { name = "g", value = 2 }, # the gain
+  { name = "h", value = 1.5, unit = "m" },
+]
+inputs = [{ name = "i" }]
+outputs = [{ name = "o", safe = 0 }]
+equations = """
+o = g * i # times
+"""
+ensures = ["o == g * i"]
+[[components]]
+name = "b"
+kind = "plant"
+outputs = [{ name = "y" }]
+[components.params]
+# compact
+t = 1
+u = 2 # two
+[[connections]]
+from = "b.y"
+to = "a.i"
+[[scenarios]]
+name = "s"
+t_end_s = 1
+inputs = { b.y = 1 }
+overrides = [{ path = "a.g", value = 3 }]
+expect = ["a.o == 3"]
+%%
+param|a||
+noparam|a|g|
+port|a||
+port|a||x
+setport|a|o|7
+setparam|b|t|m
+noparam|b|u|
+param|b||

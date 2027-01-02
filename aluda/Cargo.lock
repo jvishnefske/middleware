@@ -178,11 +178,16 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 name = "aluda-app"
 version = "0.1.0"
 dependencies = [
+ "aluda-edit",
  "aluda-ir",
+ "aluda-lower",
+ "aluda-math",
  "aluda-model",
  "aluda-payload-image",
  "aluda-robot-core",
+ "aluda-sil",
  "aluda-sim",
+ "aluda-verify",
  "eframe",
  "egui_kittest",
  "egui_plot",
@@ -224,6 +229,15 @@ dependencies = [
  "aluda-robot-core",
  "middleware",
  "wasm-host",
+]
+
+[[package]]
+name = "aluda-edit"
+version = "0.1.0"
+dependencies = [
+ "aluda-ir",
+ "aluda-model",
+ "toml_edit 0.22.27",
 ]
 
 [[package]]

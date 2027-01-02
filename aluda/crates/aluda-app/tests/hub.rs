@@ -7,6 +7,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use aluda_app::examples::EXAMPLES;
 use aluda_app::file_io::MemoryFileIo;
 use aluda_app::store::{MAX_RECENTS, MemoryProjectStore, RecentProject};
 use aluda_app::{AludaApp, Screen};
@@ -47,9 +48,13 @@ fn cold_start_shows_hub_without_toml() {
     h.get_by_label("Examples");
     h.get_by_label("Differential-Drive Mobile Robot");
     h.get_by_label("HVAC Thermostat Controller");
+    for example in EXAMPLES {
+        h.get_by_label(example.title);
+    }
+    assert!(EXAMPLES.len() >= 5);
     assert_eq!(
         h.get_all_by_label("Load & Run").count(),
-        2,
+        EXAMPLES.len(),
         "each embedded example must offer a Load & Run button"
     );
 
@@ -79,6 +84,31 @@ fn cold_start_shows_hub_without_toml() {
         h.query_by_role(egui::Role::MultilineTextInput).is_none(),
         "no code editor on the Hub"
     );
+}
+
+/// Every card is whole and inside the window, whatever its width, and the
+/// cards stand in rows.
+#[test]
+fn the_examples_fit_the_window() {
+    for (width, columns) in [(1400.0, 3), (820.0, 2), (400.0, 1)] {
+        let mut h = harness(AludaApp::start());
+        h.set_size(egui::Vec2::new(width, 900.0));
+        h.run_ok();
+        let window = egui::Rangef::new(0.0, width);
+        let rects = |label: &str| -> Vec<egui::Rect> {
+            h.get_all_by_label(label).map(|n| n.rect()).collect()
+        };
+        let titles: Vec<egui::Rect> = EXAMPLES.iter().flat_map(|e| rects(e.title)).collect();
+        let buttons = rects("Load & Run");
+        for (title, button) in titles.iter().zip(&buttons) {
+            assert!(window.contains(title.left()) && window.contains(title.right()));
+            assert!(window.contains(button.left()) && window.contains(button.right()));
+            assert!(button.top() - title.bottom() < 240.0, "{title} {button}");
+            assert!(button.top() > title.bottom(), "{title} {button}");
+        }
+        let first_row = titles.iter().filter(|t| t.top() == titles[0].top());
+        assert_eq!(first_row.count(), columns, "at a width of {width}");
+    }
 }
 
 #[test]

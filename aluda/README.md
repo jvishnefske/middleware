@@ -30,6 +30,7 @@ aluda lives at `aluda/` in the [`middleware`](https://github.com/jvishnefske/mid
 ## Key Features
 
 - **TOML System Models**: Components, ports, connections, and state machines defined declaratively (`models/robot.toml`, `models/thermostat.toml`) with spanned diagnostics on parse. Params and ports take an optional `unit = "m/s^2"` — units are schema data (propagated onto signals for plot labeling, with a warning when connected ports disagree), and params also accept a compact `params = { kv = 0.8 }` table alongside the verbose array-of-tables form (which remains the one that carries units)
+- **The app**: draw a model as blocks and wires, edit everything about it, validate, simulate and deploy it, on the desktop or in a web page (`docs/app.md`)
 - **Behavior in the model**: a component's `equations`, with 26 math functions, your own functions, units, sample times and contracts, simulated as written by `aluda sim <model>` (`docs/equations.md`; examples `models/speed_control.toml`, `models/heater.toml`, `models/robot_equations.toml`)
 - **Proofs**: `aluda verify <model>` proves a model's contracts with interval bounds and an SMT solver (Z3 or cvc5), or shows the values that break them (`docs/verification.md`)
 - **From model to node**: `aluda deploy <model> --component <name>` compiles a component's equations to a payload with no compiler, checks it against the simulation bit for bit, and sends it signed to a board or a mesh node (`docs/deploying.md`)

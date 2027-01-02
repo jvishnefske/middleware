@@ -37,14 +37,11 @@
 use eframe::egui;
 use egui_plot::{Legend, Line, Plot, PlotPoints};
 
+use super::fields::Tone;
 use crate::decimate::min_max_decimate;
 use crate::live::{Comparison, LiveStatus};
 use crate::state::AppState;
 use crate::{live, remote};
-
-/// Amber for a limitation that is not an error — the same colour the
-/// Scenarios and Deploy panes use.
-const AMBER: egui::Color32 = egui::Color32::from_rgb(0xff, 0xbf, 0x47);
 
 /// The live line's suffix. One name per series, so the plot legend and
 /// the accesskit tree both say which is which.
@@ -71,6 +68,14 @@ fn unit_for(state: &AppState, name: &str) -> String {
         && let Some(unit) = &sig.unit
     {
         return unit.clone();
+    }
+    // A model in equations records `component.output`.
+    if let Some(system) = &state.system
+        && let Some((component, port)) = name.split_once('.')
+        && let Some(unit) = system.unit(component)
+        && let Some(port) = unit.outputs.iter().find(|p| p.name == port)
+    {
+        return port.unit.clone().unwrap_or_else(|| "1".to_owned());
     }
     fallback_unit(name).unwrap_or("other").to_owned()
 }
@@ -105,8 +110,8 @@ fn live_section(state: &mut AppState, ui: &mut egui::Ui) {
         state.live.samples, state.live.malformed, state.live.unstamped, state.live.ignored
     ));
     if state.live.full() {
-        ui.colored_label(
-            AMBER,
+        Tone::Look.say(
+            ui,
             format!(
                 "live buffer full at {} samples per trace: recording stopped",
                 live::MAX_LIVE_SAMPLES
@@ -131,11 +136,11 @@ fn live_section(state: &mut AppState, ui: &mut egui::Ui) {
     // red, because none of them is agreement.
     let headline = comparison.headline();
     if comparison.is_pass() {
-        ui.colored_label(egui::Color32::LIGHT_GREEN, headline);
+        Tone::Good.say(ui, headline);
     } else if matches!(comparison, Comparison::Judged { .. }) {
-        ui.colored_label(egui::Color32::LIGHT_RED, headline);
+        Tone::Bad.say(ui, headline);
     } else {
-        ui.colored_label(AMBER, headline);
+        Tone::Look.say(ui, headline);
     }
     if let Some(verdict) = comparison.verdict() {
         verdict_grid(ui, verdict);
@@ -171,7 +176,7 @@ fn status_line(ui: &mut egui::Ui, status: &LiveStatus) {
             });
         }
         LiveStatus::Streaming => {
-            ui.colored_label(egui::Color32::LIGHT_GREEN, "watching");
+            Tone::Good.say(ui, "watching");
         }
         LiveStatus::Closed(None) => {
             ui.weak("session closed");
@@ -181,7 +186,7 @@ fn status_line(ui: &mut egui::Ui, status: &LiveStatus) {
             // dropped link need opposite actions, and nothing reconnects
             // on its own (`crate::live::LiveState::poll`).
             let refusal = remote::classify_refusal(reason);
-            ui.colored_label(AMBER, format!("session ended: {}", refusal.text()));
+            Tone::Look.say(ui, format!("session ended: {}", refusal.text()));
             ui.weak(refusal.advice());
         }
     }
@@ -203,7 +208,7 @@ fn session_lines(ui: &mut egui::Ui, session: &live::Session) {
     // this.
     ui.monospace(session.operator_line());
     if let Some(text) = remote::deploy_refusal(&session.keys) {
-        ui.colored_label(AMBER, text);
+        Tone::Look.say(ui, text);
     }
 }
 
@@ -311,30 +316,31 @@ pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
     // node can be watched before any scenario has been simulated, and
     // that case has to say what it is rather than show nothing.
     live_section(state, ui);
-    if state.results.is_empty() {
+    let runs = state.run_names();
+    let Some(first) = runs.first() else {
         ui.label("no runs yet - run a scenario");
         return;
-    }
+    };
 
     // Run picker. Falls back to the first completed run.
     let mut selected = state
         .selected_run
         .clone()
-        .filter(|name| state.result_for(name).is_some())
-        .unwrap_or_else(|| state.results[0].name.clone());
+        .filter(|name| runs.contains(name))
+        .unwrap_or_else(|| first.clone());
     egui::ComboBox::from_id_salt("scope_run_picker")
         .selected_text(selected.clone())
         .show_ui(ui, |ui| {
-            for r in &state.results {
-                ui.selectable_value(&mut selected, r.name.clone(), &r.name);
+            for name in &runs {
+                ui.selectable_value(&mut selected, name.clone(), name);
             }
         });
     state.selected_run = Some(selected.clone());
 
     // Signal checkboxes. Names are collected first because toggling needs
     // `&mut state` while the run result borrows `&state`.
-    let names: Vec<String> = match state.result_for(&selected) {
-        Some(r) => r.recorder.names().iter().map(|s| (*s).to_owned()).collect(),
+    let names: Vec<String> = match state.traces_of(&selected) {
+        Some(r) => r.names().iter().map(|s| (*s).to_owned()).collect(),
         None => return,
     };
     signal_checkboxes(state, ui, &names);
@@ -348,10 +354,9 @@ pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
     // Display decimation budget: ~2 samples per plot pixel.
     let max_points = (ui.available_width().max(64.0) as usize) * 2;
 
-    let Some(run) = state.result_for(&selected) else {
+    let Some(run) = state.traces_of(&selected) else {
         return;
     };
-    let run = &run.recorder;
 
     // One plot per unit group, stacked vertically; x-axes linked (bounds
     // and cursor) so all groups always show the same t range.

@@ -132,6 +132,10 @@ pub struct Component {
     /// What holds of the states between steps.
     #[serde(default)]
     pub invariants: Vec<SourceText>,
+    /// Where the editor draws the block, `at = [x, y]`. It means nothing
+    /// to the model.
+    #[serde(default)]
+    pub at: Option<(f64, f64)>,
 }
 
 /// A directed connection between two component ports.
@@ -757,6 +761,7 @@ fn parse_component(
             "requires",
             "ensures",
             "invariants",
+            "at",
         ],
         "component",
     );
@@ -818,7 +823,25 @@ fn parse_component(
         requires: behavior::texts(diags, t, "requires", "component", span),
         ensures: behavior::texts(diags, t, "ensures", "component", span),
         invariants: behavior::texts(diags, t, "invariants", "component", span),
+        at: parse_at(diags, t, span),
     })
+}
+
+/// `at = [x, y]`.
+fn parse_at(diags: &mut Vec<Diag>, t: &dyn TableLike, span: &Range<usize>) -> Option<(f64, f64)> {
+    let (_, item) = t.get_key_value("at")?;
+    let values = parse_f64_array(diags, item, "component `at`", span)?;
+    match values[..] {
+        [x, y] if x.is_finite() && y.is_finite() => Some((x, y)),
+        _ => {
+            diags.push(Diag::error(
+                "type-error",
+                item.span().or_else(|| Some(span.clone())),
+                "component `at` is two numbers: [x, y]".to_owned(),
+            ));
+            None
+        }
+    }
 }
 
 fn parse_scenario(

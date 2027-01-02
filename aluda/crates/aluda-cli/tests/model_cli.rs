@@ -117,3 +117,69 @@ fn a_component_goes_to_one_node() {
     let (ok, text) = aluda(&["deploy", &path, "--port", "p"]);
     assert!(!ok && text.contains("--component"), "{text}");
 }
+
+/// Scripts go by the exit code: a broken promise fails, and one that is
+/// only open does not count as settled.
+#[test]
+fn verify_says_what_is_proved_open_and_broken() {
+    let dir = scratch("verify");
+    let path = model(&dir, SPEED);
+    let (_, text) = aluda(&["verify", &path, "--no-solver"]);
+    assert!(text.contains("proved  motor: `speed` never"), "{text}");
+    assert!(text.contains("open    controller: abs(volts)"), "{text}");
+    assert!(text.contains("watched motor: `speed` stays"), "{text}");
+    assert!(text.contains("7 of 10 settled"), "{text}");
+
+    let weak = SPEED.replace("range = [-400.0, 400.0]", "range = [-50.0, 50.0]");
+    let path = model(&dir, &weak.replace("abs(volts) <= vmax", "abs(volts) < 1"));
+    let (ok, text) = aluda(&["verify", &path, "--no-solver"]);
+    assert!(!ok, "{text}");
+    let broken = text.lines().find(|l| l.starts_with("BROKEN")).expect(&text);
+    assert!(broken.contains("abs(volts) < 1 by ") && broken.contains("speed = "));
+}
+
+#[test]
+fn a_mistake_is_reported_with_its_line_and_column() {
+    let dir = scratch("check");
+    let (ok, text) = aluda(&["check", &model(&dir, SPEED)]);
+    assert!(ok && text.contains("model.toml: ok"), "{text}");
+
+    let typo = SPEED.replace("target - speed", "target - sped");
+    assert_ne!(typo, SPEED);
+    let path = model(&dir, &typo);
+    let line = 1 + typo[..typo.find("sped").unwrap()].matches('\n').count();
+    for command in ["check", "sim", "verify", "build"] {
+        let (ok, text) = aluda(&[command, &path]);
+        assert!(!ok, "{command}: {text}");
+        let at = format!("error[eq-unknown-name] line {line}, column ");
+        assert!(text.contains(&at), "{command}: {text}");
+    }
+    let (ok, text) = aluda(&["check", &dir.join("none.toml").display().to_string()]);
+    assert!(!ok && text.contains("cannot read"), "{text}");
+}
+
+#[test]
+fn a_scenario_that_misses_its_check_fails_sim() {
+    let dir = scratch("miss");
+    let path = model(
+        &dir,
+        &SPEED.replace("abs(motor.speed - 120) < 1", "motor.speed > 500"),
+    );
+    let (ok, text) = aluda(&["sim", &path, "--scenario", "step_to_120"]);
+    assert!(!ok && text.contains("motor.speed > 500"), "{text}");
+    let (ok, text) = aluda(&["sim", &path, "--scenario", "weak_supply"]);
+    assert!(ok, "{text}");
+    let (ok, text) = aluda(&["sim", &path, "--scenario", "nowhere"]);
+    assert!(!ok && text.contains("step_to_120"), "{text}");
+}
+
+#[test]
+fn a_model_in_equations_can_be_swept() {
+    let text = format!(
+        "{SPEED}\n[[sweeps]]\nname = \"gains\"\nscenario = \"step_to_120\"\n\
+         axes = [{{ param = \"controller.kp\", values = [0.05, 0.1] }}]\n"
+    );
+    let path = model(&scratch("sweep"), &text);
+    let (ok, text) = aluda(&["sweep", &path, "--name", "gains"]);
+    assert!(ok && text.contains("of 2 cells pass"), "{text}");
+}

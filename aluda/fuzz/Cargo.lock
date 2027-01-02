@@ -13,9 +13,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "aluda-edit"
+version = "0.1.0"
+dependencies = [
+ "toml_edit",
+]
+
+[[package]]
 name = "aluda-fuzz"
 version = "0.0.0"
 dependencies = [
+ "aluda-edit",
  "aluda-ir",
  "aluda-math",
  "aluda-model",

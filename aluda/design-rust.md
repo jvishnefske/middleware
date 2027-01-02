@@ -105,7 +105,19 @@ sections from being confused.
 - [x] AL-MDL-05 a component runs on a real node program and answers as simulated — a_component_runs_on_a_node_and_computes_its_equations
 - [x] AL-MDL-06 a model that misses a check or that a proof breaks is not deployed — a_model_that_does_not_hold_is_not_deployed
 - [x] AL-MDL-07 a payload publishes nothing until every input has arrived — the_payload_waits_for_all_of_its_inputs
+- [x] AL-MDL-08 `verify` fails on a promise that can be broken, and says which are proved, open and watched — verify_says_what_is_proved_open_and_broken
+- [x] AL-MDL-09 a mistake is reported with its line and column by every command — a_mistake_is_reported_with_its_line_and_column
 - [x] AL-APP-08 sweeps section runs a batch and lists its cells — sweep_runs_and_lists_cells
+- [x] AL-APP-09 a model is made, simulated and validated in the app without text — a_model_is_made_in_the_app
+- [x] AL-APP-10 an edit changes its own place in the file and can be undone — edits_change_the_file_and_can_be_undone
+- [x] AL-APP-11 a payload is built only from a model that holds as it is now — only_a_model_that_holds_can_be_deployed
+- [x] AL-APP-12 the examples in equations run and hold in the app — the_examples_in_equations_hold
+- [x] AL-APP-13 the hub's examples fit the window, whatever its width — the_examples_fit_the_window
+- [x] AL-APP-14 the colors of pass, fail and open can be read in a light and a dark theme — every_tone_can_be_read_in_both_themes
+- [x] AL-EDT-01 an edit leaves the rest of the file as it was, comments included — an_edit_changes_only_its_own_line
+- [x] AL-EDT-02 a renamed part is renamed everywhere it is referred to — a_renamed_part_is_renamed_everywhere
+- [x] AL-EDT-03 a name that would mean two things is refused — a_name_that_would_mean_two_things_is_refused
+- [x] AL-EDT-04 a file with a mistake in it can still be edited — a_file_with_a_mistake_can_still_be_edited
 - [x] AL-TRC-03 planned requirements stay out of the checkbox grammar — planned_requirements_do_not_use_the_checkbox_grammar
 - [x] AL-FLT-01 `aluda deploy` reaches a remote node through an mTLS mesh router and reports its ABI and node id — fleet_remote_node_answers_through_the_router
 - [x] AL-FLT-02 a signed payload uploads and starts on a remote node over the mesh — fleet_c6_uploads_and_starts_remotely

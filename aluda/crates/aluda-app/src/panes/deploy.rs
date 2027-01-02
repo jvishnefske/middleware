@@ -34,14 +34,11 @@
 
 use eframe::egui;
 
+use super::fields::Tone;
 use crate::deploy::{self, Capabilities, DeployTarget, SignIn, TemplateState};
 use crate::remote;
 use crate::site::{PAGE_CONFIG_URL, SiteState};
 use crate::state::AppState;
-
-/// Amber for a limitation that is not an error — same colour the
-/// Scenarios pane uses for its "expected fail (pass)" verdict.
-const AMBER: egui::Color32 = egui::Color32::from_rgb(0xff, 0xbf, 0x47);
 
 /// What a click asked for, applied after the render borrow ends.
 enum Action {
@@ -74,9 +71,26 @@ pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
     let watching = state.live.is_active();
 
     let mut action: Option<Action> = None;
+    // A payload of a model that was changed since is not that model's.
+    let built = state.deploy.generated.as_ref().and_then(|g| g.revision);
+    if built.is_some_and(|r| r != state.revision) {
+        state.deploy.generated = None;
+    }
+    let equations = state.system.is_some();
     egui::ScrollArea::both()
         .id_salt("deploy_scroll")
         .show(ui, |ui| {
+            if equations {
+                let deploy = &mut state.deploy;
+                browser_support(ui, caps, &deploy.target);
+                ui.separator();
+                destination(ui, deploy, caps, watching, &mut action);
+                ui.separator();
+                super::component_deploy::ui(state, ui);
+                ui.separator();
+                device(ui, &mut state.deploy, caps, &mut action);
+                return;
+            }
             // `&mut`: the Device section owns the passphrase field.
             let deploy = &mut state.deploy;
             browser_support(ui, caps, &deploy.target);
@@ -141,12 +155,12 @@ fn browser_support(ui: &mut egui::Ui, caps: Capabilities, target: &DeployTarget)
         // the operator looking for Chrome.
         ui.monospace(format!("WebSocket: {}", yes_no(caps.web_socket)));
         if caps.can_deploy_to(target) {
-            ui.colored_label(
-                egui::Color32::LIGHT_GREEN,
+            Tone::Good.say(
+                ui,
                 "this browser can deploy to a remote node through the endpoint",
             );
         } else {
-            ui.colored_label(AMBER, deploy::target_refusal(caps, target));
+            Tone::Look.say(ui, deploy::target_refusal(caps, target));
         }
         return;
     }
@@ -154,12 +168,9 @@ fn browser_support(ui: &mut egui::Ui, caps: Capabilities, target: &DeployTarget)
         // Deliberately not worded with the deploy button's own label: the
         // UI tests assert the *absence* of that label on an unsupported
         // browser, and a status line echoing it would mask the regression.
-        ui.colored_label(
-            egui::Color32::LIGHT_GREEN,
-            "this browser can deploy over Web Serial",
-        );
+        Tone::Good.say(ui, "this browser can deploy over Web Serial");
     } else {
-        ui.colored_label(AMBER, deploy::unsupported_message(caps));
+        Tone::Look.say(ui, deploy::unsupported_message(caps));
     }
 }
 
@@ -183,15 +194,15 @@ fn site_settings(ui: &mut egui::Ui, deploy: &deploy::DeployState) {
             ));
         }
         SiteState::Failed(reason) => {
-            ui.colored_label(
-                AMBER,
+            Tone::Look.say(
+                ui,
                 format!("this deployment's {PAGE_CONFIG_URL} could not be read: {reason}"),
             );
         }
         SiteState::Ready(_) | SiteState::Loading => {}
     }
     for problem in &deploy.site_problems {
-        ui.colored_label(AMBER, problem);
+        Tone::Look.say(ui, problem);
     }
 }
 
@@ -254,7 +265,7 @@ fn destination(
         }
     });
     if let Some(problem) = deploy.target.configuration_problem() {
-        ui.colored_label(AMBER, problem);
+        Tone::Look.say(ui, problem);
     }
     site_settings(ui, deploy);
 
@@ -289,14 +300,14 @@ fn destination(
             user_code,
             verification_uri,
         } => {
-            ui.colored_label(
-                AMBER,
+            Tone::Look.say(
+                ui,
                 format!("open {verification_uri} and enter the code {user_code}"),
             );
             ui.weak("the page is polling the provider; nothing is stored when it completes");
         }
         SignIn::In => {
-            ui.colored_label(egui::Color32::LIGHT_GREEN, "signed in");
+            Tone::Good.say(ui, "signed in");
             ui.weak(
                 "held in memory for this page only: there is no refresh token, so a reload \
                  is a new sign-in",
@@ -304,10 +315,7 @@ fn destination(
         }
         SignIn::Failed(text) => {
             let refusal = remote::classify_refusal(text);
-            ui.colored_label(
-                egui::Color32::LIGHT_RED,
-                format!("sign-in failed: {}", refusal.text()),
-            );
+            Tone::Bad.say(ui, format!("sign-in failed: {}", refusal.text()));
             ui.weak(refusal.advice());
             if ui.button("Sign in").clicked() {
                 *action = Some(Action::SignIn);
@@ -394,7 +402,7 @@ fn payload(ui: &mut egui::Ui, deploy: &deploy::DeployState, action: &mut Option<
         }
         TemplateState::Failed(text) => {
             // Verbatim: an ImageError says what to rebuild.
-            ui.colored_label(egui::Color32::LIGHT_RED, text);
+            Tone::Bad.say(ui, text);
             ui.weak("no payload can be produced without a template");
         }
         TemplateState::Ready(_) => {
@@ -405,7 +413,7 @@ fn payload(ui: &mut egui::Ui, deploy: &deploy::DeployState, action: &mut Option<
     }
 
     if let Some(text) = &deploy.gen_error {
-        ui.colored_label(egui::Color32::LIGHT_RED, text);
+        Tone::Bad.say(ui, text);
     }
     let Some(generated) = &deploy.generated else {
         return;
@@ -507,11 +515,11 @@ fn device(
     }
     match &deploy.result {
         Some(Ok(outcome)) => {
-            ui.colored_label(egui::Color32::LIGHT_GREEN, "deployed");
+            Tone::Good.say(ui, "deployed");
             ui.monospace(describe_outcome(outcome));
         }
         Some(Err(text)) => {
-            ui.colored_label(egui::Color32::LIGHT_RED, format!("deploy failed: {text}"));
+            Tone::Bad.say(ui, format!("deploy failed: {text}"));
             if deploy.target.is_remote() {
                 // AL-WEB-16: an expired sign-in and a dropped link arrive
                 // as the same text and need opposite things done about

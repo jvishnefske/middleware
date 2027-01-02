@@ -159,28 +159,42 @@ pub fn verify(
         findings: Vec::new(),
         solver: solver.map(solver_name),
     };
-    for (i, unit) in system.units.iter().enumerate() {
-        let source = model.components.get(i);
-        let feeds = feeds(system, i);
-        let found = match &unit.block {
-            Some(block) => {
-                let mut subject = Subject::new(block, solver);
-                subject.check(&feeds)
-            }
-            None => offered(unit, &feeds),
-        };
-        for (place, what, verdict) in found {
-            let finding = Finding {
-                component: unit.name.clone(),
-                what,
-                span: source.and_then(|c| locate(c, &place)),
-                verdict,
-            };
-            each(&finding);
-            report.findings.push(finding);
-        }
+    for unit in 0..system.units.len() {
+        let found = verify_unit(system, model, unit, solver);
+        found.iter().for_each(&mut each);
+        report.findings.extend(found);
     }
     report
+}
+
+/// Checks the promises of one component, by its position: what it says
+/// about itself, and what those it feeds rely on.
+#[must_use]
+pub fn verify_unit(
+    system: &System,
+    model: &Model,
+    unit: usize,
+    solver: Option<Solver<'_>>,
+) -> Vec<Finding> {
+    let source = model.components.get(unit);
+    let feeds = feeds(system, unit);
+    let Some(unit) = system.units.get(unit) else {
+        return Vec::new();
+    };
+    let found = match &unit.block {
+        Some(block) => {
+            let mut subject = Subject::new(block, solver);
+            subject.check(&feeds)
+        }
+        None => offered(unit, &feeds),
+    };
+    let finding = |(place, what, verdict)| Finding {
+        component: unit.name.clone(),
+        what,
+        span: source.and_then(|c| locate(c, &place)),
+        verdict,
+    };
+    found.into_iter().map(finding).collect()
 }
 
 #[cfg(not(target_arch = "wasm32"))]

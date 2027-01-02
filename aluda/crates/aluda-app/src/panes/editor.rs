@@ -60,6 +60,7 @@ pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
     egui::ScrollArea::vertical()
         .id_salt("editor_scroll")
         .show(ui, |ui| {
+            let before = state.source.clone();
             let response = ui.add(
                 egui::TextEdit::multiline(&mut state.source)
                     .id(editor_id)
@@ -68,7 +69,7 @@ pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
                     .desired_rows(40),
             );
             if response.changed() {
-                state.reparse();
+                state.edited("text", before);
             }
         });
 }

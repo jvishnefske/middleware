@@ -11,6 +11,7 @@
 //! [`panes`]) so the egui_kittest integration tests drive exactly the
 //! production code; `main.rs` is a thin native/wasm entry point.
 
+pub mod check;
 pub mod chrome;
 pub mod decimate;
 pub mod deploy;
@@ -164,6 +165,9 @@ impl AludaApp {
 
         let modal_open = self.unsaved_guard.is_some() || self.new_model_draft.is_some();
         let shortcut_action = chrome::handle_shortcuts(&ctx, self.has_active_model, modal_open);
+        if self.screen == Screen::Workspace && !modal_open {
+            self.undo_by_key(&ctx);
+        }
         let menu_action = self.show_top_bar(ui);
         let hub_action = self.show_main_screen(ui);
 
@@ -175,6 +179,23 @@ impl AludaApp {
         }
 
         self.show_modals(&ctx);
+    }
+
+    /// Ctrl+Z and Ctrl+Shift+Z (or Ctrl+Y), unless a field has the
+    /// keyboard: fields undo their own typing.
+    fn undo_by_key(&mut self, ctx: &egui::Context) {
+        if ctx.memory(|m| m.focused()).is_some() {
+            return;
+        }
+        let command = egui::Modifiers::COMMAND;
+        let again = command | egui::Modifiers::SHIFT;
+        let pressed = |mods, key| ctx.input_mut(|i| i.consume_key(mods, key));
+        // The one with more modifiers first: the other matches it too.
+        if pressed(again, egui::Key::Z) || pressed(command, egui::Key::Y) {
+            self.state.redo();
+        } else if pressed(command, egui::Key::Z) {
+            self.state.undo();
+        }
     }
 
     fn build_hub(recents: RecentList, file_io: Box<dyn FileIo>) -> Self {
@@ -203,8 +224,8 @@ impl AludaApp {
         // this frame (on wasm this also pumps one queued run — see `sim`).
         let finished = self.state.runner.poll(ctx);
         let received_any = !finished.is_empty();
-        for result in finished {
-            self.state.insert_result(result);
+        for done in finished {
+            self.state.take(done);
         }
         // When a batch just drained and any verdict is FAIL, focus the
         // Scope on the first failing run (PDR 3b) — the outlier, not
@@ -330,12 +351,18 @@ impl AludaApp {
                 action
             }
             Screen::Workspace => {
-                egui::CentralPanel::no_frame().show(ui, |ui| {
+                // Without the fill, what shows behind the panes is whatever
+                // the window is cleared to: black, also in a light theme.
+                let fill = egui::Frame::NONE.fill(ui.visuals().panel_fill);
+                egui::CentralPanel::no_frame().frame(fill).show(ui, |ui| {
                     let mut behavior = panes::PaneBehavior {
                         state: &mut self.state,
                     };
                     self.tree.ui(&mut behavior, ui);
                 });
+                if let Some(pane) = self.state.reveal.take() {
+                    panes::activate_pane(&mut self.tree, pane);
+                }
                 None
             }
         }

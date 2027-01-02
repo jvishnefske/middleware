@@ -17,6 +17,7 @@
 
 use eframe::egui;
 
+use super::fields::Tone;
 use crate::state::{AppState, line_col};
 
 /// The status line: model diagnostics summary + run verdict summary.
@@ -27,19 +28,15 @@ fn status_line(state: &AppState, ui: &mut egui::Ui) {
             ui.label("model: ok");
         } else {
             let text = format!("model: {n_err} error(s), {n_warn} warning(s)");
-            let color = if n_err > 0 {
-                egui::Color32::LIGHT_RED
-            } else {
-                egui::Color32::YELLOW
-            };
-            ui.colored_label(color, text);
+            let tone = if n_err > 0 { Tone::Bad } else { Tone::Look };
+            tone.say(ui, text);
         }
         if state.has_scenario_runs() {
             ui.separator();
             let (pass, fail, expected_fail) = state.run_summary();
             let text = format!("runs: {pass} pass · {fail} fail · {expected_fail} expected-fail");
             if fail > 0 {
-                ui.colored_label(egui::Color32::LIGHT_RED, text);
+                Tone::Bad.say(ui, text);
             } else {
                 ui.label(text);
             }
@@ -71,10 +68,10 @@ pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
                     for diag in &state.diags {
                         match diag.severity {
                             aluda_model::Severity::Error => {
-                                ui.colored_label(egui::Color32::LIGHT_RED, "error");
+                                Tone::Bad.say(ui, "error");
                             }
                             aluda_model::Severity::Warning => {
-                                ui.colored_label(egui::Color32::YELLOW, "warning");
+                                Tone::Look.say(ui, "warning");
                             }
                         }
                         ui.monospace(&diag.code);

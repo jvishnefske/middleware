@@ -5,13 +5,21 @@
 //! [`AppState::reparse`], which re-runs `parse_with_diags` and (when the
 //! model is recoverable) `lower`, merging the diagnostics of both stages.
 
+use std::sync::Arc;
+
+use aluda_edit::{Editor, Refused, View};
 use aluda_ir::Ir;
+use aluda_ir::system::{Case, System};
 use aluda_model::{Diag, Model};
+use aluda_sim::system::SystemRun;
 use aluda_sim::{Recorder, RunReport};
 
+use crate::check::Check;
 use crate::deploy::DeployState;
 use crate::live::{self, LiveState};
-use crate::sim::SimRunner;
+use crate::panes::Pane;
+use crate::panes::diagram::DiagramState;
+use crate::sim::{Done, Job, Runner};
 
 /// The built-in model source: the reference robot, embedded so the wasm32
 /// build (no filesystem) opens the same model as the native build.
@@ -31,6 +39,29 @@ pub struct RunResult {
     pub recorder: Recorder,
 }
 
+/// One completed scenario of a model written in equations.
+#[derive(Debug, Clone)]
+pub struct ModelRun {
+    /// The state of the model it was run in ([`AppState::revision`]).
+    pub revision: u64,
+    pub run: SystemRun,
+    /// For each component a node can run, when that was asked for: how
+    /// many samples its payload agreed with the simulation at, or how it
+    /// did not.
+    pub payloads: Vec<(String, Result<usize, String>)>,
+}
+
+/// The source before an edit.
+struct Before {
+    /// What the edit was. Edits of the same thing in a row, such as
+    /// letters typed into one field, are undone together.
+    tag: String,
+    source: String,
+}
+
+/// How many edits can be undone.
+const MEMORY: usize = 200;
+
 /// All mutable application state shared by the panes.
 pub struct AppState {
     /// The TOML model source shown in the Editor pane.
@@ -49,6 +80,30 @@ pub struct AppState {
     pub diags: Vec<Diag>,
     /// Lowered IR of [`Self::model`]; `None` when parse or lower failed.
     pub ir: Option<Ir>,
+    /// The model's behavior, when it is written in equations and nothing in
+    /// it is an error.
+    pub system: Option<Arc<System>>,
+    /// What the file holds, errors or not; `None` only while it is not
+    /// TOML.
+    pub view: Option<View>,
+    /// Counts the changes of [`Self::source`], from 1.
+    pub revision: u64,
+    undo: Vec<Before>,
+    redo: Vec<String>,
+    /// Why the last edit was not made.
+    pub refused: Option<String>,
+    /// The diagram's view of the model.
+    pub diagram: DiagramState,
+    /// For each of [`Self::diags`], the component it is in.
+    pub diag_blocks: Vec<Option<String>>,
+    /// The component open in the Block pane.
+    pub block: Option<String>,
+    /// A pane that an action in another one wants to be seen.
+    pub reveal: Option<Pane>,
+    /// Runs of a model written in equations, one to a scenario.
+    pub model_runs: Vec<ModelRun>,
+    /// The last validation ([`crate::check`]).
+    pub check: Check,
     /// Selection id of the ModelTree (e.g. `"block:plant"` or `"signal:x"`).
     pub selected_node: Option<String>,
     /// Pending "jump the Editor to this byte offset" request from Issues.
@@ -59,8 +114,8 @@ pub struct AppState {
     pub selected_run: Option<String>,
     /// Signal names the Scope pane plots (defaults to `x` and `y`).
     pub enabled_signals: Vec<String>,
-    /// Scenario executor (background thread natively, per-frame on wasm).
-    pub runner: SimRunner,
+    /// Runs and proofs (background thread natively, per-frame on wasm).
+    pub runner: Runner,
     /// The Deploy pane's template, payload and backend ([`crate::deploy`]).
     pub deploy: DeployState,
     /// Live telemetry from a node, in its own [`Recorder`] beside the
@@ -80,12 +135,24 @@ impl AppState {
             model: None,
             diags: Vec::new(),
             ir: None,
+            system: None,
+            view: None,
+            revision: 0,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            refused: None,
+            diagram: DiagramState::default(),
+            diag_blocks: Vec::new(),
+            block: None,
+            reveal: None,
+            model_runs: Vec::new(),
+            check: Check::default(),
             selected_node: None,
             jump_to: None,
             results: Vec::new(),
             selected_run: None,
             enabled_signals: vec!["x".to_owned(), "y".to_owned()],
-            runner: SimRunner::new(),
+            runner: Runner::new(),
             deploy: DeployState::new(),
             live: LiveState::new(),
         };
@@ -145,7 +212,219 @@ impl AppState {
         self.jump_to = None;
         self.results.clear();
         self.selected_run = None;
+        self.undo.clear();
+        self.redo.clear();
+        self.refused = None;
+        self.block = None;
+        self.model_runs.clear();
+        self.check = Check::default();
+        self.diagram = DiagramState::default();
         self.reparse();
+    }
+
+    /// Makes one edit of the model file ([`aluda_edit`]) and gives what it
+    /// gave. Nothing is changed by an edit that is refused, and
+    /// [`Self::refused`] says why it was.
+    ///
+    /// Edits in a row with the same `tag` are undone together; an empty
+    /// tag is never the same.
+    pub fn edit<T>(
+        &mut self,
+        tag: &str,
+        make: impl FnOnce(&mut Editor) -> Result<T, Refused>,
+    ) -> Option<T> {
+        let made = Editor::open(&self.source).and_then(|mut e| {
+            let value = make(&mut e)?;
+            Ok((e.text(), value))
+        });
+        match made {
+            Ok((text, value)) => {
+                self.refused = None;
+                let before = core::mem::replace(&mut self.source, text);
+                if before != self.source {
+                    self.edited(tag, before);
+                }
+                Some(value)
+            }
+            Err(why) => {
+                self.refused = Some(why.to_string());
+                None
+            }
+        }
+    }
+
+    /// The source was `before` and was changed.
+    pub fn edited(&mut self, tag: &str, before: String) {
+        let same = self.undo.last().is_some_and(|b| b.tag == tag);
+        if !same || tag.is_empty() {
+            if self.undo.len() == MEMORY {
+                self.undo.remove(0);
+            }
+            self.undo.push(Before {
+                tag: tag.to_owned(),
+                source: before,
+            });
+        }
+        self.redo.clear();
+        self.reparse();
+    }
+
+    #[must_use]
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    #[must_use]
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(before) = self.undo.pop() {
+            let now = core::mem::replace(&mut self.source, before.source);
+            self.redo.push(now);
+            // What is typed next is an edit of its own.
+            if let Some(last) = self.undo.last_mut() {
+                last.tag.clear();
+            }
+            self.refused = None;
+            self.reparse();
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(after) = self.redo.pop() {
+            let now = core::mem::replace(&mut self.source, after);
+            self.undo.push(Before {
+                tag: String::new(),
+                source: now,
+            });
+            self.refused = None;
+            self.reparse();
+        }
+    }
+
+    /// Runs scenarios of a model written in equations.
+    pub fn run_cases(&mut self, cases: Vec<Case>, ctx: &eframe::egui::Context) {
+        let Some(system) = self.system.clone() else {
+            return;
+        };
+        let job = |case: Case| Job::Run {
+            revision: self.revision,
+            system: Arc::clone(&system),
+            case: Box::new(case),
+            payloads: false,
+        };
+        let jobs = cases.into_iter().map(job).collect();
+        self.runner.enqueue(jobs, ctx);
+    }
+
+    /// Starts a validation of the model as it is now.
+    pub fn start_check(&mut self, ctx: &eframe::egui::Context) {
+        let (Some(system), Some(model)) = (self.system.clone(), &self.model) else {
+            return;
+        };
+        let model = Arc::new(model.clone());
+        self.check = Check::of(self.revision, system.cases.len(), system.units.len());
+        let revision = self.revision;
+        let runs = system.cases.iter().map(|case| Job::Run {
+            revision,
+            system: Arc::clone(&system),
+            case: Box::new(case.clone()),
+            payloads: true,
+        });
+        let proofs = (0..system.units.len()).map(|unit| Job::Prove {
+            revision,
+            system: Arc::clone(&system),
+            model: Arc::clone(&model),
+            unit,
+        });
+        self.runner.enqueue(runs.chain(proofs).collect(), ctx);
+    }
+
+    /// Takes in finished work. What is about the model as it no longer is
+    /// counts for nothing.
+    pub fn take(&mut self, done: Done) {
+        match done {
+            Done::Robot(result) => self.insert_result(result),
+            Done::Run(run) => {
+                if run.revision != self.revision {
+                    return;
+                }
+                if self.check.revision == run.revision && !run.payloads.is_empty() {
+                    self.check.runs.push(run.clone());
+                }
+                let name = run.run.scenario.clone();
+                self.show_signals_of(&run.run);
+                match self.model_run_index(&name) {
+                    Some(at) => self.model_runs[at] = run,
+                    None => self.model_runs.push(run),
+                }
+                self.selected_run = Some(name);
+            }
+            Done::Proved {
+                revision,
+                unit,
+                findings,
+                solver,
+            } => {
+                if revision == self.check.revision
+                    && let Some(slot) = self.check.proofs.get_mut(unit)
+                {
+                    *slot = Some(findings);
+                    self.check.solver = solver;
+                }
+            }
+        }
+    }
+
+    fn model_run_index(&self, name: &str) -> Option<usize> {
+        self.model_runs.iter().position(|r| r.run.scenario == name)
+    }
+
+    /// The completed run of a scenario of a model written in equations.
+    #[must_use]
+    pub fn model_run(&self, name: &str) -> Option<&ModelRun> {
+        self.model_runs.iter().find(|r| r.run.scenario == name)
+    }
+
+    /// Puts something on the Scope when nothing chosen there is in this
+    /// run: the signals its checks are about, or else the first few.
+    fn show_signals_of(&mut self, run: &SystemRun) {
+        let names = run.recorder.names();
+        if names
+            .iter()
+            .any(|n| self.enabled_signals.iter().any(|e| e == n))
+        {
+            return;
+        }
+        let asked = |name: &&&str| {
+            let mut texts = run.expect.iter().map(|e| &e.text);
+            texts.any(|t| t.contains(**name))
+        };
+        let mut chosen: Vec<String> = names
+            .iter()
+            .filter(asked)
+            .map(|n| (*n).to_owned())
+            .collect();
+        if chosen.is_empty() {
+            chosen = names.iter().take(4).map(|n| (*n).to_owned()).collect();
+        }
+        self.enabled_signals = chosen;
+    }
+
+    /// The names of all completed runs, and the traces of one.
+    #[must_use]
+    pub fn run_names(&self) -> Vec<String> {
+        let robot = self.results.iter().map(|r| r.name.clone());
+        let model = self.model_runs.iter().map(|r| r.run.scenario.clone());
+        robot.chain(model).collect()
+    }
+
+    #[must_use]
+    pub fn traces_of(&self, name: &str) -> Option<&Recorder> {
+        let robot = self.result_for(name).map(|r| &r.recorder);
+        robot.or_else(|| self.model_run(name).map(|r| &r.run.recorder))
     }
 
     /// The scenarios of the open model as the robot kernel runs them: with
@@ -171,10 +450,20 @@ impl AppState {
     pub fn enqueue_model_scenarios(&mut self, ctx: &eframe::egui::Context) -> bool {
         let scenarios = self.robot_scenarios();
         if scenarios.is_empty() {
-            return false;
+            let cases = self.system.as_ref().map(|s| s.cases.clone());
+            let cases = cases.unwrap_or_default();
+            let some = !cases.is_empty();
+            self.run_cases(cases, ctx);
+            return some;
         }
-        self.runner.enqueue(scenarios, ctx);
+        self.run_robot(scenarios, ctx);
         true
+    }
+
+    /// Runs scenarios of the reference robot.
+    pub fn run_robot(&mut self, scenarios: Vec<aluda_sim::Scenario>, ctx: &eframe::egui::Context) {
+        let jobs = scenarios.into_iter().map(Job::Robot).collect();
+        self.runner.enqueue(jobs, ctx);
     }
 
     /// The simulated run a live trace is held against: whichever run the
@@ -245,6 +534,37 @@ impl AppState {
         self.model = model;
         self.diags = diags;
         self.ir = checked.ir;
+        self.system = checked.system.map(Arc::new);
+        self.view = Editor::open(&self.source).ok().map(|e| e.view());
+        self.revision += 1;
+        let owner = |d: &Diag| {
+            let span = d.span.as_ref()?;
+            let whole = span.start == 0 && span.end == self.source.len();
+            (!whole).then(|| aluda_edit::block_at(&self.source, span.start))?
+        };
+        self.diag_blocks = self.diags.iter().map(owner).collect();
+        let known = |view: &View, name: &str| view.block(name).is_some();
+        if let (Some(view), Some(name)) = (&self.view, &self.block)
+            && !known(view, name)
+        {
+            self.block = None;
+        }
+    }
+
+    /// Whether the open model is one the robot kernel runs. A file with an
+    /// error in it is taken for what its blocks say.
+    #[must_use]
+    pub fn model_is_robot(&self) -> bool {
+        self.model.as_ref().is_some_and(aluda_sim::adapt::is_robot)
+    }
+
+    /// Whether a component has an error in it.
+    #[must_use]
+    pub fn is_faulty(&self, block: &str) -> bool {
+        let mut all = self.diags.iter().zip(&self.diag_blocks);
+        all.any(|(d, owner)| {
+            d.severity == aluda_model::Severity::Error && owner.as_deref() == Some(block)
+        })
     }
 
     /// Number of `Error`-severity diagnostics.
@@ -271,7 +591,15 @@ impl AppState {
     /// Whether any completed run is a plain scenario run (not a sweep
     /// cell) — the gate for the status line's `runs:` summary.
     pub fn has_scenario_runs(&self) -> bool {
-        self.results.iter().any(|r| !is_sweep_cell(&r.name))
+        let robot = self.results.iter().any(|r| !is_sweep_cell(&r.name));
+        robot || self.current_runs().next().is_some()
+    }
+
+    /// Scenario runs of the model in equations as it is now, without the
+    /// cells of sweeps.
+    fn current_runs(&self) -> impl Iterator<Item = &ModelRun> {
+        let now = |r: &&ModelRun| r.revision == self.revision && !is_sweep_cell(&r.run.scenario);
+        self.model_runs.iter().filter(now)
     }
 
     /// Verdict counts over all completed **scenario** runs:
@@ -297,6 +625,13 @@ impl AppState {
                 crate::verdict::Verdict::Fail { .. } => fail += 1,
             }
         }
+        for r in self.current_runs() {
+            if r.run.passed() {
+                pass += 1;
+            } else {
+                fail += 1;
+            }
+        }
         (pass, fail, expected_fail)
     }
 
@@ -312,6 +647,11 @@ impl AppState {
             .filter(|r| !is_sweep_cell(&r.name))
             .find(|r| crate::verdict::verdict(&r.report).is_fail())
             .map(|r| r.name.clone())
+            .or_else(|| {
+                let mut runs = self.current_runs();
+                let failing = runs.find(|r| !r.run.passed())?;
+                Some(failing.run.scenario.clone())
+            })
     }
 
     /// Record a completed run (replacing a previous run of the same

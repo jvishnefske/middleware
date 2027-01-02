@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### aluda: the app makes, edits, validates and deploys any model
+
+- The workspace has a diagram to draw the model in, a Block pane to edit everything about a component (ports, units, ranges, parameters, equations with a palette of functions, contracts), a Validate pane, scenarios and sweeps for any model in equations, and undo. `aluda/docs/app.md` goes through it.
+- Edits keep the file's layout, order and comments (new crate `aluda-edit`, fuzz target `edit`), and renames reach every reference. Components take an optional `at = [x, y]` for their place in the diagram.
+- The Deploy pane builds the payload of any component with a `sample_ms` in the page, and only while the model as it is now holds: every scenario passes, every payload equals its simulation bit for bit and no proof breaks a promise. A page has no SMT solver, so it settles fewer promises than the desktop app or `aluda verify`.
+- New examples on the hub: motor speed control, heater, and the robot in equations. The hub's cards stand in rows that fit the window.
+- In a light theme the workspace has the theme's background instead of black, and the colors of pass, fail and open can be read in both themes.
+
 ### aluda: a model's components on a node
 
 - `aluda build <model>` writes a payload image for every component with a `sample_ms`, straight from its equations and with no compiler. `aluda sim <model> --sil` runs those images in the device runtime beside the simulation and compares them bit for bit. `aluda deploy <model> --component <name>` with `--port` or `--node` sends one, signed, by the steps of the reference robot, after the model's scenarios, the bit comparison and the proofs have passed. `aluda/docs/deploying.md` has the channels, keys and timing.

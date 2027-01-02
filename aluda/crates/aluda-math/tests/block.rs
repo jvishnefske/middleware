@@ -305,6 +305,14 @@ fn mistakes_are_named_where_they_are() {
     assert_eq!(s.codes("if = 1\ny = 2"), ["eq-reserved"]);
     assert_eq!(s.codes("y = 1 < speed < 2"), ["eq-syntax"]);
     assert_eq!(s.codes("y = speed & 1"), ["eq-syntax"]);
+    assert_eq!(s.codes("y = (speed < 1) + 1"), ["eq-type"]);
+    assert_eq!(s.codes("y = if speed < 1 then 1 else true"), ["eq-type"]);
+    assert_eq!(s.codes("state y = 0\nnext y = speed < 1"), ["eq-type"]);
+    assert_eq!(s.codes("state y = 1 / 0\nnext y = y"), ["eq-start"]);
+    assert_eq!(s.codes("y = table(speed, 0, 1, 2)"), ["eq-arity"]);
+    assert_eq!(s.codes("y = table(speed, 0, 1, 1, speed)"), ["eq-table"]);
+    let many = |n: usize| (0..n).map(|i| format!("a{i} = 1\n")).collect::<String>();
+    assert!(s.codes(&(many(5000) + "y = 1")).contains(&"eq-too-large"));
     let problems = s.build("y = 2 * sped").expect_err("refused");
     assert_eq!(problems[0].1.span, 8..12);
 }

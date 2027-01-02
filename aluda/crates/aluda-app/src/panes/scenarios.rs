@@ -40,13 +40,15 @@
 
 use eframe::egui;
 
+use super::fields::Tone;
 use crate::state::AppState;
 use crate::verdict::{Verdict, saturated_all_run, verdict};
 
-/// Amber for the "expected fail (pass)" verdict: a pass, but notable.
-const AMBER: egui::Color32 = egui::Color32::from_rgb(0xff, 0xbf, 0x47);
-
 pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
+    if !state.model_is_robot() {
+        super::runs::ui(state, ui);
+        return;
+    }
     let scenarios = state.robot_scenarios();
 
     // Sweeps come from the live parsed model (unlike the fixed reference
@@ -63,7 +65,7 @@ pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
 
     ui.horizontal(|ui| {
         if ui.button("Run All").clicked() {
-            state.runner.enqueue(scenarios.clone(), ui.ctx());
+            state.run_robot(scenarios.clone(), ui.ctx());
         }
         if state.runner.in_flight() > 0 {
             ui.spinner();
@@ -120,17 +122,17 @@ fn scenario_row(
         *select = Some(s.name.clone());
     }
     if ui.button("Run").clicked() {
-        state.runner.enqueue(vec![s.clone()], ui.ctx());
+        state.run_robot(vec![s.clone()], ui.ctx());
     }
     if let Some(r) = state.result_for(&s.name) {
         let v = verdict(&r.report);
-        let color = match v {
-            Verdict::Pass => egui::Color32::LIGHT_GREEN,
-            Verdict::ExpectedFail => AMBER,
-            Verdict::Fail { .. } => egui::Color32::LIGHT_RED,
+        let tone = match v {
+            Verdict::Pass => Tone::Good,
+            Verdict::ExpectedFail => Tone::Look,
+            Verdict::Fail { .. } => Tone::Bad,
         };
         ui.horizontal(|ui| {
-            ui.colored_label(color, v.label());
+            tone.say(ui, v.label());
             if saturated_all_run(&r.report, s.t_end_s) {
                 ui.weak("saturated all run");
             }
@@ -189,7 +191,7 @@ fn sweeps_ui(
             };
             ui.weak(mode);
             if ui.button("Run sweep").clicked() {
-                state.runner.enqueue(cells.clone(), ui.ctx());
+                state.run_robot(cells.clone(), ui.ctx());
             }
         });
 
@@ -239,9 +241,9 @@ fn sweeps_ui(
                     ui.monospace(params_label(&axis_values[i]));
                     ui.monospace(format!("{:.6}", r.report.final_error_m));
                     if r.report.converged() {
-                        ui.colored_label(egui::Color32::LIGHT_GREEN, "yes");
+                        Tone::Good.say(ui, "yes");
                     } else {
-                        ui.colored_label(egui::Color32::LIGHT_RED, "no");
+                        Tone::Bad.say(ui, "no");
                     }
                     ui.end_row();
                 }
