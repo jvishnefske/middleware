@@ -27,6 +27,10 @@
 - Fixed: the app's Scenarios pane ran the robot with built-in numbers whatever model was open. It now runs the open model's scenarios with the model's own parameters, the plant's included; the reference goldens are bit-identical.
 - New crate `aluda-math` and fuzz target `equations`. `aluda/docs/front-end-review.md` has the review behind the change.
 
+### `mw-posix-node`: up means every key is there
+
+- Fixed: a starting node declared `sys/info` first, and callers (`mwctl`, `mw-wsgw`, the rigs) take its first answer for "the node is up", so the request right behind it could reach a key that was not declared yet and get no reply. `sys/info` is now declared last (PN24). This was the occasional failure of `a_signed_upload_is_carried_through_the_endpoint_and_installed` at a chunk or at `sys/node/status`.
+
 ### CodeQL: Rust analysed to the end on main, nothing filtered out, two findings fixed
 
 - Fix, CI: no Rust analysis was ever uploaded from `codeql.yml`. Of the 70 runs on main, the schedule and manual runs from 6 to 26 December, 41 had the Rust job cancelled by the next push to main (`concurrency` with `cancel-in-progress: true` on every ref) and 29 ran into Rust's 120-minute `timeout-minutes` with 12 of the 38 queries evaluated, none of them a security query. Only pull-request runs now share a concurrency group and cancel each other; every other run has a group of its own, so it is neither cancelled while running nor dropped while queued. Rust's limit is 350 minutes, just under the 360 a GitHub-hosted job may run.
